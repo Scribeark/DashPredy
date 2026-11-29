@@ -17,11 +17,12 @@ htmlcov/
 .env
 .env.local
 
-# Local SQLite / temporary DBs & generated Parquet data lake
+# Local SQLite / temporary DBs, Parquet data lake & trained model binaries
 *.db
 *.sqlite3
 data/raw/*.parquet
 data/processed/*.parquet
+models/*.joblib
 
 # OS files
 .DS_Store
