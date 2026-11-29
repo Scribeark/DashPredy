@@ -18,6 +18,7 @@ import lightgbm as lgb
 import numpy as np
 import pandas as pd
 
+from src.config import is_tradfi_symbol
 from src.strategies.setups import STRATEGY_IDS, TradeSetup
 
 
@@ -380,3 +381,30 @@ class MetaLabelingGatekeeper:
         obj.r_cutoff = payload.get("r_cutoff", obj.min_expected_r)
         obj.is_fitted = payload["is_fitted"]
         return obj
+
+
+class MultiAssetGatekeeperRouter:
+    """
+    Routes Crypto setups (`BTC/USDT`, `ETH/USDT`, `SOL/USDT`) and TradFi Prop setups
+    (`XAUUSD`, `EURUSD`, `NAS100`) to their respective calibrated AI Meta-Filter models.
+    """
+
+    def __init__(
+        self,
+        crypto_gatekeeper: Optional[MetaLabelingGatekeeper] = None,
+        tradfi_gatekeeper: Optional[MetaLabelingGatekeeper] = None,
+    ):
+        self.crypto_gatekeeper = crypto_gatekeeper or MetaLabelingGatekeeper(round_trip_cost_pct=0.0008)
+        self.tradfi_gatekeeper = tradfi_gatekeeper or MetaLabelingGatekeeper(round_trip_cost_pct=0.0002)
+
+    @property
+    def is_fitted(self) -> bool:
+        return self.crypto_gatekeeper.is_fitted or self.tradfi_gatekeeper.is_fitted
+
+    def get_for_symbol(self, symbol: str) -> MetaLabelingGatekeeper:
+        if is_tradfi_symbol(symbol):
+            return self.tradfi_gatekeeper if self.tradfi_gatekeeper.is_fitted else self.crypto_gatekeeper
+        return self.crypto_gatekeeper if self.crypto_gatekeeper.is_fitted else self.tradfi_gatekeeper
+
+    def evaluate_setup(self, df: pd.DataFrame, setup: TradeSetup) -> MetaFilterDecision:
+        return self.get_for_symbol(setup.symbol).evaluate_setup(df, setup)

@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b12" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>DashPredy — AI Bot & Prop Shield</title>
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="/icon.svg" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div id="toast" class="toast"></div>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <img src="/icon.svg" alt="DashPredy" />
+        <div>
+          <div class="brand-title">DashPredy AI</div>
+          <div class="brand-sub" id="profileLabel">FTMO Prop Shield · Paper/Demo</div>
+        </div>
+      </div>
+      <span id="tierBadge" class="pill pill-green">
+        <span class="pulse-dot"></span>
+        <span id="tierText">GREEN</span>
+      </span>
+    </header>
+
+    <!-- TAB 1: COMMAND -->
+    <section id="tab-command" class="tab-panel active">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Live Account Equity</span>
+          <span id="runnerBadge" class="pill pill-sky">Runner Idle</span>
+        </div>
+        <div class="equity-hero" id="equityVal">$100,000.00</div>
+        <div class="muted" id="balanceSub">Balance: $100,000.00 · Open P&amp;L: $0.00</div>
+
+        <div class="kpi-grid">
+          <div class="kpi-box">
+            <div class="kpi-label">Risk / Trade</div>
+            <div class="kpi-val" id="riskPerTradeVal">0.50%</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Trades Today</div>
+            <div class="kpi-val" id="tradesTodayVal">0</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Loss Streak</div>
+            <div class="kpi-val" id="lossStreakVal">0</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Prop-Firm Drawdown Guardrails</span>
+          <span class="muted" id="ddResetNote">00:00 Equity Rollover</span>
+        </div>
+
+        <div class="gauge-row">
+          <div class="gauge-top">
+            <span>Daily Drawdown</span>
+            <span id="dailyDdText">0.00% / 5.00%</span>
+          </div>
+          <div class="gauge-track">
+            <div id="dailyDdBar" class="gauge-fill" style="width: 0%; background: var(--emerald);"></div>
+          </div>
+        </div>
+
+        <div class="gauge-row" style="margin-bottom: 4px;">
+          <div class="gauge-top">
+            <span>Total Max Drawdown</span>
+            <span id="totalDdText">0.00% / 10.00%</span>
+          </div>
+          <div class="gauge-track">
+            <div id="totalDdBar" class="gauge-fill" style="width: 0%; background: var(--sky);"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Automation &amp; Emergency Controls</span>
+        </div>
+        <div class="btn-row" style="margin-bottom: 10px;">
+          <button class="btn btn-primary" id="btnToggleRunner" onclick="toggleLiveRunner()">▶ Start 24/7 Runner</button>
+          <button class="btn" onclick="runScanCycleNow()">⚡ Scan All Markets</button>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-amber" id="btnPauseResume" onclick="togglePause()">⏸ Pause Bot</button>
+          <button class="btn btn-danger" onclick="triggerKillSwitch()">🚨 Kill-Switch</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Risk Discipline Preset</span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Account Type</label>
+            <select id="presetSelect">
+              <option value="FTMO">FTMO Challenge (5% / 10%)</option>
+              <option value="FundedNext">FundedNext (5% / 10%)</option>
+              <option value="The5ers">The5ers (4% / 6%)</option>
+              <option value="Personal_Growth">Personal Account (1.0% Risk)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Account Size (USD)</label>
+            <select id="capitalSelect">
+              <option value="10000">$10,000</option>
+              <option value="25000">$25,000</option>
+              <option value="50000">$50,000</option>
+              <option value="100000" selected>$100,000</option>
+              <option value="200000">$200,000</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-full" onclick="applyProfile()">Apply Risk Profile</button>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Open Automated Positions</span>
+          <span class="muted" id="openCountLabel">0 active</span>
+        </div>
+        <div id="openPositionsList" class="muted">No open positions — waiting for A+ setup.</div>
+      </div>
+    </section>
+
+    <!-- TAB 2: MARKETS & SCANNER -->
+    <section id="tab-markets" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Crypto, Gold, Forex &amp; Indices</span>
+          <button class="btn" style="padding: 6px 11px; font-size: 0.74rem;" onclick="loadMarkets()">Refresh</button>
+        </div>
+        <div id="marketsList" class="muted">Loading 6 watched markets...</div>
+      </div>
+    </section>
+
+    <!-- TAB 3: STRATEGY BACKTESTER -->
+    <section id="tab-backtest" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">No-Code Strategy + AI Gatekeeper Lab</span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Market</label>
+            <select id="btSymbol">
+              <option value="XAUUSD">XAUUSD (Gold)</option>
+              <option value="EURUSD">EURUSD (Forex)</option>
+              <option value="NAS100">NAS100 (Nasdaq)</option>
+              <option value="BTC/USDT">BTC/USDT (Crypto)</option>
+              <option value="ETH/USDT">ETH/USDT (Crypto)</option>
+              <option value="SOL/USDT">SOL/USDT (Crypto)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Strategy Discipline</label>
+            <select id="btStrategy">
+              <option value="all">All 3 Combined</option>
+              <option value="vol_squeeze_breakout">Vol Squeeze Breakout</option>
+              <option value="trend_pullback">EMA20 Trend Pullback</option>
+              <option value="smc_sweep">SMC Liquidity Sweep</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>AI Meta-Filter Mode</label>
+            <select id="btAiMode">
+              <option value="a_plus">AI A+ Prop Mode (Top 10%)</option>
+              <option value="moderate">AI Moderate (Top 40%)</option>
+              <option value="off">Off (Unfiltered Rules)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Lookback Window</label>
+            <select id="btDays">
+              <option value="180">Last 6 Months</option>
+              <option value="365" selected>Last 12 Months</option>
+              <option value="720">Last 24 Months</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Target R:R Multiple</label>
+            <select id="btRr">
+              <option value="2.0">2.0R</option>
+              <option value="2.5" selected>2.5R (+1.5R BE)</option>
+              <option value="3.0">3.0R (+1.5R BE)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Risk / Trade</label>
+            <select id="btRisk">
+              <option value="0.005" selected>0.50% (Prop Safe)</option>
+              <option value="0.01">1.00% (Standard)</option>
+            </select>
+          </div>
+        </div>
+        <button class="btn btn-primary btn-full" onclick="runBacktest()">Run Realistic Backtest</button>
+      </div>
+
+      <div class="card" id="btResultsCard" style="display: none;">
+        <div class="card-header">
+          <span class="card-title">Simulation Results</span>
+          <span id="btPropBadge" class="pill pill-green">COMPLIANT</span>
+        </div>
+        <div class="equity-hero" id="btFinalEquity">$100,000</div>
+        <div class="muted" id="btSummarySub"></div>
+
+        <div class="chart-wrap" id="btChartContainer"></div>
+
+        <div class="kpi-grid">
+          <div class="kpi-box">
+            <div class="kpi-label">Win Rate</div>
+            <div class="kpi-val" id="btWinRate">0%</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Avg / Total R</div>
+            <div class="kpi-val" id="btAvgR">0R</div>
+          </div>
+          <div class="kpi-box">
+            <div class="kpi-label">Max Drawdown</div>
+            <div class="kpi-val" id="btMaxDd">0%</div>
+          </div>
+        </div>
+
+        <div style="margin-top: 14px;">
+          <div class="card-title" style="margin-bottom: 8px;">Recent Simulated Trades</div>
+          <div id="btTradesList"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: CONNECT (TRADINGVIEW / MT5 / TELEGRAM) -->
+    <section id="tab-connect" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">TradingView Webhook Generator</span>
+          <span class="pill pill-sky">Auto SL/TP</span>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>Symbol</label>
+            <select id="tvSymbol" onchange="updateWebhookPreview()">
+              <option value="XAUUSD">XAUUSD</option>
+              <option value="EURUSD">EURUSD</option>
+              <option value="NAS100">NAS100</option>
+              <option value="BTC/USDT">BTC/USDT</option>
+              <option value="ETH/USDT">ETH/USDT</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>Stop-Loss Discipline</label>
+            <select id="tvDiscipline" onchange="updateWebhookPreview()">
+              <option value="structure_atr">Swing Structure + ATR</option>
+              <option value="atr">1.5x ATR Volatility Stop</option>
+              <option value="candle_wick">Rejection Wick + ATR</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>Webhook URL (paste into TradingView Alert)</label>
+          <input type="text" id="tvUrl" readonly />
+        </div>
+        <div class="field">
+          <label>Alert JSON Payload (auto-calculates SL &amp; 2.5R TP)</label>
+          <textarea id="tvJson" readonly></textarea>
+        </div>
+        <div class="btn-row">
+          <button class="btn" onclick="copyWebhookJson()">📋 Copy JSON</button>
+          <button class="btn btn-primary" onclick="sendTestWebhook()">🧪 Simulate BUY Alert</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Telegram Instant Alerts</span>
+          <span id="tgStatusBadge" class="pill pill-amber">Not Linked</span>
+        </div>
+        <div class="field">
+          <label>Telegram Bot Token (from @BotFather)</label>
+          <input type="password" id="tgToken" placeholder="123456789:ABCdefGHIjklMNO..." />
+        </div>
+        <div class="field">
+          <label>Your Telegram Chat ID</label>
+          <input type="text" id="tgChatId" placeholder="e.g. 987654321" />
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-primary" onclick="saveTelegram()">Save Telegram</button>
+          <button class="btn" onclick="testTelegram()">🔔 Send Test Alert</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">MT5 Prop-Firm &amp; Crypto Bridges</span>
+        </div>
+        <div class="muted" style="line-height: 1.55;">
+          • <strong>Paper / Demo Engine:</strong> Active now with +1.5R Break-Even &amp; Trailing Stops.<br/>
+          • <strong>MT5 Prop / Forex Bridge:</strong> Run <code>scripts/mt5_windows_gateway.py</code> alongside your MT5 terminal on a $10 Windows VPS and set <code>MT5_BRIDGE_TOKEN</code>.<br/>
+          • <strong>Crypto Testnet / Live:</strong> Connect Binance, Bybit, or OKX trade-only API keys via <code>CCXTBrokerAdapter</code>.
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: LIVE AI FEED & JOURNAL -->
+    <section id="tab-feed" class="tab-panel">
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">AI Gatekeeper &amp; Risk Shield Feed</span>
+          <button class="btn" style="padding: 6px 11px; font-size: 0.74rem;" onclick="loadFeed()">Refresh</button>
+        </div>
+        <div id="auditFeedList" class="muted">No setups evaluated in this session yet. Tap "Scan All Markets" or "Simulate BUY Alert".</div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <span class="card-title">Closed Trade Ledger</span>
+        </div>
+        <div id="closedTradesList" class="muted">No closed paper trades yet.</div>
+      </div>
+    </section>
+  </div>
+
+  <!-- THUMB-FRIENDLY MOBILE BOTTOM NAV -->
+  <nav class="bottom-nav">
+    <button class="nav-btn active" onclick="switchTab('command', this)">
+      <span class="nav-icon">🛡️</span><span>Command</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('markets', this)">
+      <span class="nav-icon">📊</span><span>Markets</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('backtest', this)">
+      <span class="nav-icon">🧪</span><span>Backtest</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('connect', this)">
+      <span class="nav-icon">🔗</span><span>Connect</span>
+    </button>
+    <button class="nav-btn" onclick="switchTab('feed', this)">
+      <span class="nav-icon">🧠</span><span>AI Feed</span>
+    </button>
+  </nav>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

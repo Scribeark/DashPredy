@@ -18,6 +18,9 @@ import numpy as np
 import pandas as pd
 
 
+from src.config import is_tradfi_symbol
+
+
 STRATEGY_IDS: Dict[str, int] = {
     "smc_sweep": 0,
     "vol_squeeze_breakout": 1,
@@ -366,10 +369,27 @@ class MultiStrategyScanner:
 
     def __init__(self, strategies: Optional[List] = None):
         self.strategies = strategies or [
-            SmcSweepReversalStrategy(),
             VolatilitySqueezeBreakoutStrategy(),
             TrendPullbackStrategy(),
+            SmcSweepReversalStrategy(),
         ]
+
+    @classmethod
+    def for_symbol(cls, symbol: str, rr_ratio: float = 2.5) -> "MultiStrategyScanner":
+        """Factory returning asset-class-calibrated scanner (TradFi FX/Gold/Indices vs Crypto)."""
+        if is_tradfi_symbol(symbol):
+            min_sl = 0.0012  # ~12 bps floor (scales naturally with 0.80-1.40x ATR)
+            cd = 10
+        else:
+            min_sl = 0.0120  # 1.2% floor on 1h crypto so taker fees don't dominate R
+            cd = 12
+        return cls(
+            [
+                VolatilitySqueezeBreakoutStrategy(rr_ratio=rr_ratio, cooldown_bars=cd, min_sl_pct=min_sl),
+                TrendPullbackStrategy(rr_ratio=rr_ratio, cooldown_bars=cd, min_sl_pct=min_sl),
+                SmcSweepReversalStrategy(rr_ratio=rr_ratio, cooldown_bars=cd, min_sl_pct=min_sl),
+            ]
+        )
 
     def scan_all(self, df: pd.DataFrame, symbol: str) -> List[TradeSetup]:
         all_setups: List[TradeSetup] = []

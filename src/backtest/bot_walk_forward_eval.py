@@ -74,13 +74,6 @@ def run_bot_walk_forward_evaluation(
     save_model_path: Path = PROJECT_ROOT / "models" / "meta_gatekeeper_v1.joblib",
 ) -> Dict:
     symbols = symbols or ["BTC/USDT", "ETH/USDT", "SOL/USDT"]
-    scanner = MultiStrategyScanner(
-        [
-            VolatilitySqueezeBreakoutStrategy(rr_ratio=2.5, cooldown_bars=12, min_sl_pct=0.012),
-            TrendPullbackStrategy(rr_ratio=2.5, cooldown_bars=12, min_sl_pct=0.012),
-            SmcSweepReversalStrategy(rr_ratio=2.5, cooldown_bars=12, min_sl_pct=0.012),
-        ]
-    )
 
     per_sym_outcomes: Dict[str, List[SimulatedTradeOutcome]] = {}
     per_sym_X: Dict[str, np.ndarray] = {}
@@ -90,6 +83,7 @@ def run_bot_walk_forward_evaluation(
         safe = sym.replace("/", "_")
         df = pl.read_parquet(DATA_PROCESSED_DIR / f"{safe}_features.parquet").sort("timestamp").to_pandas()
         lengths.append(len(df))
+        scanner = MultiStrategyScanner.for_symbol(sym, rr_ratio=2.5)
         setups = scanner.scan_all(df, sym)
         outcomes = simulate_setup_outcomes(
             df,

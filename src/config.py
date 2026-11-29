@@ -22,7 +22,16 @@ DEFAULT_SYMBOLS: List[str] = [
     for s in os.getenv("SYMBOLS", "BTC/USDT,ETH/USDT,SOL/USDT").split(",")
     if s.strip()
 ]
+TRADFI_SYMBOLS: List[str] = ["XAUUSD", "EURUSD", "NAS100"]
+ALL_WATCHED_SYMBOLS: List[str] = DEFAULT_SYMBOLS + TRADFI_SYMBOLS
 DEFAULT_TIMEFRAME: str = os.getenv("TIMEFRAME", "1h")
+
+
+def is_tradfi_symbol(symbol: str) -> bool:
+    sym = symbol.upper().strip()
+    if sym in {"XAUUSD", "EURUSD", "GBPUSD", "USDJPY", "NAS100", "US30", "SPX500"}:
+        return True
+    return "/" not in sym
 
 # Annualization factors for 24/7 crypto markets
 CRYPTO_PERIODS_PER_YEAR: Dict[str, int] = {
