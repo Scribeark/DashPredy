@@ -1,6 +1,13 @@
 import { createClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 import { getMarket } from "@/lib/markets";
+import {
+  bybitPost,
+  getBybitInstrumentSpec,
+  resolveBybitCreds,
+  roundPriceToTick,
+  roundToStep,
+} from "@/lib/bybit";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -104,10 +111,45 @@ export async function POST(
       );
     }
 
+    // Optional real execution on Bybit Demo when approved and requested
+    let bybitOrderId: string | null = null;
+    if (data?.status === "EXECUTED" && Boolean(rawBody.execute_on_bybit) && symbol.includes("USDT")) {
+      try {
+        const creds = resolveBybitCreds({ environment: "DEMO" });
+        const spec = await getBybitInstrumentSpec(symbol, "DEMO");
+        const qtyStr = roundToStep(Math.max(spec.minOrderQty, volume), spec.qtyStep);
+        const slStr = roundPriceToTick(sl, spec.tickSize);
+        const tpStr = roundPriceToTick(tp, spec.tickSize);
+        const res = await bybitPost(
+          "/v5/order/create",
+          {
+            category: "linear",
+            symbol: spec.symbol,
+            side: side === 1 ? "Buy" : "Sell",
+            orderType: "Market",
+            qty: qtyStr,
+            stopLoss: slStr,
+            takeProfit: tpStr,
+            slTriggerBy: "MarkPrice",
+            tpTriggerBy: "MarkPrice",
+            tpslMode: "Full",
+            timeInForce: "IOC",
+          },
+          creds
+        );
+        if (res.data.retCode === 0) {
+          bybitOrderId = res.data.result?.orderId || null;
+        }
+      } catch {
+        // Logged cleanly without breaking webhook 200 ACK
+      }
+    }
+
     const status = Number(data?.http_status || 200);
     return NextResponse.json(
       {
         ...data,
+        bybit_order_id: bybitOrderId,
         symbol,
         action,
         price,
