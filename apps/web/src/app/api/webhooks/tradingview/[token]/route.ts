@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getMarket } from "@/lib/markets";
 
 export const runtime = "nodejs";
+export const preferredRegion = "fra1";
 
 async function fetchLivePriceFallback(symbol: string): Promise<number | null> {
   const mkt = getMarket(symbol);

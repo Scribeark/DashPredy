@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { CandleBar, getMarket } from "@/lib/markets";
 
 export const runtime = "nodejs";
+export const preferredRegion = "fra1";
 
 async function fetchBybitCandles(symbol: string, interval: string, limit: number): Promise<CandleBar[]> {
   const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${symbol}&interval=${interval}&limit=${limit}`;
@@ -72,6 +73,58 @@ async function fetchDerivCandles(symbol: string, granularity: number, count: num
   });
 }
 
+const YAHOO_FX_MAP: Record<string, string> = {
+  XAUUSD: "GC=F",
+  EURUSD: "EURUSD=X",
+  GBPUSD: "GBPUSD=X",
+  NAS100: "NQ=F",
+};
+
+async function fetchYahooCandles(symbol: string, interval: string): Promise<CandleBar[]> {
+  const ticker = YAHOO_FX_MAP[symbol] || "GC=F";
+  const yInterval = interval === "15" ? "15m" : "60m";
+  const yRange = interval === "15" ? "59d" : "365d";
+  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
+    ticker
+  )}?interval=${yInterval}&range=${yRange}`;
+  const res = await fetch(url, {
+    headers: { "User-Agent": "Mozilla/5.0 (Macintosh; DashPredy/2.0)" },
+    cache: "no-store",
+  });
+  const json = await res.json();
+  const r0 = json?.chart?.result?.[0];
+  const ts: number[] = r0?.timestamp || [];
+  const q = r0?.indicators?.quote?.[0] || {};
+  const bars: CandleBar[] = [];
+  for (let i = 0; i < ts.length; i++) {
+    const o = q.open?.[i];
+    const h = q.high?.[i];
+    const l = q.low?.[i];
+    const c = q.close?.[i];
+    if (o == null || h == null || l == null || c == null || c <= 0) continue;
+    bars.push({
+      time: ts[i],
+      open: Number(o),
+      high: Number(h),
+      low: Number(l),
+      close: Number(c),
+      volume: Number(q.volume?.[i] || 0),
+    });
+  }
+  return bars.slice(-1000);
+}
+
+async function fetchTradfiCandles(symbol: string, providerSymbol: string, timeframe: string): Promise<{ bars: CandleBar[]; source: string }> {
+  try {
+    const bars = await fetchDerivCandles(providerSymbol, Number(timeframe) * 60, 1000);
+    if (bars.length >= 120) return { bars, source: "deriv" };
+  } catch {
+    // Fallback to Yahoo institutional futures/FX feed when Deriv WS is unavailable
+  }
+  const yBars = await fetchYahooCandles(symbol, timeframe);
+  return { bars: yBars, source: "yahoo_live" };
+}
+
 function calcEMA(values: number[], period: number): number[] {
   const k = 2 / (period + 1);
   const out = new Array<number>(values.length).fill(values[0] || 0);
@@ -112,10 +165,15 @@ export async function POST(req: NextRequest) {
     const initialBalance = Number(body.initialBalance || 100000);
     const timeframe = String(body.timeframe || "60");
 
-    const bars =
-      mkt.provider === "bybit"
-        ? await fetchBybitCandles(mkt.providerSymbol, timeframe, 1000)
-        : await fetchDerivCandles(mkt.providerSymbol, Number(timeframe) * 60, 1000);
+    let bars: CandleBar[] = [];
+    let activeProvider: string = mkt.provider;
+    if (mkt.provider === "bybit") {
+      bars = await fetchBybitCandles(mkt.providerSymbol, timeframe, 1000);
+    } else {
+      const res = await fetchTradfiCandles(mkt.symbol, mkt.providerSymbol, timeframe);
+      bars = res.bars;
+      activeProvider = res.source;
+    }
 
     if (bars.length < 120) {
       return NextResponse.json({ ok: false, error: "Insufficient live candle history returned." }, { status: 400 });
@@ -289,7 +347,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       symbol: mkt.symbol,
-      provider: mkt.provider,
+      provider: activeProvider,
       barsAnalyzed: bars.length,
       rawSetups,
       tradesTaken: rList.length,

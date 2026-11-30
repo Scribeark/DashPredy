@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
 
 export const runtime = "nodejs";
+export const preferredRegion = "fra1";
 
 async function verifyBybit(apiKey: string, apiSecret: string, environment: string) {
   const baseUrl =

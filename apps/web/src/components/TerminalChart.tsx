@@ -241,8 +241,39 @@ export default function TerminalChart({
           if (active) setStatus("error");
         });
     } else {
-      // Deriv Free Live WebSocket for XAUUSD, EURUSD, GBPUSD, NAS100
+      // Deriv Free Live WebSocket with automatic institutional Yahoo live fallback
       const tStart = Date.now();
+      let fellBack = false;
+      const loadYahooFallback = () => {
+        if (!active || fellBack) return;
+        fellBack = true;
+        fetch(`/api/candles?symbol=${encodeURIComponent(market.symbol)}&tf=${tfObj.id}`)
+          .then((r) => r.json())
+          .then((json) => {
+            if (!active || !json.ok || !Array.isArray(json.bars) || json.bars.length === 0) {
+              setStatus("error");
+              return;
+            }
+            setStatus("live");
+            const bars: CandleBar[] = json.bars;
+            candleSeriesRef.current?.setData(
+              bars.map((b) => ({
+                time: b.time as UTCTimestamp,
+                open: b.open,
+                high: b.high,
+                low: b.low,
+                close: b.close,
+              }))
+            );
+            chartRef.current?.timeScale().fitContent();
+            pushBar(bars[bars.length - 1], true, Date.now() - tStart);
+          })
+          .catch(() => {
+            if (active) setStatus("error");
+          });
+      };
+
+      const fallbackTimer = window.setTimeout(loadYahooFallback, 3500);
       ws = new WebSocket("wss://ws.derivws.com/websockets/v3?app_id=1089");
       ws.onopen = () => {
         if (!active) return;
@@ -263,10 +294,12 @@ export default function TerminalChart({
         try {
           const msg = JSON.parse(String(evt.data));
           if (msg.error) {
-            setStatus("error");
+            clearTimeout(fallbackTimer);
+            loadYahooFallback();
             return;
           }
           if (msg.msg_type === "candles" && Array.isArray(msg.candles)) {
+            clearTimeout(fallbackTimer);
             setStatus("live");
             const bars: CandleBar[] = msg.candles.map(
               (c: { epoch: number; open: number; high: number; low: number; close: number }) => ({
@@ -305,7 +338,8 @@ export default function TerminalChart({
         } catch {}
       };
       ws.onerror = () => {
-        if (active) setStatus("error");
+        clearTimeout(fallbackTimer);
+        loadYahooFallback();
       };
     }
 
