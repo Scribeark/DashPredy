@@ -16,9 +16,9 @@ const jetbrains = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "DashPredy — Institutional AI Trading & Prop-Firm Execution Terminal",
+  title: "DashPredy — Automated AI Trading & Prop-Firm Protection",
   description:
-    "Live multi-asset execution terminal, AI Meta-Filter gatekeeper, Prop-Firm Risk Shield, TradingView Webhook Studio, and Trade Journal.",
+    "Connect Bybit, MetaTrader 5, and TradingView to automated AI trading bots protected by an institutional Prop-Firm Drawdown Shield.",
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",

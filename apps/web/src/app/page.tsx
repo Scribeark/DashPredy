@@ -50,7 +50,7 @@ export default function LandingPage() {
               href="/app"
               className="h-9 px-4 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-semibold text-xs sm:text-sm inline-flex items-center gap-1.5 transition shadow-sm"
             >
-              Launch Control Center
+              Open Workspace
               <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -65,15 +65,15 @@ export default function LandingPage() {
         </div>
 
         <h1 className="max-w-4xl mx-auto text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08] text-white">
-          Automated AI Execution &amp;{" "}
+          Automated AI Trading Bots &amp;{" "}
           <span className="bg-gradient-to-r from-sky-400 via-emerald-400 to-teal-300 bg-clip-text text-transparent">
             Prop-Firm Protection
           </span>{" "}
-          in One Control Center.
+          in One Workspace.
         </h1>
 
         <p className="max-w-2xl mx-auto mt-6 text-base sm:text-lg text-slate-400 leading-relaxed">
-          Connect your Bybit, MetaTrader 5, or TradingView strategies. DashPredy
+          Connect your Bybit, MetaTrader 5, or TradingView accounts. DashPredy
           filters low-probability market chop with walk-forward AI, calculates exact
           risk-normalized lot sizes with hard Stop Losses, and auto-locks your
           account before prop-firm drawdown breaches.
@@ -84,7 +84,7 @@ export default function LandingPage() {
             href="/app"
             className="h-12 px-6 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-400 hover:brightness-110 text-slate-950 font-bold text-sm inline-flex items-center gap-2 transition shadow-lg shadow-emerald-500/20"
           >
-            Open Live Bot Control Center
+            Open DashPredy Workspace
             <ArrowRight className="w-4 h-4" />
           </Link>
           <a
