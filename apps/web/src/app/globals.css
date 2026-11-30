@@ -1,0 +1,46 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #090d16;
+  --surface: #0e1526;
+  --elevated: #131c31;
+  --border: #1e293b;
+  --text-primary: #f1f5f9;
+  --text-muted: #94a3b8;
+  --emerald: #22c55e;
+  --crimson: #ef4444;
+  --amber: #f59e0b;
+  --sky: #0ea5e9;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--canvas);
+  color: var(--text-primary);
+  overscroll-behavior-y: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Subtle institutional scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #090d16;
+}
+::-webkit-scrollbar-thumb {
+  background: #1e293b;
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #334155;
+}
