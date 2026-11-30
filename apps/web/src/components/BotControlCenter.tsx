@@ -388,11 +388,11 @@ export default function BotControlCenter() {
     setUser({ id: authUser.id, email: authUser.email || "" });
     const { data: wh } = await supabase
       .from("webhook_endpoints")
-      .select("secret_token")
+      .select("endpoint_token")
       .eq("user_id", authUser.id)
       .limit(1)
       .maybeSingle();
-    if (wh?.secret_token) setWebhookToken(wh.secret_token);
+    if (wh?.endpoint_token) setWebhookToken(wh.endpoint_token);
   }, [supabase]);
 
   useEffect(() => {
@@ -1415,7 +1415,7 @@ export default function BotControlCenter() {
                     <select
                       value={scanTf}
                       onChange={(e) => setScanTf(e.target.value as "15" | "60")}
-                      className="h-9 rounded-lg bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs font-mono text-white"
+                      className="rounded-lg bg-[#060911] border border-white/[0.08] px-3 py-2 text-xs font-mono text-white leading-tight"
                     >
                       <option value="15">15m Candles</option>
                       <option value="60">1h Candles</option>
@@ -1425,7 +1425,7 @@ export default function BotControlCenter() {
                       onChange={(e) =>
                         setScanAiMode(e.target.value as "a_plus" | "moderate" | "off")
                       }
-                      className="h-9 rounded-lg bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs text-white"
+                      className="rounded-lg bg-[#060911] border border-white/[0.08] px-3 py-2 text-xs text-white leading-tight"
                     >
                       <option value="a_plus">AI A+ Filter (≥76%)</option>
                       <option value="moderate">AI Moderate (≥65%)</option>
@@ -1942,7 +1942,7 @@ export default function BotControlCenter() {
                     Emergency Flatten All Kill-Switch
                   </h3>
                   <p className="text-xs text-slate-300 mt-1 max-w-xl">
-                    Closes every open position on your connected Bybit Demo account immediately (`reduceOnly`) and locks all AI Bots until you manually unlock.
+                    Closes every open position on your connected Bybit Demo account immediately using reduce-only market orders and locks all AI Bots until you manually unlock.
                   </p>
                 </div>
                 <div className="w-full sm:w-64 shrink-0">
@@ -2285,7 +2285,7 @@ export default function BotControlCenter() {
                   <select
                     value={btSymbol}
                     onChange={(e) => setBtSymbol(e.target.value)}
-                    className="w-full h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs font-mono text-white"
+                    className="w-full rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-2.5 text-xs font-mono text-white leading-tight"
                   >
                     {MARKETS.map((m) => (
                       <option key={m.symbol} value={m.symbol}>
@@ -2296,7 +2296,7 @@ export default function BotControlCenter() {
                   <select
                     value={btStrategy}
                     onChange={(e) => setBtStrategy(e.target.value)}
-                    className="w-full h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs text-white"
+                    className="w-full rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-2.5 text-xs text-white leading-tight"
                   >
                     <option value="all">All 3 Strategies Combined</option>
                     <option value="vol_squeeze_breakout">Vol Squeeze Breakout</option>
@@ -2306,7 +2306,7 @@ export default function BotControlCenter() {
                   <select
                     value={btAiMode}
                     onChange={(e) => setBtAiMode(e.target.value)}
-                    className="w-full h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs text-white"
+                    className="w-full rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-2.5 text-xs text-white leading-tight"
                   >
                     <option value="a_plus">AI A+ Filter (Top 10%)</option>
                     <option value="moderate">AI Moderate Filter</option>
@@ -2493,38 +2493,63 @@ export default function BotControlCenter() {
                 ))}
               </div>
 
-              {/* Telegram Alerts */}
-              <section className="rounded-2xl bg-[#0b1120] border border-white/[0.07] p-6 max-w-2xl space-y-4">
-                <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-sky-400" />
-                  <h3 className="text-sm font-bold text-white">Telegram Instant Trade Alerts</h3>
-                </div>
-                <p className="text-xs text-slate-400">
-                  Receive instant Telegram notifications whenever an AI Bot enters a trade, moves SL to Break-Even (+1.5R), or triggers the Prop-Firm Drawdown Shield.
-                </p>
-                <div className="flex flex-col sm:flex-row gap-2.5">
-                  <input
-                    type="text"
-                    placeholder="Enter your Telegram Chat ID (e.g. 612940281)"
-                    value={telegramChatId}
-                    onChange={(e) => setTelegramChatId(e.target.value)}
-                    className="flex-1 h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 text-xs font-mono text-white"
-                  />
-                  <button
-                    onClick={() => {
-                      if (!telegramChatId.trim()) {
-                        toast.error("Enter your Telegram Chat ID first.");
-                        return;
-                      }
-                      setTelegramSaved(true);
-                      toast.success("Telegram Chat ID saved for this workspace");
-                    }}
-                    className="h-10 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
-                  >
-                    {telegramSaved ? "Saved ✓" : "Save Alert Target"}
-                  </button>
-                </div>
-              </section>
+              {/* Telegram Alerts & Workspace Security */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                <section className="rounded-2xl bg-[#0b1120] border border-white/[0.07] p-6 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <Bell className="w-4 h-4 text-sky-400" />
+                    <h3 className="text-sm font-bold text-white">Telegram Instant Trade Alerts</h3>
+                  </div>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    Receive instant Telegram notifications whenever an AI Bot enters a trade, moves SL to Break-Even (+1.5R), or triggers the Prop-Firm Drawdown Shield.
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2.5">
+                    <input
+                      type="text"
+                      placeholder="Enter your Telegram Chat ID (e.g. 612940281)"
+                      value={telegramChatId}
+                      onChange={(e) => setTelegramChatId(e.target.value)}
+                      className="flex-1 h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 text-xs font-mono text-white"
+                    />
+                    <button
+                      onClick={() => {
+                        if (!telegramChatId.trim()) {
+                          toast.error("Enter your Telegram Chat ID first.");
+                          return;
+                        }
+                        setTelegramSaved(true);
+                        toast.success("Telegram Chat ID saved for this workspace");
+                      }}
+                      className="h-10 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold text-xs cursor-pointer"
+                    >
+                      {telegramSaved ? "Saved ✓" : "Save Alert Target"}
+                    </button>
+                  </div>
+                </section>
+
+                <section className="rounded-2xl bg-[#0b1120] border border-white/[0.07] p-6 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                    <h3 className="text-sm font-bold text-white">Workspace Security &amp; Custody</h3>
+                  </div>
+                  <div className="space-y-2 text-xs text-slate-400">
+                    <div className="flex items-center justify-between py-1.5 border-b border-white/[0.05]">
+                      <span>Signed-in Workspace</span>
+                      <span className="font-mono text-slate-200">
+                        {user ? user.email : "Guest Preview"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5 border-b border-white/[0.05]">
+                      <span>Execution Environment</span>
+                      <span className="font-mono text-emerald-400">Bybit Demo V5 (Non-Custodial)</span>
+                    </div>
+                    <div className="flex items-center justify-between py-1.5">
+                      <span>Withdrawal Permissions</span>
+                      <span className="font-mono text-slate-200">Disabled by Design</span>
+                    </div>
+                  </div>
+                </section>
+              </div>
             </div>
           )}
         </main>
