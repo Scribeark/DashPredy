@@ -613,9 +613,9 @@ export default function BotControlCenter() {
                         <Zap className="w-4 h-4 text-emerald-400" />
                         Real Bybit Demo Execution
                       </h2>
-                      <p className="text-[11px] text-slate-400 mt-0.5">
+                      <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
                         Sends an actual order with attached hard SL &amp; TP to{" "}
-                        <span className="font-mono text-slate-300">api-demo.bybit.com</span>.
+                        <span className="font-mono text-slate-300 whitespace-nowrap">api-demo.bybit.com</span>.
                       </p>
                     </div>
                   </div>
@@ -1012,7 +1012,7 @@ export default function BotControlCenter() {
               <div className="rounded-xl bg-[#060911] border border-white/[0.07] p-4">
                 <div className="text-slate-400">Hard Stop-Loss Policy</div>
                 <div className="text-lg font-mono font-bold text-white mt-1">
-                  Mandatory Exchange-Side
+                  Exchange-Side SL
                 </div>
               </div>
               <div className="rounded-xl bg-[#060911] border border-white/[0.07] p-4">
@@ -1047,11 +1047,11 @@ export default function BotControlCenter() {
                 </Link>
               </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 items-center">
                 <select
                   value={btSymbol}
                   onChange={(e) => setBtSymbol(e.target.value)}
-                  className="h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 text-xs font-mono"
+                  className="w-full h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs font-mono text-white"
                 >
                   {MARKETS.map((m) => (
                     <option key={m.symbol} value={m.symbol}>
@@ -1062,7 +1062,7 @@ export default function BotControlCenter() {
                 <select
                   value={btStrategy}
                   onChange={(e) => setBtStrategy(e.target.value)}
-                  className="h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 text-xs"
+                  className="w-full h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs text-white"
                 >
                   <option value="all">All 3 Strategies</option>
                   <option value="vol_squeeze_breakout">Vol Squeeze Breakout</option>
@@ -1072,7 +1072,7 @@ export default function BotControlCenter() {
                 <select
                   value={btAiMode}
                   onChange={(e) => setBtAiMode(e.target.value)}
-                  className="h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 text-xs"
+                  className="w-full h-10 rounded-xl bg-[#060911] border border-white/[0.08] px-3 py-0 text-xs text-white"
                 >
                   <option value="a_plus">AI A+ Filter (Top 10%)</option>
                   <option value="moderate">AI Moderate</option>
@@ -1081,7 +1081,7 @@ export default function BotControlCenter() {
                 <button
                   onClick={runLiveBacktest}
                   disabled={btLoading}
-                  className="h-10 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                  className="w-full h-10 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
                 >
                   {btLoading ? "Running..." : "Run Live Backtest"}
                 </button>

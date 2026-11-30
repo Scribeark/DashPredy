@@ -18,9 +18,54 @@ const INTERVAL_MAP: Record<string, { interval: string; range: string }> = {
   "240": { interval: "60m", range: "120d" },
 };
 
+const BYBIT_INTERVAL: Record<string, string> = {
+  "1": "1",
+  "5": "5",
+  "15": "15",
+  "60": "60",
+  "240": "240",
+  "1m": "1",
+  "5m": "5",
+  "15m": "15",
+  "1h": "60",
+  "4h": "240",
+};
+
 export async function GET(req: NextRequest) {
   const symbol = (req.nextUrl.searchParams.get("symbol") || "XAUUSD").toUpperCase();
-  const tf = req.nextUrl.searchParams.get("tf") || "15";
+  const tf = req.nextUrl.searchParams.get("tf") || req.nextUrl.searchParams.get("interval") || "15";
+  const limit = Math.min(500, Math.max(10, Number(req.nextUrl.searchParams.get("limit") || 300)));
+
+  // Crypto linear perpetuals directly from Bybit V5 public kline endpoint (fra1 EU)
+  if (symbol.endsWith("USDT")) {
+    try {
+      const interval = BYBIT_INTERVAL[tf] || "15";
+      const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(
+        symbol
+      )}&interval=${interval}&limit=${limit}`;
+      const res = await fetch(url, { cache: "no-store" });
+      const json = await res.json();
+      const rows: string[][] = json?.result?.list || [];
+      const bars = rows
+        .slice()
+        .reverse()
+        .map((r) => ({
+          time: Math.floor(Number(r[0]) / 1000),
+          open: Number(r[1]),
+          high: Number(r[2]),
+          low: Number(r[3]),
+          close: Number(r[4]),
+          volume: Number(r[5]),
+        }));
+      return NextResponse.json({ ok: true, symbol, source: "bybit", bars });
+    } catch (err) {
+      return NextResponse.json(
+        { ok: false, error: err instanceof Error ? err.message : "Bybit candle fetch failed" },
+        { status: 500 }
+      );
+    }
+  }
+
   const ticker = YAHOO_MAP[symbol] || "GC=F";
   const cfg = INTERVAL_MAP[tf] || INTERVAL_MAP["15"];
 
@@ -52,7 +97,7 @@ export async function GET(req: NextRequest) {
         volume: Number(q.volume?.[i] || 0),
       });
     }
-    return NextResponse.json({ ok: true, symbol, ticker, bars: bars.slice(-300) });
+    return NextResponse.json({ ok: true, symbol, source: "yahoo", ticker, bars: bars.slice(-limit) });
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "Candle fetch failed" },
