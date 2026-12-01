@@ -72,21 +72,8 @@ function LoginForm() {
         });
       } catch {}
 
-      if (nextPath === "/app") {
-        const { data: profile } = await supabase
-          .from("profiles")
-          .select("role")
-          .eq("id", userId)
-          .maybeSingle();
-        if (profile?.role === "super_admin" || profile?.role === "admin") {
-          toast.success("Signed in with Super-Admin clearance");
-          router.push("/admin");
-          router.refresh();
-          return;
-        }
-      }
-      toast.success("Welcome to DashPredy");
-      router.push(nextPath);
+      toast.success("Welcome back");
+      router.push(nextPath.startsWith("/admin") ? "/app" : nextPath);
       router.refresh();
     },
     [nextPath, router, supabase]
@@ -224,10 +211,10 @@ function LoginForm() {
               <DashPredyLogo variant="mark" size="lg" />
             </div>
             <h1 className="text-xl font-bold tracking-tight">
-              {mode === "signin" ? "Sign in to DashPredy" : "Create your DashPredy workspace"}
+              Sign in to DashPredy
             </h1>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-              Sign in is required before accessing AI bots, broker connections, or admin governance.
+              Private personal AI trading desk. Authorized owner access only.
             </p>
           </div>
 
@@ -300,43 +287,13 @@ function LoginForm() {
               disabled={loading}
               className="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm transition cursor-pointer disabled:opacity-50 shadow-md shadow-blue-600/20"
             >
-              {loading
-                ? "Authenticating..."
-                : mode === "signin"
-                ? "Sign In"
-                : "Create Account"}
+              {loading ? "Signing in..." : "Sign In"}
             </button>
           </form>
-
-          <div className="text-center text-xs text-[var(--text-muted)]">
-            {mode === "signin" ? (
-              <>
-                New to DashPredy?{" "}
-                <button
-                  type="button"
-                  onClick={() => setMode("signup")}
-                  className="text-blue-600 dark:text-sky-400 font-semibold hover:underline cursor-pointer"
-                >
-                  Create a free workspace
-                </button>
-              </>
-            ) : (
-              <>
-                Already have an account?{" "}
-                <button
-                  type="button"
-                  onClick={() => setMode("signin")}
-                  className="text-blue-600 dark:text-sky-400 font-semibold hover:underline cursor-pointer"
-                >
-                  Sign in
-                </button>
-              </>
-            )}
-          </div>
         </div>
 
         <p className="text-center text-[11px] text-[var(--text-muted)]">
-          Trade-only API access. DashPredy never holds your funds.
+          Private trading desk · Trade-only API access.
         </p>
       </div>
     </div>

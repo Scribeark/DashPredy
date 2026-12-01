@@ -5,16 +5,10 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
-  ArrowRight,
-  ArrowUpRight,
   Bell,
   Bot,
-  CandlestickChart,
   Check,
-  CheckCircle2,
   Copy,
-  CreditCard,
-  Crown,
   Download,
   FlaskConical,
   LayoutDashboard,
@@ -25,26 +19,20 @@ import {
   Plus,
   Radar,
   RefreshCw,
+  Server,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
-  Trash2,
+  Terminal,
   TrendingDown,
   TrendingUp,
   Webhook,
   X,
-  Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
-import {
-  MARKETS,
-  MarketInstrument,
-  STRATEGY_CATALOG,
-  SUPPORTED_BROKERS,
-  TimeframeId,
-} from "@/lib/markets";
+import { MARKETS, MarketInstrument, STRATEGY_CATALOG, TimeframeId } from "@/lib/markets";
 import type { ChartPositionOverlay } from "./TerminalChart";
 import type { AiScanSignal } from "@/app/api/ai/scan/route";
 import HoldKillSwitch from "./HoldKillSwitch";
@@ -54,15 +42,7 @@ import DashPredyLogo from "./DashPredyLogo";
 const TerminalChart = dynamic(() => import("./TerminalChart"), { ssr: false });
 const EquityChart = dynamic(() => import("./EquityChart"), { ssr: false });
 
-type NavSection =
-  | "overview"
-  | "bots"
-  | "accounts"
-  | "shield"
-  | "market"
-  | "lab"
-  | "billing";
-
+type NavSection = "dashboard" | "bots" | "risk" | "backtest" | "connections";
 type DispatchMode = "auto" | "approve" | "notify_only";
 
 interface WorkspaceProps {
@@ -104,9 +84,7 @@ interface ManagedBot {
   subtitle: string;
   symbols: string[];
   venue: string;
-  strategyLabel: string;
   riskPct: number;
-  aiMode: "a_plus" | "moderate" | "off";
   dispatchMode: DispatchMode;
   enabled: boolean;
 }
@@ -123,7 +101,6 @@ interface TradeApprovalRow {
   ai_confidence: number;
   reason: string;
   status: string;
-  execution_venue: string;
   created_at: string;
 }
 
@@ -131,32 +108,15 @@ interface CustomStrategyRow {
   id: string;
   name: string;
   description_prompt: string;
-  symbols: string[];
   timeframe: string;
-  rr_ratio: number;
   dispatch_mode: DispatchMode;
-  is_active: boolean;
-  admin_review_status: string;
-  rule_spec: { humanSummary?: string; baseEngine?: string };
-}
-
-interface SavedAccountRow {
-  id: string;
-  label: string;
-  broker_type: string;
-  provider_tag?: string;
-  environment: string;
-  api_key_preview?: string;
-  permissions_verified: boolean;
-  equity: number;
+  rule_spec: { humanSummary?: string };
 }
 
 interface BacktestResult {
   symbol: string;
-  source: string;
   barsCount: number;
   initialBalance: number;
-  finalBalance: number;
   returnPct: number;
   maxDdPct: number;
   winRate: number;
@@ -170,37 +130,31 @@ interface BacktestResult {
 const INITIAL_BOTS: ManagedBot[] = [
   {
     id: "crypto-momentum",
-    name: "Crypto Momentum AI",
-    subtitle: "Scans BTC, ETH, SOL & BNB perpetuals across 15m/1h/4h for breakouts and pullbacks.",
+    name: "Crypto Momentum",
+    subtitle: "BTC, ETH, SOL & BNB breakouts and trend pullbacks.",
     symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
-    venue: "Bybit V5",
-    strategyLabel: "Squeeze + Pullback + Donchian",
+    venue: "Bybit Demo",
     riskPct: 0.5,
-    aiMode: "a_plus",
     dispatchMode: "approve",
     enabled: true,
   },
   {
-    id: "gold-prop-safe",
-    name: "Gold & FX Prop-Safe Bot",
-    subtitle: "SMC sweeps, Asia range raids & Killzone ORB sized strictly for prop challenges.",
+    id: "gold-fx-prop",
+    name: "Gold & FX Prop-Safe",
+    subtitle: "Liquidity sweeps, Killzone opens & VWAP snap-backs.",
     symbols: ["XAUTUSDT", "XAUUSD", "EURUSD", "NAS100"],
-    venue: "Bybit / MT5 Bridge",
-    strategyLabel: "SMC + Killzone + VWAP",
+    venue: "Bybit / MT5",
     riskPct: 0.5,
-    aiMode: "a_plus",
     dispatchMode: "auto",
     enabled: true,
   },
   {
-    id: "tv-signal-router",
-    name: "TradingView Signal Bot",
-    subtitle: "Receives TradingView alerts, applies AI & Prop Shield, and dispatches automatically.",
-    symbols: ["Any TV Alert"],
-    venue: "Bybit + MT5",
-    strategyLabel: "Webhook Automation",
+    id: "tv-signals",
+    name: "TradingView Alerts",
+    subtitle: "Executes incoming TradingView alerts with automatic SL & TP.",
+    symbols: ["TradingView Alerts"],
+    venue: "Bybit / MT5",
     riskPct: 0.5,
-    aiMode: "moderate",
     dispatchMode: "approve",
     enabled: false,
   },
@@ -213,38 +167,7 @@ const PROP_PRESETS: Record<
   FTMO: { name: "FTMO", softDaily: 3.5, maxDaily: 5.0, softTotal: 7.5, maxTotal: 10.0 },
   FundedNext: { name: "FundedNext", softDaily: 3.5, maxDaily: 5.0, softTotal: 7.5, maxTotal: 10.0 },
   The5ers: { name: "The5ers", softDaily: 3.2, maxDaily: 4.0, softTotal: 6.5, maxTotal: 8.0 },
-  Personal: { name: "Personal Account", softDaily: 4.0, maxDaily: 6.0, softTotal: 12.0, maxTotal: 15.0 },
-};
-
-const NAV_META: Record<NavSection, { title: string; subtitle: string }> = {
-  overview: {
-    title: "Overview",
-    subtitle: "Live automation pipeline, pending trade approvals, and connected portfolio status.",
-  },
-  bots: {
-    title: "AI Bots & Strategies",
-    subtitle: "Configure Auto-Execute vs. Ask-Permission modes, scan live markets, or build custom rules.",
-  },
-  accounts: {
-    title: "Connected Accounts",
-    subtitle: "Link Bybit, MetaTrader 5, Binance, OKX, cTrader, Deriv, and TradingView securely.",
-  },
-  shield: {
-    title: "Prop-Firm Risk Shield",
-    subtitle: "Hard daily loss buffers, exchange-side Stop Losses, +1.5R Break-Even, and Kill-Switch.",
-  },
-  market: {
-    title: "Live Market & Trades",
-    subtitle: "Real-time candlestick charts, live open positions, and manual Demo testing.",
-  },
-  lab: {
-    title: "Strategy Lab",
-    subtitle: "Backtest strategies on 1,000 real live candles and check prop-challenge survival.",
-  },
-  billing: {
-    title: "Plan & Alerts",
-    subtitle: "Manage your DashPredy subscription (Paystack NGN / Stripe USD) and Telegram alerts.",
-  },
+  Personal: { name: "Personal", softDaily: 4.0, maxDaily: 6.0, softTotal: 12.0, maxTotal: 15.0 },
 };
 
 function fmtUsd(n: number | undefined | null) {
@@ -256,63 +179,47 @@ function fmtUsd(n: number | undefined | null) {
   });
 }
 
-export default function BotControlCenter({
-  initialEmail,
-  initialRole,
-  initialTier,
-}: WorkspaceProps) {
+export default function BotControlCenter({ initialEmail }: WorkspaceProps) {
   const router = useRouter();
   const supabase = useMemo(() => createClient(), []);
-  const isAdmin = initialRole === "admin" || initialRole === "super_admin";
 
-  // Navigation
-  const [section, setSection] = useState<NavSection>("overview");
+  const [section, setSection] = useState<NavSection>("dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidePanelTab, setSidePanelTab] = useState<"signals" | "order">("signals");
   const [webhookToken, setWebhookToken] = useState("loading...");
   const [origin, setOrigin] = useState("https://dashpredy-app.vercel.app");
 
-  // Live Bybit Demo Account State
+  // Live Bybit Demo Account
   const [bybit, setBybit] = useState<BybitSyncState | null>(null);
   const [syncingBybit, setSyncingBybit] = useState(false);
 
-  // Saved Per-User Accounts
-  const [savedAccounts, setSavedAccounts] = useState<SavedAccountRow[]>([]);
-  const [newBrokerType, setNewBrokerType] = useState("BYBIT");
-  const [newBrokerEnv, setNewBrokerEnv] = useState("DEMO");
-  const [newBrokerLabel, setNewBrokerLabel] = useState("");
-  const [newApiKey, setNewApiKey] = useState("");
-  const [newApiSecret, setNewApiSecret] = useState("");
-  const [savingAccount, setSavingAccount] = useState(false);
-
-  // Bot Fleet, Approvals & Live AI Scanner
+  // Bots, Approvals & Live Scanner
   const [bots, setBots] = useState<ManagedBot[]>(INITIAL_BOTS);
   const [approvals, setApprovals] = useState<TradeApprovalRow[]>([]);
   const [customStrategies, setCustomStrategies] = useState<CustomStrategyRow[]>([]);
   const [scanSignals, setScanSignals] = useState<AiScanSignal[]>([]);
   const [scanning, setScanning] = useState(false);
   const [lastScanAt, setLastScanAt] = useState<string | null>(null);
-  const [scanLatencyMs, setScanLatencyMs] = useState<number | null>(null);
   const [scanTf, setScanTf] = useState<"5" | "15" | "60" | "240">("15");
   const [scanAiMode, setScanAiMode] = useState<"a_plus" | "moderate" | "off">("a_plus");
   const [autoScan, setAutoScan] = useState(false);
   const [executingSymbol, setExecutingSymbol] = useState<string | null>(null);
 
-  // Custom Strategy Builder form
+  // Add Custom Strategy
   const [csName, setCsName] = useState("");
   const [csPrompt, setCsPrompt] = useState("");
   const [csTimeframe, setCsTimeframe] = useState("15m");
-  const [csRR, setCsRR] = useState(2.5);
   const [csDispatch, setCsDispatch] = useState<DispatchMode>("approve");
-  const [csCompiling, setCsCompiling] = useState(false);
+  const [csSaving, setCsSaving] = useState(false);
 
-  // Prop Shield
+  // Risk Guard
   const [preset, setPreset] = useState<keyof typeof PROP_PRESETS>("FTMO");
   const [shieldLocked, setShieldLocked] = useState(false);
   const [hardSlOnly, setHardSlOnly] = useState(true);
   const [autoBreakeven, setAutoBreakeven] = useState(true);
   const [newsGuard, setNewsGuard] = useState(true);
 
-  // Live Market & Manual Test Ticket
+  // Chart & Quick Order
   const [market, setMarket] = useState<MarketInstrument>(MARKETS[0]);
   const [timeframe, setTimeframe] = useState<TimeframeId>("15");
   const [livePrice, setLivePrice] = useState<number>(0);
@@ -322,15 +229,14 @@ export default function BotControlCenter({
   const [execRR, setExecRR] = useState(2.5);
   const [executing, setExecuting] = useState(false);
 
-  // Strategy Lab
+  // Backtest
   const [btSymbol, setBtSymbol] = useState("BTCUSDT");
   const [btStrategy, setBtStrategy] = useState("all");
   const [btAiMode, setBtAiMode] = useState("a_plus");
   const [btLoading, setBtLoading] = useState(false);
   const [btResult, setBtResult] = useState<BacktestResult | null>(null);
 
-  // Billing & Telegram
-  const [checkoutBusy, setCheckoutBusy] = useState<string | null>(null);
+  // Telegram
   const [telegramChatId, setTelegramChatId] = useState("");
   const [telegramSaved, setTelegramSaved] = useState(false);
 
@@ -354,19 +260,13 @@ export default function BotControlCenter({
     }
   }, []);
 
-  const loadPersistedData = useCallback(async () => {
+  const loadPersisted = useCallback(async () => {
     try {
-      const [acctRes, appRes, stratRes] = await Promise.all([
-        fetch("/api/accounts", { cache: "no-store" }),
+      const [appRes, stratRes] = await Promise.all([
         fetch("/api/approvals", { cache: "no-store" }),
         fetch("/api/strategies/compile", { cache: "no-store" }),
       ]);
-      const [aJson, pJson, sJson] = await Promise.all([
-        acctRes.json(),
-        appRes.json(),
-        stratRes.json(),
-      ]);
-      if (aJson.ok) setSavedAccounts(aJson.accounts || []);
+      const [pJson, sJson] = await Promise.all([appRes.json(), stratRes.json()]);
       if (pJson.ok) setApprovals(pJson.approvals || []);
       if (sJson.ok) setCustomStrategies(sJson.strategies || []);
 
@@ -381,12 +281,11 @@ export default function BotControlCenter({
           .limit(1)
           .maybeSingle();
         if (wh?.endpoint_token) setWebhookToken(wh.endpoint_token);
-        else setWebhookToken("not-provisioned");
       }
     } catch {}
   }, [supabase]);
 
-  const runLiveAiScan = useCallback(
+  const runLiveScan = useCallback(
     async (silent = false) => {
       setScanning(true);
       try {
@@ -411,21 +310,20 @@ export default function BotControlCenter({
         });
         const data = await res.json();
         if (!data.ok) {
-          if (!silent) toast.error(data.error || "AI scan failed");
+          if (!silent) toast.error(data.error || "Scan failed");
           return;
         }
         setScanSignals(data.signals || []);
         setLastScanAt(
-          new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
+          new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
         );
-        setScanLatencyMs(data.latencyMs || null);
         if (!silent) {
           toast.success(
-            `Scanned ${data.signals?.length || 0} markets in ${data.latencyMs}ms · ${data.approvedCount} approved`
+            `Scanned ${data.signals?.length || 0} markets · ${data.approvedCount} high-confidence setup(s)`
           );
         }
       } catch {
-        if (!silent) toast.error("Network error running AI scan");
+        if (!silent) toast.error("Network error scanning markets");
       } finally {
         setScanning(false);
       }
@@ -435,23 +333,23 @@ export default function BotControlCenter({
 
   useEffect(() => {
     syncRealBybit(true);
-    loadPersistedData();
+    loadPersisted();
     const id = setInterval(() => syncRealBybit(true), 20000);
     return () => clearInterval(id);
-  }, [syncRealBybit, loadPersistedData]);
+  }, [syncRealBybit, loadPersisted]);
 
   useEffect(() => {
     if (!initialScanRef.current) {
       initialScanRef.current = true;
-      runLiveAiScan(true);
+      runLiveScan(true);
     }
-  }, [runLiveAiScan]);
+  }, [runLiveScan]);
 
   useEffect(() => {
     if (!autoScan || shieldLocked) return;
-    const id = setInterval(() => runLiveAiScan(true), 60000);
+    const id = setInterval(() => runLiveScan(true), 60000);
     return () => clearInterval(id);
-  }, [autoScan, shieldLocked, runLiveAiScan]);
+  }, [autoScan, shieldLocked, runLiveScan]);
 
   const executeBybitOrder = async (opts: {
     symbol: string;
@@ -461,7 +359,7 @@ export default function BotControlCenter({
     fromScanner?: boolean;
   }) => {
     if (shieldLocked) {
-      toast.error("Risk Shield Kill-Switch is locked.");
+      toast.error("Risk Guard is halted. Unlock it under Risk Guard first.");
       return;
     }
     if (opts.fromScanner) setExecutingSymbol(opts.symbol);
@@ -484,18 +382,18 @@ export default function BotControlCenter({
         return;
       }
       toast.success(
-        `Filled (${data.latencyMs}ms): ${data.side} ${data.qty} ${data.symbol} · SL ${data.stopLoss} · TP ${data.takeProfit}`
+        `Filled on Bybit Demo: ${data.side} ${data.qty} ${data.symbol} · SL ${data.stopLoss} · TP ${data.takeProfit}`
       );
       setTimeout(() => syncRealBybit(true), 700);
     } catch {
-      toast.error("Failed to execute on Bybit Demo");
+      toast.error("Failed to send order to Bybit Demo");
     } finally {
       setExecuting(false);
       setExecutingSymbol(null);
     }
   };
 
-  const queueForApproval = async (sig: AiScanSignal) => {
+  const queueApproval = async (sig: AiScanSignal) => {
     const res = await fetch("/api/approvals", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -514,12 +412,9 @@ export default function BotControlCenter({
       }),
     });
     const data = await res.json();
-    if (!data.ok) {
-      toast.error(data.error || "Could not queue approval");
-      return;
-    }
-    toast.success(`Queued ${sig.symbol} in Ask-Permission Inbox`);
-    loadPersistedData();
+    if (!data.ok) return toast.error(data.error || "Could not queue approval");
+    toast.success(`Added ${sig.symbol} to Pending Approvals`);
+    loadPersisted();
   };
 
   const decideApproval = async (id: string, action: "approve" | "reject") => {
@@ -529,22 +424,15 @@ export default function BotControlCenter({
       body: JSON.stringify({ id, action }),
     });
     const data = await res.json();
-    if (!data.ok) {
-      toast.error(data.error || `Failed to ${action}`);
-      return;
-    }
-    toast.success(
-      action === "approve"
-        ? `Approved & Executed (Order ${data.orderId})`
-        : "Setup skipped"
-    );
-    loadPersistedData();
+    if (!data.ok) return toast.error(data.error || "Action failed");
+    toast.success(action === "approve" ? "Trade approved & executed on Bybit Demo" : "Setup dismissed");
+    loadPersisted();
     if (action === "approve") setTimeout(() => syncRealBybit(true), 700);
   };
 
-  const compileCustomStrategy = async (e: React.FormEvent) => {
+  const saveCustomStrategy = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCsCompiling(true);
+    setCsSaving(true);
     try {
       const res = await fetch("/api/strategies/compile", {
         method: "POST",
@@ -553,80 +441,18 @@ export default function BotControlCenter({
           name: csName,
           descriptionPrompt: csPrompt,
           timeframe: csTimeframe,
-          rrRatio: csRR,
+          rrRatio: 2.5,
           dispatchMode: csDispatch,
         }),
       });
       const data = await res.json();
-      if (!data.ok) {
-        toast.error(data.error || "Compilation failed");
-        return;
-      }
-      toast.success(`Compiled & saved "${data.strategy.name}"`);
+      if (!data.ok) return toast.error(data.error || "Could not save strategy");
+      toast.success(`Saved strategy "${data.strategy.name}"`);
       setCsName("");
       setCsPrompt("");
-      loadPersistedData();
+      loadPersisted();
     } finally {
-      setCsCompiling(false);
-    }
-  };
-
-  const saveBrokerConnection = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setSavingAccount(true);
-    try {
-      const res = await fetch("/api/accounts", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          brokerType: newBrokerType,
-          providerTag: newBrokerType,
-          environment: newBrokerEnv,
-          label: newBrokerLabel || `${newBrokerType} ${newBrokerEnv}`,
-          apiKey: newApiKey,
-          apiSecret: newApiSecret,
-        }),
-      });
-      const data = await res.json();
-      if (!data.ok) {
-        toast.error(data.error || "Could not save broker account");
-        return;
-      }
-      toast.success("Encrypted & saved broker connection");
-      setNewBrokerLabel("");
-      setNewApiKey("");
-      setNewApiSecret("");
-      loadPersistedData();
-    } finally {
-      setSavingAccount(false);
-    }
-  };
-
-  const removeBrokerConnection = async (id: string) => {
-    const res = await fetch(`/api/accounts?id=${encodeURIComponent(id)}`, { method: "DELETE" });
-    const data = await res.json();
-    if (data.ok) {
-      toast.info("Connection removed");
-      loadPersistedData();
-    }
-  };
-
-  const startBillingCheckout = async (provider: "paystack" | "stripe", plan: "pro" | "enterprise") => {
-    setCheckoutBusy(`${provider}-${plan}`);
-    try {
-      const res = await fetch("/api/billing/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider, plan }),
-      });
-      const data = await res.json();
-      if (data.ok && data.checkoutUrl) {
-        window.location.href = data.checkoutUrl;
-        return;
-      }
-      toast.info(data.error || "Billing key not yet configured.");
-    } finally {
-      setCheckoutBusy(null);
+      setCsSaving(false);
     }
   };
 
@@ -637,12 +463,12 @@ export default function BotControlCenter({
       body: JSON.stringify({ symbol: pos.symbol, entryPrice: pos.entryPrice }),
     });
     const data = await res.json();
-    if (!data.ok) return toast.error(data.error || "Breakeven failed");
-    toast.success(`${pos.symbol} SL moved to Breakeven (${pos.entryPrice})`);
+    if (!data.ok) return toast.error(data.error || "Could not move SL");
+    toast.success(`${pos.symbol} stop loss moved to entry (${pos.entryPrice})`);
     syncRealBybit(true);
   };
 
-  const closeRealBybitPos = async (pos: BybitPosition) => {
+  const closeBybitPos = async (pos: BybitPosition) => {
     const res = await fetch("/api/bybit/close", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -654,7 +480,7 @@ export default function BotControlCenter({
     setTimeout(() => syncRealBybit(true), 600);
   };
 
-  const triggerRealKillSwitch = async () => {
+  const triggerKillSwitch = async () => {
     setShieldLocked(true);
     setBots((prev) => prev.map((b) => ({ ...b, enabled: false })));
     const res = await fetch("/api/bybit/close", {
@@ -663,7 +489,7 @@ export default function BotControlCenter({
       body: JSON.stringify({ flattenAll: true }),
     });
     const data = await res.json();
-    toast.error(`KILL-SWITCH TRIGGERED · ${data.closedCount || 0} position(s) flattened.`);
+    toast.error(`Emergency stop triggered · ${data.closedCount || 0} position(s) closed · Bots paused.`);
     setTimeout(() => syncRealBybit(true), 700);
   };
 
@@ -686,7 +512,7 @@ export default function BotControlCenter({
       const data = await res.json();
       if (!data.ok) return toast.error(data.error || "Backtest failed");
       setBtResult(data);
-      toast.success(`Simulated ${data.totalTrades} trades across ${data.barsCount} live candles`);
+      toast.success(`Simulated ${data.totalTrades} trades across ${data.barsCount} candles`);
     } finally {
       setBtLoading(false);
     }
@@ -695,7 +521,6 @@ export default function BotControlCenter({
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
   const openCount = bybit?.positions?.length || 0;
   const activeBotsCount = bots.filter((b) => b.enabled).length;
-  const approvedSignalsCount = scanSignals.filter((s) => s.verdict === "APPROVED").length;
   const activePreset = PROP_PRESETS[preset];
   const dailyLossPct =
     bybit?.ok && bybit.totalEquity && (bybit.unrealisedPnl || 0) < 0
@@ -716,35 +541,32 @@ export default function BotControlCenter({
 
   const webhookUrl = `${origin}/api/webhooks/tradingview/${webhookToken}`;
 
-  const navGroups: {
+  const navItems: {
+    id: NavSection;
     label: string;
-    items: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }>; badge?: string }[];
+    icon: React.ComponentType<{ className?: string }>;
+    badge?: string;
   }[] = [
     {
-      label: "Workspace",
-      items: [
-        {
-          id: "overview",
-          label: "Overview",
-          icon: LayoutDashboard,
-          badge: pendingApprovals.length ? `${pendingApprovals.length} pending` : undefined,
-        },
-        { id: "bots", label: "AI Bots", icon: Bot, badge: `${activeBotsCount} ON` },
-        { id: "accounts", label: "Accounts", icon: Link2, badge: `${1 + savedAccounts.length}` },
-        { id: "shield", label: "Risk Shield", icon: Shield, badge: shieldLocked ? "HALT" : undefined },
-      ],
+      id: "dashboard",
+      label: "Dashboard",
+      icon: LayoutDashboard,
+      badge: openCount ? `${openCount} open` : undefined,
     },
     {
-      label: "Tools",
-      items: [
-        { id: "market", label: "Live Market", icon: CandlestickChart, badge: openCount ? String(openCount) : undefined },
-        { id: "lab", label: "Strategy Lab", icon: FlaskConical },
-      ],
+      id: "bots",
+      label: "Bots & Signals",
+      icon: Bot,
+      badge: `${activeBotsCount} ON`,
     },
     {
-      label: "Account",
-      items: [{ id: "billing", label: "Plan & Alerts", icon: CreditCard }],
+      id: "risk",
+      label: "Risk Guard",
+      icon: Shield,
+      badge: shieldLocked ? "HALT" : undefined,
     },
+    { id: "backtest", label: "Backtest", icon: FlaskConical },
+    { id: "connections", label: "Brokers & Docker", icon: Link2 },
   ];
 
   const selectNav = (id: NavSection) => {
@@ -761,74 +583,53 @@ export default function BotControlCenter({
         <button
           onClick={() => setMobileMenuOpen(false)}
           className="lg:hidden p-1.5 rounded-lg text-[var(--text-muted)]"
-          aria-label="Close navigation"
+          aria-label="Close menu"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-6">
-        {navGroups.map((group) => (
-          <div key={group.label}>
-            <div className="px-3 mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-subtle)]">
-              {group.label}
-            </div>
-            <div className="space-y-1">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const active = section === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => selectNav(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer ${
-                      active
-                        ? "bg-blue-600 text-white shadow-md shadow-blue-600/20"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-                    }`}
-                  >
-                    <span className="flex items-center gap-2.5">
-                      <Icon className="w-4 h-4" />
-                      {item.label}
-                    </span>
-                    {item.badge && (
-                      <span
-                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md ${
-                          item.badge === "HALT"
-                            ? "bg-rose-500/20 text-rose-500"
-                            : active
-                            ? "bg-white/20 text-white"
-                            : "bg-black/[0.05] dark:bg-white/[0.08]"
-                        }`}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        ))}
+      <nav className="flex-1 p-3 space-y-1">
+        {navItems.map((item) => {
+          const Icon = item.icon;
+          const active = section === item.id;
+          return (
+            <button
+              key={item.id}
+              onClick={() => selectNav(item.id)}
+              className={`w-full flex items-center justify-between px-3 py-2.5 rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                active
+                  ? "bg-blue-600 text-white shadow-sm"
+                  : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
+              }`}
+            >
+              <span className="flex items-center gap-2.5">
+                <Icon className="w-4 h-4" />
+                {item.label}
+              </span>
+              {item.badge && (
+                <span
+                  className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md ${
+                    item.badge === "HALT"
+                      ? "bg-rose-500/20 text-rose-500"
+                      : active
+                      ? "bg-white/20 text-white"
+                      : "bg-black/[0.05] dark:bg-white/[0.08]"
+                  }`}
+                >
+                  {item.badge}
+                </span>
+              )}
+            </button>
+          );
+        })}
       </nav>
 
-      <div className="p-3 border-t border-[var(--border)] space-y-2 shrink-0">
-        {isAdmin && (
-          <Link
-            href="/admin"
-            className="w-full h-9 px-3 rounded-xl bg-indigo-600/10 hover:bg-indigo-600/20 text-indigo-700 dark:text-indigo-300 text-xs font-semibold flex items-center justify-between transition"
-          >
-            <span className="flex items-center gap-2">
-              <Crown className="w-3.5 h-3.5" />
-              Super-Admin Portal
-            </span>
-            <ArrowUpRight className="w-3.5 h-3.5" />
-          </Link>
-        )}
-
+      {/* Bottom Live Account Card */}
+      <div className="p-3 border-t border-[var(--border)] shrink-0">
         <button
-          onClick={() => selectNav("accounts")}
-          className="w-full rounded-xl glass-pill p-3 text-left transition hover:border-blue-500/40 cursor-pointer"
+          onClick={() => selectNav("connections")}
+          className="w-full rounded-xl glass-pill p-3 text-left hover:border-blue-500/40 transition cursor-pointer"
         >
           <div className="flex items-center justify-between">
             <span className="text-[11px] font-semibold flex items-center gap-1.5">
@@ -837,14 +638,14 @@ export default function BotControlCenter({
                   bybit?.ok ? "bg-emerald-500" : "bg-amber-400 animate-pulse"
                 }`}
               />
-              Bybit Demo V5
+              Bybit Demo
             </span>
             <span className="text-[10px] font-mono text-[var(--text-subtle)]">
               {bybit?.latencyMs ? `${bybit.latencyMs}ms` : "..."}
             </span>
           </div>
-          <div className="text-xs font-mono font-semibold mt-1 tabular-nums">
-            {bybit?.ok ? fmtUsd(bybit.totalEquity) : "Syncing..."}
+          <div className="text-sm font-mono font-bold mt-1 tabular-nums">
+            {bybit?.ok ? fmtUsd(bybit.totalEquity) : "Connecting..."}
           </div>
         </button>
       </div>
@@ -853,8 +654,8 @@ export default function BotControlCenter({
 
   return (
     <div className="min-h-dvh bg-[var(--canvas)] text-[var(--text-primary)] flex">
-      {/* DESKTOP LIQUID GLASS SIDEBAR */}
-      <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r glass-nav sticky top-0 h-dvh">
+      {/* LIQUID GLASS SIDEBAR */}
+      <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r glass-nav sticky top-0 h-dvh">
         {renderSidebar()}
       </aside>
 
@@ -865,16 +666,16 @@ export default function BotControlCenter({
             className="fixed inset-0 bg-slate-950/40 backdrop-blur-sm"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative z-10 w-72 max-w-[85vw] glass-nav border-r h-full flex flex-col">
+          <aside className="relative z-10 w-64 max-w-[82vw] glass-nav border-r h-full flex flex-col">
             {renderSidebar()}
           </aside>
         </div>
       )}
 
-      {/* MAIN CONTENT */}
+      {/* MAIN TRADING DESK */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* LIQUID GLASS TOP HEADER */}
-        <header className="sticky top-0 z-30 h-16 border-b glass-nav px-4 sm:px-8 flex items-center justify-between gap-3">
+        {/* CLEAN TOP BAR */}
+        <header className="sticky top-0 z-30 h-16 border-b glass-nav px-4 sm:px-6 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <button
               onClick={() => setMobileMenuOpen(true)}
@@ -883,20 +684,14 @@ export default function BotControlCenter({
             >
               <Menu className="w-4 h-4" />
             </button>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs text-[var(--text-subtle)] hidden sm:inline">Workspace /</span>
-                <h1 className="text-base font-bold truncate">{NAV_META[section].title}</h1>
-              </div>
-              <p className="text-xs text-[var(--text-muted)] truncate hidden md:block">
-                {NAV_META[section].subtitle}
-              </p>
-            </div>
+            <h1 className="text-base font-bold truncate">
+              {navItems.find((n) => n.id === section)?.label}
+            </h1>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             <button
-              onClick={() => selectNav("shield")}
+              onClick={() => selectNav("risk")}
               className={`hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl text-xs font-semibold border transition cursor-pointer ${
                 shieldLocked
                   ? "bg-rose-500/10 border-rose-500/30 text-rose-600 dark:text-rose-400"
@@ -904,7 +699,7 @@ export default function BotControlCenter({
               }`}
             >
               {shieldLocked ? <ShieldAlert className="w-3.5 h-3.5" /> : <ShieldCheck className="w-3.5 h-3.5" />}
-              <span>{shieldLocked ? "Halted" : `${activePreset.name} Shield`}</span>
+              <span>{shieldLocked ? "Paused" : `${activePreset.name} Guard`}</span>
             </button>
 
             <button
@@ -925,176 +720,79 @@ export default function BotControlCenter({
                 router.refresh();
               }}
               className="h-9 px-3 rounded-xl glass-pill text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              title={`Signed in as ${initialEmail} (${initialRole})`}
+              title={`Signed in as ${initialEmail}`}
             >
-              <span className="max-w-[110px] truncate hidden sm:inline">{initialEmail}</span>
+              <span className="max-w-[120px] truncate hidden md:inline">{initialEmail}</span>
               <LogOut className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             </button>
           </div>
         </header>
 
-        <main className="flex-1 max-w-[1360px] w-full mx-auto px-4 sm:px-8 py-6 space-y-6">
-          {/* ================= SECTION 1: OVERVIEW ================= */}
-          {section === "overview" && (
+        <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
+          {/* ================= 1. DASHBOARD (PORTFOLIO + CHART + SIGNALS + POSITIONS) ================= */}
+          {section === "dashboard" && (
             <>
-              <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-2xl font-bold tracking-tight">Trading Overview</h2>
-                  <p className="text-sm text-[var(--text-muted)] mt-0.5">
-                    Connected accounts, automated AI bots, and Ask-Permission approvals at a glance.
-                  </p>
-                </div>
-                <div className="flex items-center gap-2.5">
-                  <button
-                    onClick={() => {
-                      selectNav("bots");
-                      runLiveAiScan(false);
-                    }}
-                    className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs inline-flex items-center gap-2 transition cursor-pointer shadow-md shadow-blue-600/20"
-                  >
-                    <Radar className="w-4 h-4" />
-                    Scan Markets Now
-                  </button>
-                  <button
-                    onClick={() => selectNav("accounts")}
-                    className="h-10 px-4 rounded-xl glass-pill font-semibold text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    Add Broker <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* PENDING APPROVALS INBOX (ASK-PERMISSION MODE) */}
+              {/* Pending Approval Banner (Ask First mode) */}
               {pendingApprovals.length > 0 && (
-                <section className="glass-panel rounded-3xl p-5 border-blue-500/35 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <div className="flex items-center gap-2 text-sm font-bold text-blue-700 dark:text-sky-300">
+                <section className="glass-panel rounded-2xl p-4 border-blue-500/40 space-y-2.5">
+                  <div className="flex items-center justify-between text-xs font-bold text-blue-700 dark:text-sky-300">
+                    <span className="flex items-center gap-1.5">
                       <Bell className="w-4 h-4" />
                       Pending Trade Approvals ({pendingApprovals.length})
-                    </div>
-                    <span className="text-xs text-[var(--text-muted)]">Ask-Permission Mode</span>
+                    </span>
                   </div>
-                  <div className="space-y-2.5">
-                    {pendingApprovals.map((item) => (
-                      <div
-                        key={item.id}
-                        className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2 text-sm font-bold font-mono">
-                            <span>{item.symbol}</span>
-                            <span
-                              className={`text-[11px] px-2 py-0.5 rounded-md ${
-                                item.side === "BUY"
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                              }`}
-                            >
-                              {item.side}
-                            </span>
-                            <span className="text-xs font-sans font-medium text-[var(--text-muted)]">
-                              {item.strategy_name} · AI {item.ai_confidence}%
-                            </span>
-                          </div>
-                          <div className="text-xs text-[var(--text-muted)] mt-1">
-                            Entry {item.entry_price} · SL {item.sl_price} · TP {item.tp_price} — {item.reason}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            onClick={() => decideApproval(item.id, "approve")}
-                            className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
-                          >
-                            Approve &amp; Execute
-                          </button>
-                          <button
-                            onClick={() => decideApproval(item.id, "reject")}
-                            className="h-9 px-3 rounded-xl glass-pill text-xs font-semibold cursor-pointer"
-                          >
-                            Skip
-                          </button>
-                        </div>
+                  {pendingApprovals.map((item) => (
+                    <div
+                      key={item.id}
+                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    >
+                      <div className="text-xs">
+                        <span className="font-mono font-bold mr-2">{item.symbol}</span>
+                        <span
+                          className={`font-bold mr-2 ${
+                            item.side === "BUY" ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          {item.side}
+                        </span>
+                        <span className="text-[var(--text-muted)]">
+                          {item.strategy_name} · AI {item.ai_confidence}% · SL {item.sl_price} · TP {item.tp_price}
+                        </span>
                       </div>
-                    ))}
-                  </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          onClick={() => decideApproval(item.id, "approve")}
+                          className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                        >
+                          Approve &amp; Trade
+                        </button>
+                        <button
+                          onClick={() => decideApproval(item.id, "reject")}
+                          className="h-8 px-3 rounded-lg glass-pill text-xs font-semibold cursor-pointer"
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </section>
               )}
 
-              {/* 4-STEP LIVE AUTOMATION FLOW */}
-              <section className="glass-panel rounded-3xl p-5 sm:p-6">
-                <div className="flex items-center justify-between mb-4">
-                  <h3 className="text-sm font-bold">Live Automation Pipeline</h3>
-                  <span className="text-xs text-[var(--text-subtle)]">Click any stage to configure</span>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                  {[
-                    {
-                      step: "01",
-                      title: "Market Signals",
-                      desc: "8+ live symbols · 5m to 4h + TradingView",
-                      status: "Live",
-                      target: "market" as NavSection,
-                    },
-                    {
-                      step: "02",
-                      title: "AI Filter",
-                      desc: `${activeBotsCount} bots · ${approvedSignalsCount} approved · ${customStrategies.length} custom`,
-                      status: activeBotsCount > 0 ? "Armed" : "Paused",
-                      target: "bots" as NavSection,
-                    },
-                    {
-                      step: "03",
-                      title: "Prop Risk Shield",
-                      desc: `${activePreset.name} · ${activePreset.softDaily}% daily halt · Hard SL`,
-                      status: shieldLocked ? "Halted" : "Active",
-                      target: "shield" as NavSection,
-                    },
-                    {
-                      step: "04",
-                      title: "Connected Brokers",
-                      desc: bybit?.ok ? `Bybit Demo ${fmtUsd(bybit.totalEquity)} + ${savedAccounts.length} saved` : "Syncing...",
-                      status: bybit?.ok ? "Connected" : "Syncing",
-                      target: "accounts" as NavSection,
-                    },
-                  ].map((node) => (
-                    <button
-                      key={node.step}
-                      onClick={() => selectNav(node.target)}
-                      className="group rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] hover:border-blue-500/40 p-4 text-left transition cursor-pointer"
-                    >
-                      <div className="flex items-center justify-between mb-2">
-                        <span className="text-[10px] font-mono font-semibold text-[var(--text-subtle)]">
-                          STEP {node.step}
-                        </span>
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-600/10 text-blue-700 dark:bg-sky-400/15 dark:text-sky-300">
-                          {node.status}
-                        </span>
-                      </div>
-                      <div className="text-sm font-bold flex items-center justify-between">
-                        <span>{node.title}</span>
-                        <ArrowRight className="w-3.5 h-3.5 text-[var(--text-subtle)] group-hover:translate-x-0.5 transition" />
-                      </div>
-                      <p className="text-xs text-[var(--text-muted)] mt-1">{node.desc}</p>
-                    </button>
-                  ))}
-                </div>
-              </section>
-
-              {/* 4 KPI CARDS */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="glass-panel rounded-2xl p-5">
-                  <div className="text-xs text-[var(--text-muted)]">Connected Demo Equity</div>
-                  <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
+              {/* 4 CLEAN PORTFOLIO STATS */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="glass-panel rounded-2xl p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Account Equity</div>
+                  <div className="text-2xl font-mono font-bold mt-1 tabular-nums">
                     {bybit?.ok ? fmtUsd(bybit.totalEquity) : "—"}
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono">
-                    USDT Margin: {bybit?.ok ? fmtUsd(bybit.usdtBalance) : "—"}
+                  <div className="text-[11px] font-mono text-[var(--text-subtle)] mt-0.5">
+                    Available USDT: {bybit?.ok ? fmtUsd(bybit.usdtBalance) : "—"}
                   </div>
                 </div>
-                <div className="glass-panel rounded-2xl p-5">
-                  <div className="text-xs text-[var(--text-muted)]">Live Unrealized P&amp;L</div>
+                <div className="glass-panel rounded-2xl p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Open P&amp;L</div>
                   <div
-                    className={`text-2xl font-mono font-bold mt-1.5 tabular-nums ${
+                    className={`text-2xl font-mono font-bold mt-1 tabular-nums ${
                       (bybit?.unrealisedPnl || 0) >= 0
                         ? "text-emerald-600 dark:text-emerald-400"
                         : "text-rose-600 dark:text-rose-400"
@@ -1103,195 +801,404 @@ export default function BotControlCenter({
                     {(bybit?.unrealisedPnl || 0) >= 0 ? "+" : ""}
                     {fmtUsd(bybit?.unrealisedPnl || 0)}
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-1">
+                  <div className="text-[11px] text-[var(--text-subtle)] mt-0.5">
                     {openCount} open position{openCount === 1 ? "" : "s"}
                   </div>
                 </div>
-                <div className="glass-panel rounded-2xl p-5">
-                  <div className="text-xs text-[var(--text-muted)]">AI Bots &amp; Custom Rules</div>
-                  <div className="text-2xl font-mono font-bold mt-1.5">
-                    {activeBotsCount} <span className="text-sm font-normal text-[var(--text-muted)]">active</span>
+                <div className="glass-panel rounded-2xl p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Active Bots</div>
+                  <div className="text-2xl font-mono font-bold mt-1">
+                    {activeBotsCount}{" "}
+                    <span className="text-xs font-sans font-normal text-[var(--text-muted)]">
+                      of {bots.length} running
+                    </span>
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-1">
-                    {customStrategies.length} custom strategy rule(s)
+                  <div className="text-[11px] text-[var(--text-subtle)] mt-0.5">
+                    {lastScanAt ? `Last scan ${lastScanAt}` : "Scanning..."}
                   </div>
                 </div>
-                <div className="glass-panel rounded-2xl p-5">
-                  <div className="text-xs text-[var(--text-muted)]">Prop Shield Headroom</div>
-                  <div className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1.5">
+                <div className="glass-panel rounded-2xl p-4">
+                  <div className="text-xs text-[var(--text-muted)]">Daily Risk Buffer</div>
+                  <div className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
                     {(100 - dailyUsedRatio).toFixed(0)}% Safe
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-1">
+                  <div className="text-[11px] text-[var(--text-subtle)] mt-0.5">
                     {dailyLossPct.toFixed(2)}% / {activePreset.softDaily}% ({activePreset.name})
                   </div>
                 </div>
               </div>
 
-              {/* BOTTOM 2-COL */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <section className="glass-panel rounded-3xl p-5 space-y-3.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold">Active AI Bots</h3>
-                    <button
-                      onClick={() => selectNav("bots")}
-                      className="text-xs text-blue-600 dark:text-sky-400 font-semibold cursor-pointer"
-                    >
-                      Manage all →
-                    </button>
-                  </div>
-                  {bots.map((b) => (
-                    <div
-                      key={b.id}
-                      className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-3.5 flex items-center justify-between gap-3"
-                    >
-                      <div className="min-w-0">
-                        <div className="text-sm font-semibold flex items-center gap-2">
-                          <span className="truncate">{b.name}</span>
-                          <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-md bg-blue-600/10 text-blue-700 dark:bg-sky-400/15 dark:text-sky-300">
-                            {b.dispatchMode === "auto"
-                              ? "Auto-Execute"
-                              : b.dispatchMode === "approve"
-                              ? "Ask Permission"
-                              : "Notify"}
-                          </span>
-                        </div>
-                        <div className="text-xs text-[var(--text-muted)] mt-0.5 truncate">
-                          {b.symbols.join(" · ")}
-                        </div>
-                      </div>
-                      <button
-                        onClick={() =>
-                          setBots((prev) =>
-                            prev.map((x) => (x.id === b.id ? { ...x, enabled: !x.enabled } : x))
-                          )
-                        }
-                        className={`relative w-11 h-6 rounded-full transition cursor-pointer shrink-0 ${
-                          b.enabled ? "bg-blue-600" : "bg-slate-400/40"
-                        }`}
-                        aria-label={`Toggle ${b.name}`}
-                      >
-                        <span
-                          className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow transition-transform ${
-                            b.enabled ? "translate-x-5" : "translate-x-0"
+              {/* MAIN TRADING CANVAS: CHART (8 COLS) + AI SIGNALS / QUICK ORDER (4 COLS) */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div className="lg:col-span-8 glass-panel rounded-2xl overflow-hidden flex flex-col">
+                  <div className="px-4 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 overflow-x-auto">
+                      {MARKETS.slice(0, 7).map((m) => (
+                        <button
+                          key={m.symbol}
+                          onClick={() => {
+                            setMarket(m);
+                            if (m.symbol.endsWith("USDT")) setExecSymbol(m.symbol);
+                          }}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold cursor-pointer transition ${
+                            market.symbol === m.symbol
+                              ? "bg-blue-600 text-white"
+                              : "text-[var(--text-muted)] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
                           }`}
-                        />
+                        >
+                          {m.symbol}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {(["1", "5", "15", "60", "240"] as TimeframeId[]).map((tf) => (
+                        <button
+                          key={tf}
+                          onClick={() => setTimeframe(tf)}
+                          className={`px-2 py-1 rounded-md text-[11px] font-mono cursor-pointer ${
+                            timeframe === tf
+                              ? "bg-blue-600 text-white font-bold"
+                              : "text-[var(--text-muted)]"
+                          }`}
+                        >
+                          {tf === "60" ? "1h" : tf === "240" ? "4h" : `${tf}m`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="h-[430px] w-full">
+                    <TerminalChart
+                      market={market}
+                      timeframe={timeframe}
+                      positions={chartPositions}
+                      onLivePrice={(p) => setLivePrice(p)}
+                    />
+                  </div>
+                </div>
+
+                {/* RIGHT PANEL: AI SIGNALS / QUICK ORDER */}
+                <div className="lg:col-span-4 glass-panel rounded-2xl p-4 flex flex-col justify-between gap-4">
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)]">
+                      <button
+                        onClick={() => setSidePanelTab("signals")}
+                        className={`h-8 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                          sidePanelTab === "signals"
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        Live AI Signals
+                      </button>
+                      <button
+                        onClick={() => setSidePanelTab("order")}
+                        className={`h-8 rounded-lg text-xs font-semibold cursor-pointer transition ${
+                          sidePanelTab === "order"
+                            ? "bg-blue-600 text-white shadow-sm"
+                            : "text-[var(--text-muted)]"
+                        }`}
+                      >
+                        Quick Order
                       </button>
                     </div>
-                  ))}
-                </section>
 
-                <section className="glass-panel rounded-3xl p-5 space-y-3.5">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-sm font-bold">Open Positions ({openCount})</h3>
-                    <button
-                      onClick={() => selectNav("market")}
-                      className="text-xs text-blue-600 dark:text-sky-400 font-semibold cursor-pointer"
-                    >
-                      Live Market →
-                    </button>
-                  </div>
-                  {!bybit?.positions?.length ? (
-                    <div className="rounded-2xl bg-[var(--input-bg)] border border-dashed border-[var(--border-strong)] p-7 text-center text-xs text-[var(--text-muted)]">
-                      No open positions right now. Open AI Bots to scan live markets or test an order in Live Market.
-                    </div>
-                  ) : (
-                    bybit.positions.map((p) => (
-                      <div
-                        key={`${p.symbol}-${p.side}`}
-                        className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-3.5 flex flex-wrap items-center justify-between gap-2"
-                      >
-                        <div>
-                          <div className="font-mono font-bold text-sm flex items-center gap-2">
-                            {p.symbol}
-                            <span
-                              className={`text-[10px] px-2 py-0.5 rounded ${
-                                p.side === "BUY"
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-rose-500/15 text-rose-700 dark:text-rose-300"
-                              }`}
-                            >
-                              {p.side} {p.size}
-                            </span>
-                          </div>
-                          <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
-                            Entry {p.entryPrice} · SL {p.stopLoss || "—"} · TP {p.takeProfit || "—"}
-                          </div>
+                    {sidePanelTab === "signals" ? (
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs text-[var(--text-muted)]">Top live market reads</span>
+                          <button
+                            onClick={() => runLiveScan(false)}
+                            disabled={scanning}
+                            className="text-xs font-semibold text-blue-600 dark:text-sky-400 inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Radar className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
+                            {scanning ? "Scanning..." : "Scan"}
+                          </button>
                         </div>
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`text-sm font-mono font-bold ${
-                              p.unrealisedPnl >= 0
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-rose-600 dark:text-rose-400"
-                            }`}
-                          >
-                            {p.unrealisedPnl >= 0 ? "+" : ""}
-                            {fmtUsd(p.unrealisedPnl)}
-                          </span>
-                          <button
-                            onClick={() => moveBybitBreakeven(p)}
-                            className="px-2.5 py-1 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
-                          >
-                            SL → BE
-                          </button>
-                          <button
-                            onClick={() => closeRealBybitPos(p)}
-                            className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-semibold cursor-pointer"
-                          >
-                            Close
-                          </button>
+
+                        <div className="space-y-2 max-h-[345px] overflow-y-auto pr-0.5">
+                          {scanSignals.slice(0, 5).map((sig) => (
+                            <div
+                              key={sig.symbol}
+                              className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-mono font-bold text-xs">{sig.symbol}</span>
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] text-[var(--text-muted)]">
+                                    {sig.regime}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                                    sig.verdict === "APPROVED"
+                                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : sig.verdict === "WATCHING"
+                                      ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                      : "bg-slate-500/10 text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  {sig.aiConfidence}% · {sig.verdict}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[var(--text-muted)] leading-snug">
+                                {sig.reason}
+                              </p>
+                              {sig.side !== "NEUTRAL" && sig.canExecuteOnBybit && (
+                                <div className="flex items-center gap-1.5 pt-1">
+                                  <button
+                                    onClick={() => queueApproval(sig)}
+                                    className="flex-1 h-7 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
+                                  >
+                                    Ask First
+                                  </button>
+                                  <button
+                                    disabled={executingSymbol === sig.symbol || shieldLocked}
+                                    onClick={() =>
+                                      executeBybitOrder({
+                                        symbol: sig.symbol,
+                                        side: sig.side === "SELL" ? "SELL" : "BUY",
+                                        fromScanner: true,
+                                      })
+                                    }
+                                    className="flex-1 h-7 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold cursor-pointer disabled:opacity-40"
+                                  >
+                                    {executingSymbol === sig.symbol ? "..." : `Trade ${sig.side}`}
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+                          ))}
                         </div>
                       </div>
-                    ))
-                  )}
-                </section>
+                    ) : (
+                      <div className="space-y-3.5 pt-1">
+                        <div>
+                          <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                            Pair
+                          </label>
+                          <select
+                            value={execSymbol}
+                            onChange={(e) => {
+                              setExecSymbol(e.target.value);
+                              const found = MARKETS.find((m) => m.symbol === e.target.value);
+                              if (found) setMarket(found);
+                            }}
+                            className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono"
+                          >
+                            <option value="BTCUSDT">BTCUSDT</option>
+                            <option value="ETHUSDT">ETHUSDT</option>
+                            <option value="SOLUSDT">SOLUSDT</option>
+                            <option value="BNBUSDT">BNBUSDT</option>
+                            <option value="XAUTUSDT">XAUTUSDT (Gold)</option>
+                          </select>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <button
+                            onClick={() => setExecSide("BUY")}
+                            className={`h-10 rounded-xl text-xs font-bold cursor-pointer ${
+                              execSide === "BUY"
+                                ? "bg-emerald-600 text-white"
+                                : "bg-[var(--input-bg)] border border-[var(--border)]"
+                            }`}
+                          >
+                            BUY / LONG
+                          </button>
+                          <button
+                            onClick={() => setExecSide("SELL")}
+                            className={`h-10 rounded-xl text-xs font-bold cursor-pointer ${
+                              execSide === "SELL"
+                                ? "bg-rose-600 text-white"
+                                : "bg-[var(--input-bg)] border border-[var(--border)]"
+                            }`}
+                          >
+                            SELL / SHORT
+                          </button>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2">
+                          <div>
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                              Risk
+                            </label>
+                            <select
+                              value={execRiskPct}
+                              onChange={(e) => setExecRiskPct(Number(e.target.value))}
+                              className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono"
+                            >
+                              <option value={0.25}>0.25%</option>
+                              <option value={0.5}>0.50%</option>
+                              <option value={1.0}>1.00%</option>
+                            </select>
+                          </div>
+                          <div>
+                            <label className="text-[11px] font-semibold text-[var(--text-muted)] block mb-1">
+                              Target R:R
+                            </label>
+                            <select
+                              value={execRR}
+                              onChange={(e) => setExecRR(Number(e.target.value))}
+                              className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono"
+                            >
+                              <option value={2.0}>2.0R</option>
+                              <option value={2.5}>2.5R</option>
+                              <option value={3.0}>3.0R</option>
+                            </select>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3 text-xs space-y-1">
+                          <div className="flex justify-between">
+                            <span className="text-[var(--text-muted)]">Live Price</span>
+                            <span className="font-mono font-semibold">
+                              {livePrice ? livePrice.toFixed(market.decimals) : "—"}
+                            </span>
+                          </div>
+                          <div className="flex justify-between">
+                            <span className="text-[var(--text-muted)]">Stop Loss &amp; Take Profit</span>
+                            <span className="font-mono text-emerald-600 dark:text-emerald-400">Automatic</span>
+                          </div>
+                        </div>
+
+                        <button
+                          disabled={executing || shieldLocked}
+                          onClick={() => executeBybitOrder({ symbol: execSymbol, side: execSide })}
+                          className={`w-full h-11 rounded-xl font-bold text-xs uppercase cursor-pointer disabled:opacity-50 ${
+                            execSide === "BUY"
+                              ? "bg-emerald-600 hover:bg-emerald-500 text-white"
+                              : "bg-rose-600 hover:bg-rose-500 text-white"
+                          }`}
+                        >
+                          {executing ? "Placing Order..." : `Place ${execSide} on Bybit Demo`}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </div>
+
+              {/* OPEN POSITIONS TABLE */}
+              <section className="glass-panel rounded-2xl overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
+                  <h2 className="text-sm font-bold">Open Positions ({openCount})</h2>
+                  <button
+                    onClick={() => syncRealBybit(false)}
+                    className="text-xs font-semibold text-blue-600 dark:text-sky-400 cursor-pointer"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs font-mono tabular-nums">
+                    <thead className="text-[10px] uppercase text-[var(--text-subtle)] border-b border-[var(--border)]">
+                      <tr>
+                        <th className="text-left px-5 py-3">Symbol</th>
+                        <th className="text-left px-4 py-3">Side</th>
+                        <th className="text-right px-4 py-3">Size</th>
+                        <th className="text-right px-4 py-3">Entry</th>
+                        <th className="text-right px-4 py-3">Mark</th>
+                        <th className="text-right px-4 py-3">SL / TP</th>
+                        <th className="text-right px-4 py-3">P&amp;L</th>
+                        <th className="text-right px-5 py-3">Manage</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[var(--border)]">
+                      {!bybit?.positions?.length ? (
+                        <tr>
+                          <td colSpan={8} className="px-5 py-7 text-center font-sans text-xs text-[var(--text-muted)]">
+                            No open positions on Bybit Demo right now.
+                          </td>
+                        </tr>
+                      ) : (
+                        bybit.positions.map((p) => (
+                          <tr key={`${p.symbol}-${p.side}`}>
+                            <td className="px-5 py-3.5 font-bold">{p.symbol}</td>
+                            <td
+                              className={`px-4 py-3.5 font-bold ${
+                                p.side === "BUY" ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {p.side}
+                            </td>
+                            <td className="px-4 py-3.5 text-right">{p.size}</td>
+                            <td className="px-4 py-3.5 text-right">{p.entryPrice}</td>
+                            <td className="px-4 py-3.5 text-right">{p.markPrice}</td>
+                            <td className="px-4 py-3.5 text-right">
+                              <span className="text-rose-600 dark:text-rose-400">{p.stopLoss || "—"}</span>
+                              {" / "}
+                              <span className="text-emerald-600 dark:text-emerald-400">{p.takeProfit || "—"}</span>
+                            </td>
+                            <td
+                              className={`px-4 py-3.5 text-right font-bold ${
+                                p.unrealisedPnl >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                              }`}
+                            >
+                              {p.unrealisedPnl >= 0 ? "+" : ""}
+                              {fmtUsd(p.unrealisedPnl)}
+                            </td>
+                            <td className="px-5 py-3.5 text-right space-x-2">
+                              <button
+                                onClick={() => moveBybitBreakeven(p)}
+                                className="px-2.5 py-1 rounded-lg glass-pill text-[11px] font-sans font-semibold cursor-pointer"
+                              >
+                                Move SL to Entry
+                              </button>
+                              <button
+                                onClick={() => closeBybitPos(p)}
+                                className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-sans font-semibold cursor-pointer"
+                              >
+                                Close
+                              </button>
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
             </>
           )}
 
-          {/* ================= SECTION 2: AI BOTS & CUSTOM STRATEGY BUILDER ================= */}
+          {/* ================= 2. BOTS & SIGNALS ================= */}
           {section === "bots" && (
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-xl font-bold">AI Bots &amp; Strategies</h2>
-                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    Choose Auto-Execute or Ask-Permission per bot, or create your own custom rules.
+                  <h2 className="text-lg font-bold">Your AI Trading Bots</h2>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Choose whether each bot trades automatically, asks for your approval first, or sends alerts only.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex items-center gap-2">
                   <button
                     onClick={() => setAutoScan((v) => !v)}
-                    className={`h-9 px-3.5 rounded-xl text-xs font-semibold border cursor-pointer transition ${
-                      autoScan
-                        ? "bg-blue-600/15 border-blue-500/40 text-blue-700 dark:text-sky-300"
-                        : "glass-pill"
+                    className={`h-9 px-3 rounded-xl text-xs font-semibold border cursor-pointer ${
+                      autoScan ? "bg-blue-600/15 border-blue-500/40 text-blue-700 dark:text-sky-300" : "glass-pill"
                     }`}
                   >
                     Auto-Scan (60s): {autoScan ? "ON" : "OFF"}
                   </button>
                   <button
-                    onClick={() => runLiveAiScan(false)}
+                    onClick={() => runLiveScan(false)}
                     disabled={scanning}
-                    className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs inline-flex items-center gap-2 cursor-pointer"
+                    className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
                   >
                     <Radar className={`w-4 h-4 ${scanning ? "animate-spin" : ""}`} />
-                    {scanning ? "Scanning..." : "Scan 8 Live Markets"}
+                    {scanning ? "Scanning..." : "Scan Markets"}
                   </button>
                 </div>
               </div>
 
-              {/* 3 BOT FLEET CARDS WITH AUTO vs ASK-PERMISSION SELECTOR */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {bots.map((bot) => (
-                  <div key={bot.id} className="glass-panel rounded-3xl p-5 flex flex-col justify-between gap-4">
+                  <div key={bot.id} className="glass-panel rounded-2xl p-5 flex flex-col justify-between gap-4">
                     <div className="space-y-3">
                       <div className="flex items-start justify-between gap-2">
                         <div>
                           <h3 className="text-sm font-bold">{bot.name}</h3>
-                          <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
-                            {bot.subtitle}
-                          </p>
+                          <p className="text-xs text-[var(--text-muted)] mt-1">{bot.subtitle}</p>
                         </div>
                         <button
                           onClick={() =>
@@ -1310,27 +1217,21 @@ export default function BotControlCenter({
                           />
                         </button>
                       </div>
-
-                      <div>
-                        <label className="text-[10px] uppercase tracking-wider font-semibold text-[var(--text-subtle)] block mb-1">
-                          Execution Mode
-                        </label>
-                        <select
-                          value={bot.dispatchMode}
-                          onChange={(e) => {
-                            const val = e.target.value as DispatchMode;
-                            setBots((prev) =>
-                              prev.map((x) => (x.id === bot.id ? { ...x, dispatchMode: val } : x))
-                            );
-                            toast.success(`${bot.name} mode set to ${val.toUpperCase()}`);
-                          }}
-                          className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-medium"
-                        >
-                          <option value="auto">Auto-Execute</option>
-                          <option value="approve">Ask Permission (1-Tap Approval)</option>
-                          <option value="notify_only">Notify Only</option>
-                        </select>
-                      </div>
+                      <select
+                        value={bot.dispatchMode}
+                        onChange={(e) => {
+                          const val = e.target.value as DispatchMode;
+                          setBots((prev) =>
+                            prev.map((x) => (x.id === bot.id ? { ...x, dispatchMode: val } : x))
+                          );
+                          toast.success(`${bot.name} updated`);
+                        }}
+                        className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-medium"
+                      >
+                        <option value="auto">Auto-Trade (Execute Automatically)</option>
+                        <option value="approve">Ask First (One-Tap Approval)</option>
+                        <option value="notify_only">Alerts Only</option>
+                      </select>
                     </div>
                     <div className="text-[11px] font-mono text-[var(--text-muted)] pt-2 border-t border-[var(--border)] flex justify-between">
                       <span>{bot.venue}</span>
@@ -1340,42 +1241,33 @@ export default function BotControlCenter({
                 ))}
               </div>
 
-              {/* CUSTOM STRATEGY BUILDER */}
-              <section className="glass-panel rounded-3xl p-6 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-sm font-bold flex items-center gap-2">
-                      <Plus className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                      Custom Strategy Builder
-                    </h3>
-                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      Describe your trading rules in plain English to save and run them on your workspace.
-                    </p>
-                  </div>
-                  <span className="text-[11px] font-mono text-[var(--text-subtle)]">
-                    {STRATEGY_CATALOG.length} strategies available
-                  </span>
+              {/* Add Your Own Strategy */}
+              <section className="glass-panel rounded-2xl p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-bold flex items-center gap-2">
+                    <Plus className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                    Add Custom Strategy ({STRATEGY_CATALOG.length} Built-In Available)
+                  </h3>
                 </div>
-
-                <form onSubmit={compileCustomStrategy} className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <form onSubmit={saveCustomStrategy} className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
                   <input
                     required
                     value={csName}
                     onChange={(e) => setCsName(e.target.value)}
                     placeholder="Strategy Name (e.g. London Gold Sweep)"
-                    className="lg:col-span-3 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs"
+                    className="lg:col-span-3 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs"
                   />
                   <input
                     required
                     value={csPrompt}
                     onChange={(e) => setCsPrompt(e.target.value)}
-                    placeholder="Describe rules: e.g. Liquidity sweep during London open with 4h trend alignment and tight SL"
-                    className="lg:col-span-5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs"
+                    placeholder="Describe your entry rule in plain English (e.g. liquidity sweep at London open with 4h uptrend)"
+                    className="lg:col-span-5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs"
                   />
                   <select
                     value={csTimeframe}
                     onChange={(e) => setCsTimeframe(e.target.value)}
-                    className="lg:col-span-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 py-2.5 text-xs font-mono"
+                    className="lg:col-span-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 py-2 text-xs font-mono"
                   >
                     <option value="5m">5m</option>
                     <option value="15m">15m</option>
@@ -1385,34 +1277,30 @@ export default function BotControlCenter({
                   <select
                     value={csDispatch}
                     onChange={(e) => setCsDispatch(e.target.value as DispatchMode)}
-                    className="lg:col-span-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 py-2.5 text-xs"
+                    className="lg:col-span-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 py-2 text-xs"
                   >
                     <option value="approve">Ask</option>
                     <option value="auto">Auto</option>
                   </select>
                   <button
                     type="submit"
-                    disabled={csCompiling}
-                    className="lg:col-span-2 h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
+                    disabled={csSaving}
+                    className="lg:col-span-2 h-9 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
                   >
-                    {csCompiling ? "Compiling..." : "Compile & Save"}
+                    {csSaving ? "Saving..." : "Save Strategy"}
                   </button>
                 </form>
-
                 {customStrategies.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                     {customStrategies.map((cs) => (
-                      <div
-                        key={cs.id}
-                        className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4 space-y-1"
-                      >
-                        <div className="flex items-center justify-between text-xs font-bold">
+                      <div key={cs.id} className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3">
+                        <div className="text-xs font-bold flex justify-between">
                           <span>{cs.name}</span>
-                          <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-blue-600/10 text-blue-700 dark:text-sky-300">
+                          <span className="font-mono text-[10px] text-blue-600 dark:text-sky-400">
                             {cs.timeframe} · {cs.dispatch_mode}
                           </span>
                         </div>
-                        <p className="text-[11px] text-[var(--text-muted)]">
+                        <p className="text-[11px] text-[var(--text-muted)] mt-1">
                           {cs.rule_spec?.humanSummary || cs.description_prompt}
                         </p>
                       </div>
@@ -1421,29 +1309,18 @@ export default function BotControlCenter({
                 )}
               </section>
 
-              {/* LIVE AI GATEKEEPER MARKET SCAN */}
-              <section className="glass-panel rounded-3xl overflow-hidden">
-                <div className="p-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h3 className="text-sm font-bold flex items-center gap-2">
-                      <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                      Live Market Scanner
-                    </h3>
-                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      Scores live candles across multiple timeframes. Queue any setup into Ask-Permission or execute directly on Bybit Demo.
-                      {lastScanAt && (
-                        <span className="font-mono ml-1.5">
-                          ({lastScanAt}
-                          {scanLatencyMs ? ` · ${scanLatencyMs}ms` : ""})
-                        </span>
-                      )}
-                    </p>
+              {/* Full Live Market Scanner */}
+              <section className="glass-panel rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-sm font-bold">
+                    <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                    Live Market Scanner
                   </div>
                   <div className="flex items-center gap-2">
                     <select
                       value={scanTf}
                       onChange={(e) => setScanTf(e.target.value as "5" | "15" | "60" | "240")}
-                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono"
+                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-1.5 text-xs font-mono"
                     >
                       <option value="5">5m</option>
                       <option value="15">15m</option>
@@ -1453,47 +1330,30 @@ export default function BotControlCenter({
                     <select
                       value={scanAiMode}
                       onChange={(e) => setScanAiMode(e.target.value as "a_plus" | "moderate" | "off")}
-                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs"
+                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-1.5 text-xs"
                     >
-                      <option value="a_plus">AI A+ (≥76%)</option>
-                      <option value="moderate">AI Moderate (≥65%)</option>
-                      <option value="off">Rules Only (≥52%)</option>
+                      <option value="a_plus">Strict A+ (≥76%)</option>
+                      <option value="moderate">Balanced (≥65%)</option>
+                      <option value="off">All Setups (≥52%)</option>
                     </select>
                   </div>
                 </div>
-
                 <div className="divide-y divide-[var(--border)]">
                   {scanSignals.map((sig) => (
-                    <div
-                      key={sig.symbol}
-                      className="p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
-                    >
+                    <div key={sig.symbol} className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                       <div className="space-y-1 flex-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-mono font-bold text-sm">{sig.symbol}</span>
-                          <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                          <span className="font-mono text-xs text-[var(--text-muted)]">
                             {sig.price.toFixed(sig.decimals)}
                           </span>
-                          <span className="text-[11px] px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.06]">
+                          <span className="text-[11px] px-2 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06]">
                             {sig.regime}
-                          </span>
-                          <span
-                            className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                              sig.verdict === "APPROVED"
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                                : sig.verdict === "WATCHING"
-                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                : "bg-slate-500/10 text-[var(--text-muted)]"
-                            }`}
-                          >
-                            {sig.verdict}
                           </span>
                           {sig.side !== "NEUTRAL" && (
                             <span
                               className={`inline-flex items-center gap-1 text-xs font-mono font-bold ${
-                                sig.side === "BUY"
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : "text-rose-600 dark:text-rose-400"
+                                sig.side === "BUY" ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                               }`}
                             >
                               {sig.side === "BUY" ? <TrendingUp className="w-3.5 h-3.5" /> : <TrendingDown className="w-3.5 h-3.5" />}
@@ -1503,31 +1363,17 @@ export default function BotControlCenter({
                         </div>
                         <p className="text-xs text-[var(--text-muted)]">{sig.reason}</p>
                       </div>
-
-                      <div className="flex flex-wrap items-center gap-3 shrink-0">
-                        <div className="w-24">
-                          <div className="flex justify-between text-[11px] font-mono mb-1">
-                            <span>AI</span>
-                            <strong>{sig.aiConfidence}%</strong>
-                          </div>
-                          <div className="h-1.5 rounded-full bg-slate-500/20 overflow-hidden">
-                            <div
-                              className="h-full bg-blue-600 dark:bg-sky-400 rounded-full"
-                              style={{ width: `${sig.aiConfidence}%` }}
-                            />
-                          </div>
-                        </div>
-
+                      <div className="flex items-center gap-2.5 shrink-0">
+                        <span className="text-xs font-mono font-bold w-12 text-right">{sig.aiConfidence}%</span>
                         {sig.side !== "NEUTRAL" && (
                           <button
-                            onClick={() => queueForApproval(sig)}
-                            className="h-9 px-3 rounded-xl glass-pill text-xs font-semibold cursor-pointer"
+                            onClick={() => queueApproval(sig)}
+                            className="h-8 px-3 rounded-lg glass-pill text-xs font-semibold cursor-pointer"
                           >
-                            Queue Approval
+                            Ask First
                           </button>
                         )}
-
-                        {sig.canExecuteOnBybit ? (
+                        {sig.canExecuteOnBybit && (
                           <button
                             disabled={executingSymbol === sig.symbol || sig.side === "NEUTRAL" || shieldLocked}
                             onClick={() =>
@@ -1537,17 +1383,9 @@ export default function BotControlCenter({
                                 fromScanner: true,
                               })
                             }
-                            className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                            className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
                           >
-                            <Play className="w-3 h-3" />
-                            {executingSymbol === sig.symbol ? "Sending..." : "Execute"}
-                          </button>
-                        ) : (
-                          <button
-                            onClick={() => selectNav("accounts")}
-                            className="h-9 px-3 rounded-xl glass-pill text-xs font-semibold text-blue-600 dark:text-sky-400 cursor-pointer"
-                          >
-                            MT5 Bridge →
+                            <Play className="w-3 h-3" /> Trade
                           </button>
                         )}
                       </div>
@@ -1558,164 +1396,12 @@ export default function BotControlCenter({
             </>
           )}
 
-          {/* ================= SECTION 3: MULTI-BROKER ACCOUNTS ================= */}
-          {section === "accounts" && (
-            <div className="space-y-6">
-              {/* Connect New Broker API Form (Encrypted AES-256-GCM) */}
-              <section className="glass-panel rounded-3xl p-6 space-y-4">
-                <div>
-                  <h2 className="text-base font-bold">Connect a Broker or Prop-Firm API</h2>
-                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    Keys are encrypted server-side with AES-256-GCM. Always disable withdrawal permissions when creating exchange keys.
-                  </p>
-                </div>
-
-                <form onSubmit={saveBrokerConnection} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-                  <select
-                    value={newBrokerType}
-                    onChange={(e) => setNewBrokerType(e.target.value)}
-                    className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-semibold"
-                  >
-                    {SUPPORTED_BROKERS.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={newBrokerEnv}
-                    onChange={(e) => setNewBrokerEnv(e.target.value)}
-                    className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
-                  >
-                    <option value="DEMO">DEMO</option>
-                    <option value="LIVE">LIVE</option>
-                  </select>
-                  <input
-                    value={newBrokerLabel}
-                    onChange={(e) => setNewBrokerLabel(e.target.value)}
-                    placeholder="Account Label (e.g. FTMO 100k)"
-                    className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs"
-                  />
-                  <input
-                    value={newApiKey}
-                    onChange={(e) => setNewApiKey(e.target.value)}
-                    placeholder="API Key / Token"
-                    className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
-                  />
-                  <input
-                    type="password"
-                    value={newApiSecret}
-                    onChange={(e) => setNewApiSecret(e.target.value)}
-                    placeholder="API Secret (if required)"
-                    className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
-                  />
-                  <button
-                    type="submit"
-                    disabled={savingAccount}
-                    className="h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
-                  >
-                    {savingAccount ? "Encrypting..." : "Save Connection"}
-                  </button>
-                </form>
-
-                {savedAccounts.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-2">
-                    {savedAccounts.map((acc) => (
-                      <div
-                        key={acc.id}
-                        className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4 flex items-center justify-between gap-2"
-                      >
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold truncate">{acc.label}</div>
-                          <div className="text-[11px] font-mono text-[var(--text-muted)]">
-                            {acc.provider_tag || acc.broker_type} · {acc.environment}
-                            {acc.api_key_preview ? ` · ${acc.api_key_preview}` : ""}
-                          </div>
-                        </div>
-                        <button
-                          onClick={() => removeBrokerConnection(acc.id)}
-                          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 cursor-pointer"
-                          title="Disconnect account"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-
-              {/* MT5 + TRADINGVIEW 2-COLUMN */}
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <section className="glass-panel rounded-3xl p-6 flex flex-col justify-between gap-4">
-                  <div className="space-y-3">
-                    <span className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-blue-600/10 text-blue-700 dark:bg-sky-400/15 dark:text-sky-300">
-                      No Password Required
-                    </span>
-                    <h3 className="text-base font-bold">MetaTrader 5 &amp; Prop-Firm EA Bridge</h3>
-                    <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-                      Works on FTMO, FundedNext, The5ers, FundingPips, Exness, and any MT5 broker. One chart executes across all symbols.
-                    </p>
-                    <ol className="text-xs space-y-2 list-decimal pl-4 text-[var(--text-muted)]">
-                      <li>Download <code className="font-mono text-blue-600 dark:text-sky-400">DashPredyBridge.mq5</code> into <code className="font-mono">MQL5/Experts/</code>.</li>
-                      <li>In MT5: <strong>Tools → Options → Expert Advisors</strong> → Allow WebRequest for <code className="font-mono whitespace-nowrap">https://dashpredy-app.vercel.app</code>.</li>
-                      <li>Attach to any single chart — live balance &amp; automated fills sync every second.</li>
-                    </ol>
-                  </div>
-                  <a
-                    href="/api/ea/download?token=dashpredy-mt5-bridge"
-                    className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 transition"
-                  >
-                    <Download className="w-4 h-4" />
-                    Download DashPredyBridge.mq5
-                  </a>
-                </section>
-
-                <section className="glass-panel rounded-3xl p-6 flex flex-col justify-between gap-4">
-                  <div className="space-y-3">
-                    <span className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300">
-                      TradingView Automation
-                    </span>
-                    <h3 className="text-base font-bold flex items-center gap-2">
-                      <Webhook className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                      Personal TradingView Webhook URL
-                    </h3>
-                    <div className="flex gap-2">
-                      <input
-                        readOnly
-                        value={webhookUrl}
-                        className="flex-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono text-blue-700 dark:text-sky-300"
-                      />
-                      <button
-                        onClick={() => {
-                          navigator.clipboard.writeText(webhookUrl);
-                          toast.success("Webhook URL copied");
-                        }}
-                        className="px-3 rounded-xl glass-pill text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Copy className="w-3.5 h-3.5" /> Copy
-                      </button>
-                    </div>
-                    <pre className="rounded-2xl bg-slate-900 text-slate-100 p-3.5 text-[11px] font-mono overflow-x-auto">
-{`{
-  "symbol": "{{ticker}}",
-  "side": "BUY",
-  "price": {{close}},
-  "execute_on_bybit": true
-}`}
-                    </pre>
-                  </div>
-                </section>
-              </div>
-            </div>
-          )}
-
-          {/* ================= SECTION 4: PROP RISK SHIELD ================= */}
-          {section === "shield" && (
-            <div className="space-y-6 max-w-4xl">
-              <section className="glass-panel rounded-3xl p-6 space-y-4">
-                <h2 className="text-base font-bold">Prop-Firm Rule Profile</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* ================= 3. RISK GUARD ================= */}
+          {section === "risk" && (
+            <div className="space-y-5 max-w-4xl">
+              <section className="glass-panel rounded-2xl p-6 space-y-4">
+                <h2 className="text-base font-bold">Prop-Firm &amp; Drawdown Rules</h2>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                   {(Object.keys(PROP_PRESETS) as (keyof typeof PROP_PRESETS)[]).map((key) => {
                     const p = PROP_PRESETS[key];
                     const active = preset === key;
@@ -1724,9 +1410,9 @@ export default function BotControlCenter({
                         key={key}
                         onClick={() => {
                           setPreset(key);
-                          toast.success(`Risk Shield set to ${p.name}`);
+                          toast.success(`Switched rules to ${p.name}`);
                         }}
-                        className={`rounded-2xl p-4 text-left border transition cursor-pointer ${
+                        className={`rounded-xl p-4 text-left border transition cursor-pointer ${
                           active
                             ? "bg-blue-600/10 border-blue-600 dark:border-sky-400"
                             : "bg-[var(--input-bg)] border-[var(--border)]"
@@ -1736,7 +1422,7 @@ export default function BotControlCenter({
                           {p.name}
                           {active && <Check className="w-4 h-4 text-blue-600 dark:text-sky-400" />}
                         </div>
-                        <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 mt-1.5">
+                        <div className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 mt-1">
                           Daily: {p.softDaily}% / {p.maxDaily}%
                         </div>
                         <div className="text-[11px] font-mono text-[var(--text-muted)]">
@@ -1747,23 +1433,21 @@ export default function BotControlCenter({
                   })}
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-2">
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                   {[
-                    { label: "Exchange-Side Hard SL", on: hardSlOnly, toggle: () => setHardSlOnly((v) => !v) },
-                    { label: "Auto Break-Even (+1.5R)", on: autoBreakeven, toggle: () => setAutoBreakeven((v) => !v) },
-                    { label: "High-Impact News Filter", on: newsGuard, toggle: () => setNewsGuard((v) => !v) },
+                    { label: "Automatic Hard Stop Loss", on: hardSlOnly, toggle: () => setHardSlOnly((v) => !v) },
+                    { label: "Auto Break-Even at +1.5R", on: autoBreakeven, toggle: () => setAutoBreakeven((v) => !v) },
+                    { label: "Pause Around High-Impact News", on: newsGuard, toggle: () => setNewsGuard((v) => !v) },
                   ].map((r) => (
                     <div
                       key={r.label}
-                      className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4 flex items-center justify-between"
+                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4 flex items-center justify-between"
                     >
                       <span className="text-xs font-semibold">{r.label}</span>
                       <button
                         onClick={r.toggle}
                         className={`text-[11px] font-semibold px-2.5 py-1 rounded-lg cursor-pointer ${
-                          r.on
-                            ? "bg-blue-600 text-white"
-                            : "bg-slate-500/15 text-[var(--text-muted)]"
+                          r.on ? "bg-blue-600 text-white" : "bg-slate-500/15 text-[var(--text-muted)]"
                         }`}
                       >
                         {r.on ? "ON" : "OFF"}
@@ -1773,13 +1457,13 @@ export default function BotControlCenter({
                 </div>
               </section>
 
-              <section className="glass-panel rounded-3xl p-6 border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <section className="glass-panel rounded-2xl p-6 border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-sm font-bold text-rose-600 dark:text-rose-400 flex items-center gap-2">
-                    <ShieldAlert className="w-4 h-4" /> Emergency Flatten All Kill-Switch
+                    <ShieldAlert className="w-4 h-4" /> Close All Positions &amp; Pause Bots
                   </h3>
                   <p className="text-xs text-[var(--text-muted)] mt-1">
-                    Closes every open position immediately via reduce-only market orders and halts all AI bots.
+                    Immediately closes every open Bybit Demo trade and pauses all bots until you unlock.
                   </p>
                 </div>
                 <div className="w-full sm:w-64 shrink-0">
@@ -1787,162 +1471,25 @@ export default function BotControlCenter({
                     <button
                       onClick={() => {
                         setShieldLocked(false);
-                        toast.success("Risk Shield unlocked");
+                        toast.success("Risk Guard unlocked");
                       }}
                       className="w-full h-10 rounded-xl bg-blue-600 text-white font-bold text-xs uppercase cursor-pointer"
                     >
-                      Unlock Risk Shield
+                      Unlock Risk Guard
                     </button>
                   ) : (
-                    <HoldKillSwitch onConfirm={triggerRealKillSwitch} />
+                    <HoldKillSwitch onConfirm={triggerKillSwitch} />
                   )}
                 </div>
               </section>
             </div>
           )}
 
-          {/* ================= SECTION 5: LIVE MARKET ================= */}
-          {section === "market" && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-              <div className="lg:col-span-8 glass-panel rounded-3xl overflow-hidden flex flex-col">
-                <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-1.5 overflow-x-auto">
-                    {MARKETS.slice(0, 8).map((m) => (
-                      <button
-                        key={m.symbol}
-                        onClick={() => {
-                          setMarket(m);
-                          if (m.symbol.endsWith("USDT")) setExecSymbol(m.symbol);
-                        }}
-                        className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-semibold cursor-pointer ${
-                          market.symbol === m.symbol
-                            ? "bg-blue-600 text-white"
-                            : "bg-black/[0.04] dark:bg-white/[0.05] text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {m.symbol}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-1">
-                    {(["1", "5", "15", "60", "240"] as TimeframeId[]).map((tf) => (
-                      <button
-                        key={tf}
-                        onClick={() => setTimeframe(tf)}
-                        className={`px-2 py-1 rounded text-[11px] font-mono cursor-pointer ${
-                          timeframe === tf ? "bg-blue-600 text-white font-bold" : "text-[var(--text-muted)]"
-                        }`}
-                      >
-                        {tf === "60" ? "1h" : tf === "240" ? "4h" : `${tf}m`}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <div className="h-[460px] w-full">
-                  <TerminalChart
-                    market={market}
-                    timeframe={timeframe}
-                    positions={chartPositions}
-                    onLivePrice={(p) => setLivePrice(p)}
-                  />
-                </div>
-              </div>
-
-              <div className="lg:col-span-4 glass-panel rounded-3xl p-5 flex flex-col justify-between gap-4">
-                <div className="space-y-4">
-                  <div>
-                    <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-600/10 text-blue-700 dark:text-sky-300">
-                      Quick Trade
-                    </span>
-                    <h2 className="text-sm font-bold mt-2">Place Demo Order</h2>
-                  </div>
-
-                  <select
-                    value={execSymbol}
-                    onChange={(e) => setExecSymbol(e.target.value)}
-                    className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
-                  >
-                    <option value="BTCUSDT">BTCUSDT — Bitcoin Perp</option>
-                    <option value="ETHUSDT">ETHUSDT — Ethereum Perp</option>
-                    <option value="SOLUSDT">SOLUSDT — Solana Perp</option>
-                    <option value="BNBUSDT">BNBUSDT — BNB Perp</option>
-                    <option value="XAUTUSDT">XAUTUSDT — Gold 1:1 Perp</option>
-                  </select>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={() => setExecSide("BUY")}
-                      className={`h-10 rounded-xl text-xs font-bold cursor-pointer ${
-                        execSide === "BUY"
-                          ? "bg-emerald-600 text-white"
-                          : "bg-[var(--input-bg)] border border-[var(--border)]"
-                      }`}
-                    >
-                      LONG / BUY
-                    </button>
-                    <button
-                      onClick={() => setExecSide("SELL")}
-                      className={`h-10 rounded-xl text-xs font-bold cursor-pointer ${
-                        execSide === "SELL"
-                          ? "bg-rose-600 text-white"
-                          : "bg-[var(--input-bg)] border border-[var(--border)]"
-                      }`}
-                    >
-                      SHORT / SELL
-                    </button>
-                  </div>
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <select
-                      value={execRiskPct}
-                      onChange={(e) => setExecRiskPct(Number(e.target.value))}
-                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
-                    >
-                      <option value={0.25}>0.25% Risk</option>
-                      <option value={0.5}>0.50% Risk</option>
-                      <option value={1.0}>1.00% Risk</option>
-                    </select>
-                    <select
-                      value={execRR}
-                      onChange={(e) => setExecRR(Number(e.target.value))}
-                      className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
-                    >
-                      <option value={2.0}>2.0R Target</option>
-                      <option value={2.5}>2.5R Target</option>
-                      <option value={3.0}>3.0R Target</option>
-                    </select>
-                  </div>
-
-                  <div className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-3 text-xs space-y-1">
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">Live Mark</span>
-                      <span className="font-mono font-semibold">
-                        {livePrice ? livePrice.toFixed(market.decimals) : "Streaming..."}
-                      </span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span className="text-[var(--text-muted)]">Hard SL &amp; TP</span>
-                      <span className="font-mono text-emerald-600 dark:text-emerald-400">Auto Exchange-Side</span>
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  disabled={executing || shieldLocked}
-                  onClick={() => executeBybitOrder({ symbol: execSymbol, side: execSide })}
-                  className="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs uppercase cursor-pointer disabled:opacity-50"
-                >
-                  {executing ? "Sending..." : `Execute Demo ${execSide}`}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {/* ================= SECTION 6: STRATEGY LAB ================= */}
-          {section === "lab" && (
-            <div className="space-y-6">
-              <section className="glass-panel rounded-3xl p-6 space-y-4">
-                <h2 className="text-base font-bold">Strategy Backtester</h2>
+          {/* ================= 4. BACKTEST ================= */}
+          {section === "backtest" && (
+            <div className="space-y-5">
+              <section className="glass-panel rounded-2xl p-5 space-y-4">
+                <h2 className="text-base font-bold">Strategy Backtester (1,000 Live Candles)</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
                   <select
                     value={btSymbol}
@@ -1971,35 +1518,35 @@ export default function BotControlCenter({
                     className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs"
                   >
                     <option value="a_plus">AI A+ Filter (Top 10%)</option>
-                    <option value="moderate">AI Moderate</option>
-                    <option value="off">Unfiltered Baseline</option>
+                    <option value="moderate">AI Balanced</option>
+                    <option value="off">Unfiltered Rules</option>
                   </select>
                   <button
                     onClick={runLiveBacktest}
                     disabled={btLoading}
                     className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
                   >
-                    {btLoading ? "Running..." : "Run Live Backtest"}
+                    {btLoading ? "Running..." : "Run Backtest"}
                   </button>
                 </div>
               </section>
 
               {btResult && (
-                <section className="glass-panel rounded-3xl p-6 space-y-4">
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 font-mono">
-                    <div className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
+                <section className="glass-panel rounded-2xl p-5 space-y-4">
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono">
+                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
                       <div className="text-[11px] font-sans text-[var(--text-muted)]">Net Return</div>
                       <div className="text-xl font-bold mt-1">{btResult.returnPct}%</div>
                     </div>
-                    <div className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
+                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
                       <div className="text-[11px] font-sans text-[var(--text-muted)]">Profit Factor</div>
                       <div className="text-xl font-bold mt-1">{btResult.profitFactor}</div>
                     </div>
-                    <div className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
+                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
                       <div className="text-[11px] font-sans text-[var(--text-muted)]">Max Drawdown</div>
                       <div className="text-xl font-bold mt-1">{btResult.maxDdPct}%</div>
                     </div>
-                    <div className="rounded-2xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
+                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
                       <div className="text-[11px] font-sans text-[var(--text-muted)]">Prop Verdict</div>
                       <div className="text-xs font-bold mt-2 text-emerald-600 dark:text-emerald-400">
                         {btResult.propStatus}
@@ -2016,109 +1563,109 @@ export default function BotControlCenter({
             </div>
           )}
 
-          {/* ================= SECTION 7: BILLING & ALERTS ================= */}
-          {section === "billing" && (
-            <div className="space-y-6">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {[
-                  { id: "free", name: "Sandbox", usd: "$0", ngn: "₦0 / mo", items: ["1 Demo Broker", "Live AI Scanner", "Strategy Lab"] },
-                  { id: "pro", name: "Pro Automator", usd: "$39", ngn: "₦55,000 / mo", items: ["3 Live/Demo Accounts", "Auto-Execute & Ask-Permission", "12 Strategies + Custom Builder"] },
-                  { id: "enterprise", name: "Prop Desk", usd: "$89", ngn: "₦125,000 / mo", items: ["Unlimited MT5 Bridges", "Multi-Account Copier", "Unlimited Custom Strategies"] },
-                ].map((tier) => (
-                  <div
-                    key={tier.id}
-                    className={`glass-panel rounded-3xl p-6 flex flex-col justify-between gap-5 ${
-                      tier.id === "pro" ? "ring-2 ring-blue-600 dark:ring-sky-400" : ""
-                    }`}
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-center justify-between">
-                        <h3 className="text-sm font-bold">{tier.name}</h3>
-                        {initialTier === tier.id && (
-                          <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
-                            Current Plan
-                          </span>
-                        )}
-                      </div>
-                      <div>
-                        <span className="text-3xl font-mono font-bold">{tier.usd}</span>
-                        <span className="text-xs text-[var(--text-muted)]"> / mo</span>
-                        <div className="text-xs font-mono text-blue-600 dark:text-sky-400 mt-0.5">{tier.ngn}</div>
-                      </div>
-                      <ul className="space-y-2 text-xs text-[var(--text-muted)]">
-                        {tier.items.map((f) => (
-                          <li key={f} className="flex items-center gap-2">
-                            <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 dark:text-sky-400 shrink-0" />
-                            <span>{f}</span>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-
-                    {tier.id !== "free" && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <button
-                          onClick={() => startBillingCheckout("paystack", tier.id as "pro" | "enterprise")}
-                          disabled={checkoutBusy !== null}
-                          className="h-9 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold cursor-pointer"
-                        >
-                          {checkoutBusy === `paystack-${tier.id}` ? "..." : "Pay NGN (Paystack)"}
-                        </button>
-                        <button
-                          onClick={() => startBillingCheckout("stripe", tier.id as "pro" | "enterprise")}
-                          disabled={checkoutBusy !== null}
-                          className="h-9 rounded-xl glass-pill text-[11px] font-semibold cursor-pointer"
-                        >
-                          {checkoutBusy === `stripe-${tier.id}` ? "..." : "Pay USD (Stripe)"}
-                        </button>
-                      </div>
-                    )}
+          {/* ================= 5. BROKERS & LOCAL 24/7 DOCKER ENGINE ================= */}
+          {section === "connections" && (
+            <div className="space-y-5">
+              {/* LOCAL 24/7 DOCKER ENGINE CARD (ZERO MONTHLY VPS!) */}
+              <section className="glass-panel rounded-2xl p-6 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-bold flex items-center gap-2">
+                      <Server className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                      Local 24/7 Docker Engine (Runs on Your Mac — Zero VPS Cost)
+                    </h2>
+                    <p className="text-xs text-[var(--text-muted)] mt-1">
+                      Runs your real Python LightGBM models continuously on your laptop in Docker, executes approved setups on Bybit/MT5, and retrains models on demand.
+                    </p>
                   </div>
-                ))}
-              </div>
+                </div>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                <section className="glass-panel rounded-3xl p-6 space-y-3">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                    Telegram Instant Alerts
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="rounded-xl bg-slate-900 text-slate-100 p-4 font-mono text-xs space-y-2">
+                    <div className="text-[10px] uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5" /> 1-Command Start (Auto-Opens Docker Desktop)
+                    </div>
+                    <div className="select-all">./scripts/start_docker_engine.sh</div>
+                    <div className="text-slate-400 text-[11px]">
+                      Logs: docker logs -f dashpredy-engine · Stop: docker compose stop dashpredy-engine
+                    </div>
+                  </div>
+
+                  <div className="rounded-xl bg-slate-900 text-slate-100 p-4 font-mono text-xs space-y-2">
+                    <div className="text-[10px] uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                      <Terminal className="w-3.5 h-3.5" /> Retrain AI Models on Fresh Market Data
+                    </div>
+                    <div className="select-all">
+                      docker compose --profile train run --rm dashpredy-trainer
+                    </div>
+                    <div className="text-slate-400 text-[11px]">
+                      Runs purged walk-forward across all 12 strategies and updates models/registry.json.
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {/* BYBIT + MT5 + TRADINGVIEW + TELEGRAM */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <section className="glass-panel rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-base font-bold">MetaTrader 5 Bridge (FTMO / Exness / FundedNext)</h3>
+                    <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-600/10 text-blue-700 dark:text-sky-300">
+                      No Password Needed
+                    </span>
+                  </div>
+                  <ol className="text-xs text-[var(--text-muted)] space-y-2 list-decimal pl-4">
+                    <li>Download <code className="font-mono text-blue-600 dark:text-sky-400">DashPredyBridge.mq5</code> into your MT5 <code className="font-mono">MQL5/Experts/</code> folder.</li>
+                    <li>In MT5 open <strong>Tools → Options → Expert Advisors</strong>, check <em>Allow WebRequest</em>, and add <code className="font-mono">https://dashpredy-app.vercel.app</code>.</li>
+                    <li>Attach to any single chart — MT5 executes signals across all pairs automatically.</li>
+                  </ol>
+                  <a
+                    href="/api/ea/download?token=dashpredy-mt5-bridge"
+                    className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs inline-flex items-center justify-center gap-2 transition w-full"
+                  >
+                    <Download className="w-4 h-4" />
+                    Download DashPredyBridge.mq5
+                  </a>
+                </section>
+
+                <section className="glass-panel rounded-2xl p-6 space-y-4">
+                  <h3 className="text-base font-bold flex items-center gap-2">
+                    <Webhook className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+                    TradingView Alerts &amp; Telegram
                   </h3>
                   <div className="flex gap-2">
                     <input
+                      readOnly
+                      value={webhookUrl}
+                      className="flex-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono text-blue-700 dark:text-sky-300"
+                    />
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(webhookUrl);
+                        toast.success("Alert URL copied");
+                      }}
+                      className="px-3 rounded-xl glass-pill text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" /> Copy
+                    </button>
+                  </div>
+                  <div className="flex gap-2 pt-1">
+                    <input
                       value={telegramChatId}
                       onChange={(e) => setTelegramChatId(e.target.value)}
-                      placeholder="Telegram Chat ID"
+                      placeholder="Your Telegram Chat ID for instant fill alerts"
                       className="flex-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono"
                     />
                     <button
                       onClick={() => {
-                        if (!telegramChatId.trim()) return toast.error("Enter Telegram Chat ID");
+                        if (!telegramChatId.trim()) return toast.error("Enter your Telegram Chat ID");
                         setTelegramSaved(true);
-                        toast.success("Telegram target saved");
+                        toast.success("Telegram alerts saved");
                       }}
                       className="px-4 rounded-xl bg-blue-600 text-white text-xs font-semibold cursor-pointer"
                     >
                       {telegramSaved ? "Saved ✓" : "Save"}
                     </button>
-                  </div>
-                </section>
-
-                <section className="glass-panel rounded-3xl p-6 space-y-2 text-xs">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    Account Security
-                  </h3>
-                  <div className="flex justify-between py-1 border-b border-[var(--border)]">
-                    <span className="text-[var(--text-muted)]">User</span>
-                    <span className="font-mono">{initialEmail}</span>
-                  </div>
-                  <div className="flex justify-between py-1 border-b border-[var(--border)]">
-                    <span className="text-[var(--text-muted)]">Clearance</span>
-                    <span className="font-mono uppercase">{initialRole}</span>
-                  </div>
-                  <div className="flex justify-between py-1">
-                    <span className="text-[var(--text-muted)]">Custody</span>
-                    <span className="font-mono text-emerald-600 dark:text-emerald-400">Zero Withdrawals</span>
                   </div>
                 </section>
               </div>

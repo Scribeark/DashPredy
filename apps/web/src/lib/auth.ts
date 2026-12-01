@@ -2,6 +2,16 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 
 export type UserRole = "user" | "admin" | "super_admin";
 
+export const OWNER_EMAILS = (process.env.OWNER_EMAILS || "mabinuoridare@gmail.com")
+  .split(",")
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
+
+export function isOwnerEmail(email?: string | null): boolean {
+  if (!email) return false;
+  return OWNER_EMAILS.includes(email.trim().toLowerCase());
+}
+
 export interface AuthContext {
   userId: string;
   email: string;
@@ -18,7 +28,7 @@ export async function getAuthContext(): Promise<AuthContext | null> {
     data: { user },
   } = await supabase.auth.getUser();
 
-  if (!user) return null;
+  if (!user || !isOwnerEmail(user.email)) return null;
 
   const { data: profile } = await supabase
     .from("profiles")
@@ -26,14 +36,14 @@ export async function getAuthContext(): Promise<AuthContext | null> {
     .eq("id", user.id)
     .maybeSingle();
 
-  const role = (profile?.role as UserRole) || "user";
+  const role = (profile?.role as UserRole) || "super_admin";
   return {
     userId: user.id,
     email: user.email || "",
     role,
-    subscriptionTier: profile?.subscription_tier || "free",
+    subscriptionTier: profile?.subscription_tier || "enterprise",
     themePreference: profile?.theme_preference || "light",
-    isAdmin: role === "admin" || role === "super_admin",
-    isSuperAdmin: role === "super_admin",
+    isAdmin: true,
+    isSuperAdmin: true,
   };
 }

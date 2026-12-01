@@ -21,7 +21,7 @@ export function DashPredyMark({ className = "w-8 h-8" }: { className?: string })
       width={192}
       height={192}
       draggable={false}
-      className={`${className} shrink-0 object-contain drop-shadow-sm select-none`}
+      className={`${className} shrink-0 object-contain select-none`}
     />
   );
 }

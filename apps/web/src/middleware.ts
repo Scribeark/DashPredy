@@ -5,18 +5,20 @@ const PUBLIC_API_PREFIXES = [
   "/api/webhooks/",
   "/api/mt5/",
   "/api/ea/",
-  "/api/billing/webhook",
   "/api/candles",
 ];
+
+const OWNER_EMAILS = (process.env.OWNER_EMAILS || "mabinuoridare@gmail.com")
+  .split(",")
+  .map((s) => s.trim().toLowerCase())
+  .filter(Boolean);
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
-  // Allow static assets & public pages without auth
   if (
     pathname === "/" ||
     pathname === "/login" ||
-    pathname === "/signup" ||
     pathname.startsWith("/auth/") ||
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
@@ -59,11 +61,10 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
-  // Strict Auth Gate: no anonymous access to /app, /admin, or protected APIs
   if (!user) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
-        { ok: false, error: "Authentication required. Please sign in to DashPredy." },
+        { ok: false, error: "Sign in required." },
         { status: 401 }
       );
     }
@@ -73,35 +74,24 @@ export async function middleware(request: NextRequest) {
     return NextResponse.redirect(loginUrl);
   }
 
-  // Strict RBAC Gate for /admin and /api/admin
-  if (pathname.startsWith("/admin") || pathname.startsWith("/api/admin")) {
-    const { data: profile } = await supabase
-      .from("profiles")
-      .select("role")
-      .eq("id", user.id)
-      .maybeSingle();
-
-    const role = profile?.role || "user";
-    if (role !== "admin" && role !== "super_admin") {
-      if (pathname.startsWith("/api/")) {
-        return NextResponse.json(
-          { ok: false, error: "Forbidden: Admin or Super-Admin clearance required." },
-          { status: 403 }
-        );
-      }
-      const appUrl = request.nextUrl.clone();
-      appUrl.pathname = "/app";
-      return NextResponse.redirect(appUrl);
+  // Strictly personal desk: block any email other than authorized owner
+  const email = (user.email || "").trim().toLowerCase();
+  if (!OWNER_EMAILS.includes(email)) {
+    if (pathname.startsWith("/api/")) {
+      return NextResponse.json(
+        { ok: false, error: "Private desk: access restricted to owner." },
+        { status: 403 }
+      );
     }
+    const loginUrl = request.nextUrl.clone();
+    loginUrl.pathname = "/login";
+    loginUrl.searchParams.set("error", "private_desk");
+    return NextResponse.redirect(loginUrl);
   }
 
   return response;
 }
 
 export const config = {
-  matcher: [
-    "/app/:path*",
-    "/admin/:path*",
-    "/api/:path*",
-  ],
+  matcher: ["/app/:path*", "/admin/:path*", "/api/:path*"],
 };
