@@ -15,6 +15,9 @@ const ALLOWED_DB_TYPES = new Set([
   "CTRADER",
 ]);
 
+const SELECT_COLS =
+  "id, label, broker_type, provider_tag, environment, account_currency, api_key_preview, permissions_verified, bridge_token, balance, equity, is_active, perm_read_balance, perm_manual_trade, perm_bot_auto_trade, perm_auto_flatten, max_lot_cap, max_risk_usd_cap, symbol_map, created_at";
+
 export async function GET() {
   const supabase = await createServerSupabaseClient();
   const {
@@ -24,9 +27,7 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from("broker_accounts")
-    .select(
-      "id, label, broker_type, provider_tag, environment, account_currency, api_key_preview, permissions_verified, bridge_token, balance, equity, unrealized_pnl, connection_latency_ms, is_active, last_synced_at, created_at"
-    )
+    .select(SELECT_COLS)
     .eq("user_id", user.id)
     .order("created_at", { ascending: false });
 
@@ -46,7 +47,9 @@ export async function POST(req: NextRequest) {
     const rawProvider = String(body.brokerType || "BYBIT").toUpperCase();
     const dbBrokerType = ALLOWED_DB_TYPES.has(rawProvider) ? rawProvider : "MT5_EA";
     const providerTag = String(body.providerTag || rawProvider);
-    const environment = ["PAPER", "DEMO", "LIVE"].includes(String(body.environment || "DEMO").toUpperCase())
+    const environment = ["PAPER", "DEMO", "LIVE"].includes(
+      String(body.environment || "DEMO").toUpperCase()
+    )
       ? String(body.environment || "DEMO").toUpperCase()
       : "DEMO";
     const label = String(body.label || `${providerTag} ${environment}`).slice(0, 64);
@@ -75,14 +78,15 @@ export async function POST(req: NextRequest) {
         environment,
         api_key_preview: preview,
         encrypted_credentials: encrypted,
-        permissions_verified: Boolean(body.verified),
-        balance: Number(body.balance || 0),
-        equity: Number(body.equity || 0),
-        connection_latency_ms: body.latencyMs ? Number(body.latencyMs) : null,
+        permissions_verified: Boolean(apiKey),
+        perm_read_balance: body.permReadBalance !== false,
+        perm_manual_trade: body.permManualTrade !== false,
+        perm_bot_auto_trade: body.permBotAutoTrade !== false,
+        perm_auto_flatten: body.permAutoFlatten !== false,
+        max_lot_cap: Number(body.maxLotCap || 10),
+        max_risk_usd_cap: Number(body.maxRiskUsdCap || 2500),
       })
-      .select(
-        "id, label, broker_type, provider_tag, environment, api_key_preview, permissions_verified, bridge_token, balance, equity, is_active, created_at"
-      )
+      .select(SELECT_COLS)
       .single();
 
     if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
@@ -93,6 +97,39 @@ export async function POST(req: NextRequest) {
       { status: 500 }
     );
   }
+}
+
+export async function PATCH(req: NextRequest) {
+  const supabase = await createServerSupabaseClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+
+  const body = await req.json();
+  const id = String(body.id || "");
+  if (!id) return NextResponse.json({ ok: false, error: "Missing account id" }, { status: 400 });
+
+  const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+  if (typeof body.isActive === "boolean") patch.is_active = body.isActive;
+  if (typeof body.permReadBalance === "boolean") patch.perm_read_balance = body.permReadBalance;
+  if (typeof body.permManualTrade === "boolean") patch.perm_manual_trade = body.permManualTrade;
+  if (typeof body.permBotAutoTrade === "boolean") patch.perm_bot_auto_trade = body.permBotAutoTrade;
+  if (typeof body.permAutoFlatten === "boolean") patch.perm_auto_flatten = body.permAutoFlatten;
+  if (body.maxLotCap != null) patch.max_lot_cap = Number(body.maxLotCap);
+  if (body.maxRiskUsdCap != null) patch.max_risk_usd_cap = Number(body.maxRiskUsdCap);
+  if (body.symbolMap != null) patch.symbol_map = body.symbolMap;
+
+  const { data, error } = await supabase
+    .from("broker_accounts")
+    .update(patch)
+    .eq("id", id)
+    .eq("user_id", user.id)
+    .select(SELECT_COLS)
+    .single();
+
+  if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
+  return NextResponse.json({ ok: true, account: data });
 }
 
 export async function DELETE(req: NextRequest) {

@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import {
   Activity,
   ArrowUpRight,
@@ -80,7 +79,6 @@ interface BybitSummary {
 type AdminTab = "desk" | "users" | "strategies" | "mlops";
 
 export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: AdminProps) {
-  const router = useRouter();
   const supabase = createClient();
 
   const [tab, setTab] = useState<AdminTab>("desk");
@@ -173,7 +171,7 @@ export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: Adm
       {/* LIQUID GLASS ADMIN SIDEBAR */}
       <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r glass-nav sticky top-0 h-dvh">
         <div className="h-16 px-5 flex items-center justify-between border-b border-[var(--border)]">
-          <Link href="/" className="inline-flex items-center">
+          <Link href="/app" className="inline-flex items-center">
             <DashPredyLogo
               variant="admin"
               size="sm"
@@ -230,8 +228,7 @@ export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: Adm
           <button
             onClick={async () => {
               await supabase.auth.signOut();
-              router.push("/login");
-              router.refresh();
+              window.location.assign("/login");
             }}
             className="w-full h-9 px-3 rounded-xl text-xs text-[var(--text-muted)] hover:text-rose-600 flex items-center justify-between cursor-pointer"
           >
@@ -342,9 +339,9 @@ export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: Adm
                     <div className="text-[10px] uppercase tracking-wider text-sky-400 flex items-center gap-1.5">
                       <Terminal className="w-3.5 h-3.5" /> Start 24/7 Trading Engine (Docker)
                     </div>
-                    <div className="select-all">docker compose up -d --build dashpredy-engine</div>
+                    <div className="select-all">~/Documents/DASHPREDY/scripts/start_docker_engine.sh</div>
                     <div className="text-slate-400 text-[11px]">
-                      View live AI scan logs: docker logs -f dashpredy-engine
+                      View live scan logs: docker logs -f dashpredy-engine
                     </div>
                   </div>
                   <div className="rounded-2xl bg-slate-900 text-slate-100 p-4 font-mono text-xs space-y-1.5">
@@ -352,10 +349,10 @@ export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: Adm
                       <Cpu className="w-3.5 h-3.5" /> Run Champion-Challenger ML Retraining
                     </div>
                     <div className="select-all">
-                      docker compose --profile train run --rm dashpredy-trainer
+                      docker compose -f ~/Documents/DASHPREDY/docker-compose.yml --profile train run --rm dashpredy-trainer
                     </div>
                     <div className="text-slate-400 text-[11px]">
-                      Runs purged walk-forward across 11+ strategies &amp; updates registry.
+                      Runs purged walk-forward validation and updates the model registry.
                     </div>
                   </div>
                 </div>

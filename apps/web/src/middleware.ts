@@ -8,33 +8,38 @@ const PUBLIC_API_PREFIXES = [
   "/api/candles",
 ];
 
-const OWNER_EMAILS = (process.env.OWNER_EMAILS || "mabinuoridare@gmail.com")
-  .split(",")
-  .map((s) => s.trim().toLowerCase())
-  .filter(Boolean);
+const STATIC_PATHS = new Set([
+  "/favicon.ico",
+  "/icon.svg",
+  "/icon.png",
+  "/apple-icon.png",
+  "/apple-touch-icon.png",
+  "/dashpredy-logo.png",
+  "/dashpredy-logo-192.png",
+  "/manifest.webmanifest",
+]);
+
+function redirectWithCookies(url: URL, supabaseResponse: NextResponse): NextResponse {
+  const redirectRes = NextResponse.redirect(url);
+  supabaseResponse.cookies.getAll().forEach((cookie) => {
+    redirectRes.cookies.set(cookie);
+  });
+  return redirectRes;
+}
 
 export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
   if (
-    pathname === "/" ||
-    pathname === "/login" ||
-    pathname.startsWith("/auth/") ||
     pathname.startsWith("/_next") ||
-    pathname === "/favicon.ico" ||
-    pathname === "/icon.svg" ||
-    pathname === "/icon.png" ||
-    pathname === "/apple-icon.png" ||
-    pathname === "/apple-touch-icon.png" ||
-    pathname === "/dashpredy-logo.png" ||
-    pathname === "/dashpredy-logo-192.png" ||
-    pathname === "/manifest.webmanifest" ||
+    pathname.startsWith("/auth/") ||
+    STATIC_PATHS.has(pathname) ||
     PUBLIC_API_PREFIXES.some((p) => pathname.startsWith(p))
   ) {
     return NextResponse.next();
   }
 
-  let response = NextResponse.next({ request });
+  let supabaseResponse = NextResponse.next({ request });
 
   const supabase = createServerClient(
     process.env.NEXT_PUBLIC_SUPABASE_URL || "https://ohkgmoxxpfivwtjilnke.supabase.co",
@@ -48,9 +53,9 @@ export async function middleware(request: NextRequest) {
         },
         setAll(cookiesToSet: { name: string; value: string; options?: Record<string, unknown> }[]) {
           cookiesToSet.forEach(({ name, value }) => request.cookies.set(name, value));
-          response = NextResponse.next({ request });
+          supabaseResponse = NextResponse.next({ request });
           cookiesToSet.forEach(({ name, value, options }) =>
-            response.cookies.set(name, value, options)
+            supabaseResponse.cookies.set(name, value, options)
           );
         },
       },
@@ -61,37 +66,54 @@ export async function middleware(request: NextRequest) {
     data: { user },
   } = await supabase.auth.getUser();
 
+  // If ALREADY signed in and visiting "/" or "/login", keep user inside "/app" automatically!
+  if (user && (pathname === "/" || pathname === "/login")) {
+    const appUrl = request.nextUrl.clone();
+    appUrl.pathname = "/app";
+    appUrl.search = "";
+    return redirectWithCookies(appUrl, supabaseResponse);
+  }
+
+  // Public unauthenticated routes: "/" and "/login"
+  if (!user && (pathname === "/" || pathname === "/login")) {
+    return supabaseResponse;
+  }
+
+  // Protected routes (/app, /admin, private /api/*) require authentication
   if (!user) {
     if (pathname.startsWith("/api/")) {
       return NextResponse.json(
-        { ok: false, error: "Sign in required." },
+        { ok: false, error: "Authentication required." },
         { status: 401 }
       );
     }
     const loginUrl = request.nextUrl.clone();
     loginUrl.pathname = "/login";
     loginUrl.searchParams.set("next", pathname);
-    return NextResponse.redirect(loginUrl);
+    return redirectWithCookies(loginUrl, supabaseResponse);
   }
 
-  // Strictly personal desk: block any email other than authorized owner
-  const email = (user.email || "").trim().toLowerCase();
-  if (!OWNER_EMAILS.includes(email)) {
-    if (pathname.startsWith("/api/")) {
-      return NextResponse.json(
-        { ok: false, error: "Private desk: access restricted to owner." },
-        { status: 403 }
-      );
+  // Admin-only routes
+  if (pathname.startsWith("/admin") || pathname.startsWith("/api/admin")) {
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("role")
+      .eq("id", user.id)
+      .maybeSingle();
+    const role = profile?.role || "user";
+    if (role !== "admin" && role !== "super_admin") {
+      if (pathname.startsWith("/api/")) {
+        return NextResponse.json({ ok: false, error: "Admin access required." }, { status: 403 });
+      }
+      const appUrl = request.nextUrl.clone();
+      appUrl.pathname = "/app";
+      return redirectWithCookies(appUrl, supabaseResponse);
     }
-    const loginUrl = request.nextUrl.clone();
-    loginUrl.pathname = "/login";
-    loginUrl.searchParams.set("error", "private_desk");
-    return NextResponse.redirect(loginUrl);
   }
 
-  return response;
+  return supabaseResponse;
 }
 
 export const config = {
-  matcher: ["/app/:path*", "/admin/:path*", "/api/:path*"],
+  matcher: ["/", "/login", "/app/:path*", "/admin/:path*", "/api/:path*"],
 };

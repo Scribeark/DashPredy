@@ -3,8 +3,8 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
-import { useRouter, useSearchParams } from "next/navigation";
-import { ArrowLeft, Lock, Mail } from "lucide-react";
+import { useSearchParams } from "next/navigation";
+import { ArrowLeft, ChevronDown, Lock, Mail } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import DashPredyLogo from "@/components/DashPredyLogo";
@@ -22,7 +22,6 @@ declare global {
             client_id: string;
             callback: (res: { credential: string }) => void;
             nonce?: string;
-            auto_select?: boolean;
             use_fedcm_for_prompt?: boolean;
           }) => void;
           renderButton: (
@@ -48,12 +47,12 @@ async function generateNoncePair(): Promise<{ rawNonce: string; hashedNonce: str
 }
 
 function LoginForm() {
-  const router = useRouter();
   const searchParams = useSearchParams();
-  const nextPath = searchParams.get("next") || "/app";
+  const rawNext = searchParams.get("next") || "/app";
+  const nextPath = rawNext.startsWith("/") && !rawNext.startsWith("//") ? rawNext : "/app";
   const supabase = createClient();
 
-  const [mode, setMode] = useState<"signin" | "signup">("signin");
+  const [showEmailLogin, setShowEmailLogin] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
@@ -63,7 +62,7 @@ function LoginForm() {
   const googleBtnRef = useRef<HTMLDivElement | null>(null);
   const rawNonceRef = useRef<string>("");
 
-  const routeAfterAuth = useCallback(
+  const finishAuth = useCallback(
     async (userId: string, userEmail: string) => {
       try {
         await supabase.rpc("provision_user_workspace", {
@@ -71,12 +70,10 @@ function LoginForm() {
           p_email: userEmail,
         });
       } catch {}
-
-      toast.success("Welcome back");
-      router.push(nextPath.startsWith("/admin") ? "/app" : nextPath);
-      router.refresh();
+      // Hard navigation flushes stale Next.js router cache so session state stays rock-solid
+      window.location.assign(nextPath);
     },
-    [nextPath, router, supabase]
+    [nextPath, supabase]
   );
 
   const initGoogleButton = useCallback(async () => {
@@ -98,11 +95,10 @@ function LoginForm() {
           });
           if (error) throw error;
           if (data.user) {
-            await routeAfterAuth(data.user.id, data.user.email || "");
+            await finishAuth(data.user.id, data.user.email || "");
           }
         } catch (err) {
           toast.error(err instanceof Error ? err.message : "Google sign-in failed");
-        } finally {
           setGoogleBusy(false);
         }
       },
@@ -119,7 +115,7 @@ function LoginForm() {
       logo_alignment: "center",
     });
     setGsiReady(true);
-  }, [routeAfterAuth, supabase.auth]);
+  }, [finishAuth, supabase.auth]);
 
   useEffect(() => {
     if (window.google?.accounts?.id) {
@@ -135,7 +131,7 @@ function LoginForm() {
       )}`;
       const { error } = await supabase.auth.signInWithOAuth({
         provider: "google",
-        options: { redirectTo },
+        options: { redirectTo, queryParams: { prompt: "select_account" } },
       });
       if (error) throw error;
     } catch (err) {
@@ -144,36 +140,17 @@ function LoginForm() {
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handlePasswordSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setLoading(true);
     try {
-      if (mode === "signup") {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(
-              nextPath
-            )}`,
-          },
-        });
-        if (error) throw error;
-        if (data.user && data.session) {
-          await routeAfterAuth(data.user.id, data.user.email || email);
-        } else {
-          toast.info("Check your inbox to confirm your email address, then sign in.");
-        }
-      } else {
-        const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-        if (error) throw error;
-        if (data.user) {
-          await routeAfterAuth(data.user.id, data.user.email || email);
-        }
+      const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+      if (error) throw error;
+      if (data.user) {
+        await finishAuth(data.user.id, data.user.email || email);
       }
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Authentication failed");
-    } finally {
+      toast.error(err instanceof Error ? err.message : "Sign-in failed");
       setLoading(false);
     }
   };
@@ -195,31 +172,27 @@ function LoginForm() {
       />
 
       <div className="relative z-10 w-full max-w-md space-y-6">
-        <div className="flex items-center justify-between">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Home
-          </Link>
-        </div>
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] transition"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          Back
+        </Link>
 
-        <div className="glass-panel rounded-3xl p-7 sm:p-8 space-y-6 shadow-2xl shadow-slate-900/10 dark:shadow-black/40">
+        <div className="glass-panel rounded-3xl p-8 space-y-6 shadow-2xl shadow-slate-900/10 dark:shadow-black/40">
           <div className="space-y-2 text-center">
             <div className="flex justify-center">
               <DashPredyLogo variant="mark" size="lg" />
             </div>
-            <h1 className="text-xl font-bold tracking-tight">
-              Sign in to DashPredy
-            </h1>
+            <h1 className="text-xl font-bold tracking-tight pt-1">Sign in to DashPredy</h1>
             <p className="text-xs text-[var(--text-muted)] leading-relaxed">
-              Private personal AI trading desk. Authorized owner access only.
+              Continue with Google for instant, verified access with no email confirmation delays.
             </p>
           </div>
 
-          {/* Direct Google Identity Services Button (Zero Supabase Subdomain Shown) */}
-          <div className="flex flex-col items-center gap-2">
+          {/* Primary Google Sign-In */}
+          <div className="flex flex-col items-center gap-2.5 pt-1">
             <div ref={googleBtnRef} className="min-h-[44px] flex items-center justify-center" />
             {!gsiReady && (
               <button
@@ -228,73 +201,66 @@ function LoginForm() {
                 disabled={googleBusy}
                 className="w-full h-11 rounded-full bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.12] text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition cursor-pointer shadow-sm"
               >
-                {googleBusy ? "Connecting to Google..." : "Continue with Google"}
+                {googleBusy ? "Signing in..." : "Continue with Google"}
               </button>
             )}
-            {googleBusy && gsiReady && (
+            {googleBusy && (
               <span className="text-xs text-blue-600 dark:text-sky-400 font-medium">
-                Verifying your Google account...
+                Opening your workspace...
               </span>
             )}
           </div>
 
-          <div className="relative flex items-center">
-            <div className="flex-1 border-t border-[var(--border)]" />
-            <span className="px-3 text-[11px] text-[var(--text-muted)] uppercase tracking-wider">
-              or email
-            </span>
-            <div className="flex-1 border-t border-[var(--border)]" />
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
-                Email Address
-              </label>
-              <div className="relative">
-                <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="email"
-                  required
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="you@domain.com"
-                  className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-medium text-[var(--text-muted)] mb-1.5">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                <input
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
-                  className="w-full h-11 pl-10 pr-3.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
-                />
-              </div>
-            </div>
-
+          {/* Collapsible Password Fallback (Zero Signup Confirmation Spam) */}
+          <div className="pt-2 border-t border-[var(--border)]">
             <button
-              type="submit"
-              disabled={loading}
-              className="w-full h-11 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm transition cursor-pointer disabled:opacity-50 shadow-md shadow-blue-600/20"
+              type="button"
+              onClick={() => setShowEmailLogin((v) => !v)}
+              className="w-full flex items-center justify-center gap-1.5 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer py-1"
             >
-              {loading ? "Signing in..." : "Sign In"}
+              <span>Sign in with password instead</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${
+                  showEmailLogin ? "rotate-180" : ""
+                }`}
+              />
             </button>
-          </form>
-        </div>
 
-        <p className="text-center text-[11px] text-[var(--text-muted)]">
-          Private trading desk · Trade-only API access.
-        </p>
+            {showEmailLogin && (
+              <form onSubmit={handlePasswordSignIn} className="space-y-3.5 pt-4">
+                <div className="relative">
+                  <Mail className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="Email address"
+                    className="w-full h-10 pl-10 pr-3.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  />
+                </div>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Password"
+                    className="w-full h-10 pl-10 pr-3.5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/40"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={loading}
+                  className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {loading ? "Signing in..." : "Sign In"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );

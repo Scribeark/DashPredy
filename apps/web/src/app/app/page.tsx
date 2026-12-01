@@ -13,6 +13,9 @@ export default async function AppPage() {
       initialEmail={auth.email}
       initialRole={auth.role}
       initialTier={auth.subscriptionTier}
+      canTrade={auth.canTrade}
+      isAdmin={auth.isAdmin}
+      isSuperAdmin={auth.isSuperAdmin}
     />
   );
 }

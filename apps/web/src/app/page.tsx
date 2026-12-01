@@ -14,7 +14,6 @@ export default function HomePage() {
         }}
       />
 
-      {/* CLEAN LIQUID GLASS HEADER */}
       <header className="sticky top-0 z-30 border-b glass-nav">
         <div className="max-w-5xl mx-auto px-5 h-16 flex items-center justify-between">
           <Link href="/" className="inline-flex items-center">
@@ -34,25 +33,23 @@ export default function HomePage() {
         </div>
       </header>
 
-      {/* CLEAN PERSONAL HERO */}
       <main className="flex-1 flex flex-col justify-center max-w-5xl w-full mx-auto px-5 py-20">
         <div className="text-center max-w-3xl mx-auto space-y-6">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full glass-pill text-xs font-medium text-[var(--text-muted)]">
             <span className="w-2 h-2 rounded-full bg-emerald-500" />
-            Private Automated Trading Desk · Bybit &amp; MetaTrader 5
+            Multi-Asset Execution &amp; Risk Management
           </div>
 
           <h1 className="text-4xl sm:text-6xl font-bold tracking-tight leading-[1.08]">
-            Automated AI trading with{" "}
+            Precision execution with{" "}
             <span className="bg-gradient-to-r from-blue-600 to-sky-500 dark:from-sky-400 dark:to-blue-400 bg-clip-text text-transparent">
-              built-in risk protection.
+              automated risk control.
             </span>
           </h1>
 
           <p className="text-base sm:text-lg text-[var(--text-muted)] leading-relaxed max-w-2xl mx-auto">
-            Scan live markets across 12 strategies, filter low-probability chop with machine
-            learning, and execute automatically or with one-tap approval — protected by strict
-            daily drawdown limits.
+            Scan live markets across strategies, size positions accurately, and trade automatically
+            or with manual confirmation on your connected brokerage account.
           </p>
 
           <div className="pt-2 flex flex-wrap items-center justify-center gap-3">
@@ -60,29 +57,28 @@ export default function HomePage() {
               href="/login"
               className="h-12 px-7 rounded-2xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm inline-flex items-center gap-2 transition shadow-lg shadow-blue-600/20"
             >
-              Open Trading Desk
+              Continue to Workspace
               <ArrowRight className="w-4 h-4" />
             </Link>
           </div>
         </div>
 
-        {/* 3 CLEAN CAPABILITY CARDS */}
         <div className="mt-16 grid grid-cols-1 md:grid-cols-3 gap-5">
           {[
             {
-              icon: Bot,
-              title: "Auto-Trade or Ask First",
-              body: "Run your AI bots 24/7 in local Docker to enter approved setups automatically, or require one-tap confirmation before any order fires.",
+              icon: CandlestickChart,
+              title: "Live Market Screening",
+              body: "Monitor crypto, metals, forex, and indices across multiple timeframes with real-time setup scoring and editable price levels.",
             },
             {
-              icon: CandlestickChart,
-              title: "12 Strategies + Custom Rules",
-              body: "Breakouts, pullbacks, liquidity sweeps, VWAP mean reversion, and London/NY sessions — plus your own plain-English custom rules.",
+              icon: Bot,
+              title: "Flexible Bot Execution",
+              body: "Connect your own exchange or MetaTrader 5 account with granular permissions and choose between autonomous execution or manual approval.",
             },
             {
               icon: Shield,
-              title: "Prop-Firm Risk Guard",
-              body: "Automatic stop losses on every order, +1.5R break-even moves, high-impact news pauses, and daily drawdown halts for FTMO, FundedNext, and The5ers.",
+              title: "Account Drawdown Protection",
+              body: "Enforce lot caps, dollar risk budgets, automatic breakeven offsets, and daily loss circuit breakers.",
             },
           ].map((c) => {
             const Icon = c.icon;
@@ -102,7 +98,7 @@ export default function HomePage() {
       <footer className="border-t border-[var(--border)] py-6 px-5">
         <div className="max-w-5xl mx-auto flex items-center justify-between text-xs text-[var(--text-subtle)]">
           <DashPredyLogo variant="full" size="sm" />
-          <span>Private Personal Trading Desk</span>
+          <span>Non-custodial execution platform</span>
         </div>
       </footer>
     </div>

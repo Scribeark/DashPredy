@@ -17,9 +17,9 @@ const jetbrains = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "DashPredy — Automated AI Trading & Prop-Firm Protection",
+  title: "DashPredy — Automated Trading & Risk Control",
   description:
-    "Connect Bybit, MetaTrader 5, and TradingView to automated AI trading bots with Auto-Execute, Human Approval, Custom Strategies, and Prop-Firm Drawdown Protection.",
+    "Connect your broker, scan markets across active strategies, size positions by risk, and run automated or approval-gated execution.",
   icons: {
     icon: [
       { url: "/dashpredy-logo-192.png", sizes: "192x192", type: "image/png" },

@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import { bybitPost, resolveBybitCreds, syncBybitAccount } from "@/lib/bybit";
+import { bybitPost, syncBybitAccount } from "@/lib/bybit";
+import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -7,71 +8,47 @@ export const preferredRegion = "fra1";
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const creds = resolveBybitCreds({ environment: "DEMO" });
+    const flattenAll = Boolean(body.flattenAll);
+    const resolved = await resolveUserBybit(flattenAll ? "flatten" : "manual");
 
-    if (body.flattenAll) {
-      const acct = await syncBybitAccount(creds);
-      const closed: string[] = [];
-      for (const pos of acct.positions) {
-        const res = await bybitPost(
-          "/v5/order/create",
-          {
-            category: "linear",
-            symbol: pos.symbol,
-            side: pos.side === "BUY" ? "Sell" : "Buy",
-            orderType: "Market",
-            qty: String(pos.size),
-            reduceOnly: true,
-            timeInForce: "IOC",
-          },
-          creds
-        );
-        if (res.data.retCode === 0) closed.push(pos.symbol);
-      }
-      return NextResponse.json({
-        ok: true,
-        closedCount: closed.length,
-        closedSymbols: closed,
-      });
-    }
-
-    const symbol = String(body.symbol || "").toUpperCase().replace("/", "");
-    const side = String(body.side || "BUY").toUpperCase();
-    const size = String(body.size || "");
-    if (!symbol || !size) {
-      return NextResponse.json({ ok: false, error: "symbol and size are required" }, { status: 400 });
-    }
-
-    const closeRes = await bybitPost(
-      "/v5/order/create",
-      {
-        category: "linear",
-        symbol,
-        side: side === "BUY" ? "Sell" : "Buy",
-        orderType: "Market",
-        qty: size,
-        reduceOnly: true,
-        timeInForce: "IOC",
-      },
-      creds
-    );
-
-    if (closeRes.data.retCode !== 0) {
+    if (!resolved.ok || !resolved.creds) {
       return NextResponse.json(
-        { ok: false, error: `Bybit close failed (${closeRes.data.retCode}): ${closeRes.data.retMsg}` },
-        { status: 400 }
+        { ok: false, error: resolved.error || "Broker connection required." },
+        { status: 403 }
       );
     }
 
-    return NextResponse.json({
-      ok: true,
-      orderId: closeRes.data.result?.orderId,
-      symbol,
-      latencyMs: closeRes.latencyMs,
-    });
+    const creds = resolved.creds;
+    const acct = await syncBybitAccount(creds);
+    const targets = flattenAll
+      ? acct.positions
+      : acct.positions.filter(
+          (p) => p.symbol.toUpperCase() === String(body.symbol || "").toUpperCase()
+        );
+
+    let closedCount = 0;
+    for (const pos of targets) {
+      const closeSide = pos.side === "BUY" ? "Sell" : "Buy";
+      const { data } = await bybitPost(
+        "/v5/order/create",
+        {
+          category: "linear",
+          symbol: pos.symbol,
+          side: closeSide,
+          orderType: "Market",
+          qty: String(pos.size),
+          reduceOnly: true,
+          timeInForce: "IOC",
+        },
+        creds
+      );
+      if (data.retCode === 0) closedCount++;
+    }
+
+    return NextResponse.json({ ok: true, closedCount });
   } catch (err) {
     return NextResponse.json(
-      { ok: false, error: err instanceof Error ? err.message : "Close error" },
+      { ok: false, error: err instanceof Error ? err.message : "Close failed" },
       { status: 500 }
     );
   }
