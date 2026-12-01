@@ -15,6 +15,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent
 DATA_DIR: Path = PROJECT_ROOT / "data"
 DATA_RAW_DIR: Path = DATA_DIR / "raw"
 DATA_PROCESSED_DIR: Path = DATA_DIR / "processed"
+MODELS_DIR: Path = PROJECT_ROOT / "models"
 
 DEFAULT_EXCHANGE: str = os.getenv("EXCHANGE_ID", "binance")
 DEFAULT_SYMBOLS: List[str] = [

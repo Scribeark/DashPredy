@@ -1,10 +1,47 @@
 services:
+  # 24/7 Autonomous AI Trading & Meta-Filter Engine (Runs locally on your laptop via Docker Desktop)
+  dashpredy-engine:
+    build:
+      context: .
+      dockerfile: Dockerfile.engine
+    container_name: dashpredy-engine
+    env_file:
+      - .env.local
+    environment:
+      - ENGINE_BROKER=${ENGINE_BROKER:-bybit_demo}
+      - ENGINE_DISPATCH_MODE=${ENGINE_DISPATCH_MODE:-approve}
+      - ENGINE_SYMBOLS=${ENGINE_SYMBOLS:-BTCUSDT,ETHUSDT,SOLUSDT,XAUTUSDT}
+      - ENGINE_TIMEFRAME=${ENGINE_TIMEFRAME:-15}
+      - ENGINE_LOOP_SEC=${ENGINE_LOOP_SEC:-60}
+      - PROP_FIRM_PRESET=${PROP_FIRM_PRESET:-FTMO}
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+    restart: unless-stopped
+
+  # On-demand / Scheduled Purged Walk-Forward ML Retraining Worker
+  dashpredy-trainer:
+    build:
+      context: .
+      dockerfile: Dockerfile.engine
+    container_name: dashpredy-trainer
+    profiles: ["train"]
+    env_file:
+      - .env.local
+    volumes:
+      - ./models:/app/models
+      - ./data:/app/data
+    command: ["python", "-m", "src.models.retrain_pipeline"]
+    restart: "no"
+
+  # Optional Local PostgreSQL (for offline local backtesting; cloud uses Supabase Postgres 17)
   db:
     image: postgres:15
     container_name: dashpredy-db
+    profiles: ["local-db"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-dashpredy}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-dashpredy_local_dev}
       POSTGRES_DB: ${POSTGRES_DB:-dashpredy}
     ports:
       - "${POSTGRES_PORT:-5432}:5432"

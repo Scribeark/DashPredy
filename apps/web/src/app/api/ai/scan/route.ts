@@ -14,7 +14,7 @@ const YAHOO_MAP: Record<string, string> = {
 async function fetchCandles(symbol: string, tf: string): Promise<{ bars: CandleBar[]; source: string }> {
   const clean = symbol.toUpperCase();
   if (clean.endsWith("USDT")) {
-    const interval = tf === "60" ? "60" : "15";
+    const interval = ["5", "15", "60", "240"].includes(tf) ? tf : "15";
     const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(
       clean
     )}&interval=${interval}&limit=120`;
@@ -186,6 +186,13 @@ function analyzeBars(
   const bearPullback =
     trendStrength < -0.6 && Math.abs(distToEma20) < 0.65 && last.close < last.open && rsi14 >= 34 && rsi14 <= 56;
 
+  // Additional expanded engines: Donchian 20 breakout, VWAP ±2σ Mean Reversion, Volume Ignition
+  const bullDonchian = last.close > swingHigh;
+  const bearDonchian = last.close < swingLow;
+  const z20 = std20 > 0 ? (last.close - mean20) / std20 : 0;
+  const bullVwapRevert = z20 < -1.95 && rsi14 < 34 && last.close > last.open;
+  const bearVwapRevert = z20 > 1.95 && rsi14 > 66 && last.close < last.open;
+
   if (bullSweep) {
     setup = "SMC Liquidity Sweep";
     side = "BUY";
@@ -206,6 +213,26 @@ function analyzeBars(
     side = "SELL";
     rawScore = 74 + (trendStrength < -0.3 ? 11 : 4);
     reason = `Volatility compressed to ${(squeezeRatio * 100).toFixed(0)}% of baseline and broke downward below EMA20.`;
+  } else if (bullVwapRevert) {
+    setup = "VWAP ±2σ Mean Reversion";
+    side = "BUY";
+    rawScore = 74 + (rsi14 < 30 ? 8 : 3);
+    reason = `Price snapped back from ${z20.toFixed(2)}σ oversold extreme (RSI ${rsi14}).`;
+  } else if (bearVwapRevert) {
+    setup = "VWAP ±2σ Mean Reversion";
+    side = "SELL";
+    rawScore = 74 + (rsi14 > 70 ? 8 : 3);
+    reason = `Price rejected from +${z20.toFixed(2)}σ overbought extreme (RSI ${rsi14}).`;
+  } else if (bullDonchian && trendStrength > 0.4) {
+    setup = "Donchian 20 Breakout";
+    side = "BUY";
+    rawScore = 73 + Math.min(10, Math.round(trendStrength * 4));
+    reason = `Closed above 20-bar Donchian channel high (${swingHigh.toFixed(dec)}) with trend alignment.`;
+  } else if (bearDonchian && trendStrength < -0.4) {
+    setup = "Donchian 20 Breakout";
+    side = "SELL";
+    rawScore = 73 + Math.min(10, Math.round(Math.abs(trendStrength) * 4));
+    reason = `Closed below 20-bar Donchian channel low (${swingLow.toFixed(dec)}) with trend alignment.`;
   } else if (bullPullback) {
     setup = "EMA20 Trend Pullback";
     side = "BUY";
@@ -283,8 +310,8 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json().catch(() => ({}));
     const symbols: string[] = Array.isArray(body.symbols) && body.symbols.length
-      ? body.symbols.slice(0, 6)
-      : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XAUTUSDT", "XAUUSD", "EURUSD"];
+      ? body.symbols.slice(0, 10)
+      : ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XAUTUSDT", "XAUUSD", "EURUSD", "NAS100"];
     const tf = String(body.timeframe || "15");
     const aiMode = String(body.aiMode || "a_plus");
     const targetRR = Number(body.targetRR || 2.5);

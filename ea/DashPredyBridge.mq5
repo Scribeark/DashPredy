@@ -6,7 +6,7 @@
 #property strict
 #include <Trade\Trade.mqh>
 
-input string InpApiBaseUrl      = "https://dashpredy.vercel.app";
+input string InpApiBaseUrl      = "https://dashpredy-app.vercel.app";
 input string InpBridgeToken     = "PASTE_YOUR_DASHPREDY_BRIDGE_TOKEN";
 input int    InpPollMs          = 1000;
 input double InpMaxSpreadPoints = 40.0;
