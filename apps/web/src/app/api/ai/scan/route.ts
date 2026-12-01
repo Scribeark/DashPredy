@@ -65,7 +65,7 @@ async function fetchCandles(symbol: string, tf: string): Promise<{ bars: CandleB
       volume: Number(q.volume?.[i] || 0),
     });
   }
-  return { bars: bars.slice(-120), source: "Institutional Feed" };
+  return { bars: bars.slice(-120), source: "Market Feed" };
 }
 
 function ema(values: number[], period: number): number[] {
@@ -175,7 +175,7 @@ function analyzeBars(
   let side: "BUY" | "SELL" | "NEUTRAL" = "NEUTRAL";
   let rawScore = 38;
   let reason =
-    "Price is in mid-range chop with no clean setup edge. AI Gatekeeper stays flat to protect drawdown.";
+    "Price is in mid-range chop with no clean setup edge. Staying flat to protect capital.";
 
   const bullSweep = last.low < swingLow && last.close > swingLow;
   const bearSweep = last.high > swingHigh && last.close < swingHigh;

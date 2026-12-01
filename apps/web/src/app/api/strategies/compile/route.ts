@@ -85,7 +85,7 @@ function compileNaturalLanguageToRule(
     rrRatio,
     requireAiGatekeeper: true,
     minAiConfidence,
-    humanSummary: `Compiled onto ${baseEngine} (${timeframe}) · ${entryTrigger} · Hard SL ${slMultiplierAtr}×ATR, TP ${rrRatio}R, AI Gatekeeper ≥${minAiConfidence}%.`,
+    humanSummary: `Rule: ${baseEngine} (${timeframe}) · ${entryTrigger} · Hard SL ${slMultiplierAtr}×ATR, TP ${rrRatio}R, AI filter ≥${minAiConfidence}%.`,
   };
 }
 

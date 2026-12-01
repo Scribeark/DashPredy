@@ -1,7 +1,18 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
-  <rect width="256" height="256" rx="52" fill="#090d16"/>
-  <rect x="14" y="14" width="228" height="228" rx="40" fill="#0e1526" stroke="#1e293b" stroke-width="4"/>
-  <path d="M52 172 L100 120 L138 148 L202 74" fill="none" stroke="#22c55e" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="202" cy="74" r="13" fill="#0ea5e9"/>
-  <path d="M52 200 H204" stroke="#1e293b" stroke-width="8" stroke-linecap="round"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="dpBg" x1="8" y1="8" x2="120" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB"/>
+      <stop offset="55%" stop-color="#0284C7"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+    <linearGradient id="dpShine" x1="64" y1="6" x2="64" y2="68" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="28" fill="url(#dpBg)"/>
+  <rect x="7.5" y="7.5" width="113" height="113" rx="26.5" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="2"/>
+  <path d="M14 34 C14 19 24 12 38 12 H90 C104 12 114 19 114 34 V46 C86 58 42 58 14 46 Z" fill="url(#dpShine)"/>
+  <path d="M40 28 C58 25 66 35 64 53 C62 71 46 84 22 94 L19 82 C34 76 44 68 46 55 C48 44 45 39 39 39 L39 71 L29 76 L29 32 Z" fill="#FFFFFF"/>
+  <path d="M70 38 L92 28 C102 26 108 35 106 50 C104 63 96 71 84 71 L80 71 L80 99 L70 99 Z M80 43 L80 61 L86 61 C92 61 95 57 96 49 C97 43 93 40 88 41 Z" fill="#FFFFFF" fill-opacity="0.94" fill-rule="evenodd"/>
 </svg>

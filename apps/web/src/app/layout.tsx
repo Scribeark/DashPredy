@@ -20,6 +20,14 @@ export const metadata: Metadata = {
   title: "DashPredy — Automated AI Trading & Prop-Firm Protection",
   description:
     "Connect Bybit, MetaTrader 5, and TradingView to automated AI trading bots with Auto-Execute, Human Approval, Custom Strategies, and Prop-Firm Drawdown Protection.",
+  icons: {
+    icon: [
+      { url: "/dashpredy-logo-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icon.svg", type: "image/svg+xml" },
+    ],
+    shortcut: "/dashpredy-logo-192.png",
+    apple: "/apple-touch-icon.png",
+  },
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",

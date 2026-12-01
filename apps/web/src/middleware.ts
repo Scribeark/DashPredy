@@ -21,6 +21,11 @@ export async function middleware(request: NextRequest) {
     pathname.startsWith("/_next") ||
     pathname === "/favicon.ico" ||
     pathname === "/icon.svg" ||
+    pathname === "/icon.png" ||
+    pathname === "/apple-icon.png" ||
+    pathname === "/apple-touch-icon.png" ||
+    pathname === "/dashpredy-logo.png" ||
+    pathname === "/dashpredy-logo-192.png" ||
     pathname === "/manifest.webmanifest" ||
     PUBLIC_API_PREFIXES.some((p) => pathname.startsWith(p))
   ) {

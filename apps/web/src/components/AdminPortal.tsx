@@ -8,7 +8,6 @@ import {
   ArrowUpRight,
   CheckCircle2,
   Cpu,
-  Crown,
   LogOut,
   RefreshCw,
   Server,
@@ -20,6 +19,7 @@ import {
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
 import { ThemeToggle } from "./ThemeProvider";
+import DashPredyLogo from "./DashPredyLogo";
 
 interface AdminProps {
   actorEmail: string;
@@ -173,17 +173,13 @@ export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: Adm
       {/* LIQUID GLASS ADMIN SIDEBAR */}
       <aside className="hidden lg:flex w-64 shrink-0 flex-col border-r glass-nav sticky top-0 h-dvh">
         <div className="h-16 px-5 flex items-center justify-between border-b border-[var(--border)]">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-indigo-600 to-blue-500 flex items-center justify-center shadow-md shadow-indigo-600/20">
-              <Crown className="w-4 h-4 text-white" />
-            </div>
-            <div>
-              <div className="font-bold text-sm leading-none">DashPredy Admin</div>
-              <div className="text-[10px] font-semibold uppercase tracking-wider text-blue-600 dark:text-sky-400 mt-0.5">
-                {isSuperAdmin ? "Super-Admin" : "Admin"}
-              </div>
-            </div>
-          </div>
+          <Link href="/" className="inline-flex items-center">
+            <DashPredyLogo
+              variant="admin"
+              size="sm"
+              subtitle={isSuperAdmin ? "Super-Admin" : "Admin"}
+            />
+          </Link>
         </div>
 
         <nav className="flex-1 p-3 space-y-1">
@@ -327,10 +323,10 @@ export default function AdminPortal({ actorEmail, actorRole, isSuperAdmin }: Adm
                   <div>
                     <h2 className="text-base font-bold flex items-center gap-2">
                       <Server className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                      Local 24/7 Docker AI Engine (Zero Monthly VPS Cost)
+                      Local Trading Engine (Docker)
                     </h2>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      Run these commands in your laptop terminal to keep the Python LightGBM Auto-Execute &amp; Approval engine online permanently.
+                      Run these commands locally to keep the Python model and execution loop online continuously.
                     </p>
                   </div>
                   <Link

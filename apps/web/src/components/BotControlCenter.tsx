@@ -5,7 +5,6 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import dynamic from "next/dynamic";
 import {
-  Activity,
   ArrowRight,
   ArrowUpRight,
   Bell,
@@ -50,6 +49,7 @@ import type { ChartPositionOverlay } from "./TerminalChart";
 import type { AiScanSignal } from "@/app/api/ai/scan/route";
 import HoldKillSwitch from "./HoldKillSwitch";
 import { ThemeToggle } from "./ThemeProvider";
+import DashPredyLogo from "./DashPredyLogo";
 
 const TerminalChart = dynamic(() => import("./TerminalChart"), { ssr: false });
 const EquityChart = dynamic(() => import("./EquityChart"), { ssr: false });
@@ -755,16 +755,8 @@ export default function BotControlCenter({
   const renderSidebar = () => (
     <div className="flex flex-col h-full">
       <div className="h-16 px-5 flex items-center justify-between border-b border-[var(--border)] shrink-0">
-        <Link href="/" className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center shadow-md shadow-blue-600/20">
-            <Activity className="w-4 h-4 text-white" />
-          </div>
-          <div>
-            <div className="font-bold text-sm leading-none">DashPredy</div>
-            <div className="text-[10px] font-medium text-[var(--text-subtle)] mt-0.5">
-              AI Trading OS
-            </div>
-          </div>
+        <Link href="/" className="inline-flex items-center">
+          <DashPredyLogo variant="full" size="sm" />
         </Link>
         <button
           onClick={() => setMobileMenuOpen(false)}
@@ -1045,7 +1037,7 @@ export default function BotControlCenter({
                     },
                     {
                       step: "02",
-                      title: "AI Gatekeeper",
+                      title: "AI Filter",
                       desc: `${activeBotsCount} bots · ${approvedSignalsCount} approved · ${customStrategies.length} custom`,
                       status: activeBotsCount > 0 ? "Armed" : "Paused",
                       target: "bots" as NavSection,
@@ -1262,9 +1254,9 @@ export default function BotControlCenter({
             <>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <h2 className="text-xl font-bold">AI Bots &amp; Strategy Library (12 Engines)</h2>
+                  <h2 className="text-xl font-bold">AI Bots &amp; Strategies</h2>
                   <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    Switch any bot between Full Auto-Execute and Ask-Permission, or compile your own custom rule strategy.
+                    Choose Auto-Execute or Ask-Permission per bot, or create your own custom rules.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1334,9 +1326,9 @@ export default function BotControlCenter({
                           }}
                           className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-medium"
                         >
-                          <option value="auto">Full Auto-Execute (24/7 Docker Engine)</option>
+                          <option value="auto">Auto-Execute</option>
                           <option value="approve">Ask Permission (1-Tap Approval)</option>
-                          <option value="notify_only">Notify Only (Alert Without Trade)</option>
+                          <option value="notify_only">Notify Only</option>
                         </select>
                       </div>
                     </div>
@@ -1354,14 +1346,14 @@ export default function BotControlCenter({
                   <div>
                     <h3 className="text-sm font-bold flex items-center gap-2">
                       <Plus className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                      Custom Strategy Builder (Compiled to Safe Rule Engine)
+                      Custom Strategy Builder
                     </h3>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                      Describe your entry idea in plain English — DashPredy compiles it into deterministic rules, applies the AI Gatekeeper, and syncs it to your workspace.
+                      Describe your trading rules in plain English to save and run them on your workspace.
                     </p>
                   </div>
                   <span className="text-[11px] font-mono text-[var(--text-subtle)]">
-                    {STRATEGY_CATALOG.length} built-in engines available
+                    {STRATEGY_CATALOG.length} strategies available
                   </span>
                 </div>
 
@@ -1435,7 +1427,7 @@ export default function BotControlCenter({
                   <div>
                     <h3 className="text-sm font-bold flex items-center gap-2">
                       <Sparkles className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                      Live AI Gatekeeper Scanner
+                      Live Market Scanner
                     </h3>
                     <p className="text-xs text-[var(--text-muted)] mt-0.5">
                       Scores live candles across multiple timeframes. Queue any setup into Ask-Permission or execute directly on Bybit Demo.
@@ -1658,7 +1650,7 @@ export default function BotControlCenter({
                 <section className="glass-panel rounded-3xl p-6 flex flex-col justify-between gap-4">
                   <div className="space-y-3">
                     <span className="text-[10px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-blue-600/10 text-blue-700 dark:bg-sky-400/15 dark:text-sky-300">
-                      Non-Custodial · Zero Password Needed
+                      No Password Required
                     </span>
                     <h3 className="text-base font-bold">MetaTrader 5 &amp; Prop-Firm EA Bridge</h3>
                     <p className="text-xs text-[var(--text-muted)] leading-relaxed">
@@ -1860,9 +1852,9 @@ export default function BotControlCenter({
                 <div className="space-y-4">
                   <div>
                     <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-blue-600/10 text-blue-700 dark:text-sky-300">
-                      Manual Demo Test Ticket
+                      Quick Trade
                     </span>
-                    <h2 className="text-sm font-bold mt-2">Verify Live Bybit Execution</h2>
+                    <h2 className="text-sm font-bold mt-2">Place Demo Order</h2>
                   </div>
 
                   <select
@@ -1950,7 +1942,7 @@ export default function BotControlCenter({
           {section === "lab" && (
             <div className="space-y-6">
               <section className="glass-panel rounded-3xl p-6 space-y-4">
-                <h2 className="text-base font-bold">Live-Candle Strategy Backtester</h2>
+                <h2 className="text-base font-bold">Strategy Backtester</h2>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
                   <select
                     value={btSymbol}
@@ -2114,7 +2106,7 @@ export default function BotControlCenter({
                 <section className="glass-panel rounded-3xl p-6 space-y-2 text-xs">
                   <h3 className="text-sm font-bold flex items-center gap-2">
                     <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
-                    Authenticated Workspace Security
+                    Account Security
                   </h3>
                   <div className="flex justify-between py-1 border-b border-[var(--border)]">
                     <span className="text-[var(--text-muted)]">User</span>

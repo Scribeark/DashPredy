@@ -1,17 +1,14 @@
 import Link from "next/link";
 import {
-  Activity,
   ArrowRight,
   Bot,
   Check,
-  Layers,
   Lock,
   Shield,
   Sliders,
-  Sparkles,
-  Zap,
 } from "lucide-react";
 import { ThemeToggle } from "@/components/ThemeProvider";
+import DashPredyLogo from "@/components/DashPredyLogo";
 
 export default function LandingPage() {
   return (
@@ -28,14 +25,8 @@ export default function LandingPage() {
       {/* LIQUID GLASS TOP NAVBAR */}
       <header className="sticky top-0 z-30 border-b glass-nav">
         <div className="max-w-6xl mx-auto px-5 h-16 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center shadow-md shadow-blue-600/20">
-              <Activity className="w-4 h-4 text-white" />
-            </div>
-            <span className="font-bold text-base tracking-tight">DashPredy</span>
-            <span className="hidden sm:inline-flex text-[10px] font-semibold uppercase tracking-wider px-2.5 py-0.5 rounded-full bg-blue-600/10 text-blue-700 dark:bg-sky-400/15 dark:text-sky-300">
-              AI Trading OS
-            </span>
+          <Link href="/" className="inline-flex items-center">
+            <DashPredyLogo variant="full" size="md" />
           </Link>
 
           <nav className="hidden md:flex items-center gap-7 text-sm font-medium text-[var(--text-muted)]">
@@ -103,10 +94,10 @@ export default function LandingPage() {
         {/* Metrics Strip */}
         <div className="mt-16 grid grid-cols-2 md:grid-cols-4 gap-4 max-w-4xl mx-auto">
           {[
-            { label: "Out-of-Sample Edge", val: "+20.4R", sub: "Crypto + Gold/FX combined" },
-            { label: "Drawdown Cut", val: "-83%", sub: "63.1% → 10.4% via AI Gatekeeper" },
-            { label: "Strategy Engines", val: "12+", sub: "Multi-timeframe + Custom Builder" },
-            { label: "Custody Risk", val: "Zero", sub: "Trade-only keys · No withdrawals" },
+            { label: "Out-of-Sample Return", val: "+20.4R", sub: "Crypto + Gold/FX combined" },
+            { label: "Drawdown Cut", val: "-83%", sub: "63.1% → 10.4% with AI filter" },
+            { label: "Strategies", val: "12+", sub: "Multi-timeframe & custom rules" },
+            { label: "Fund Custody", val: "None", sub: "Trade-only API keys" },
           ].map((m) => (
             <div key={m.label} className="glass-panel rounded-2xl p-5 text-left">
               <div className="text-[11px] uppercase tracking-wider text-[var(--text-subtle)] font-semibold">
@@ -125,10 +116,10 @@ export default function LandingPage() {
       <section id="how-it-works" className="max-w-6xl mx-auto px-5 py-20 border-t border-[var(--border)]">
         <div className="max-w-2xl mb-12">
           <div className="text-xs font-semibold uppercase tracking-widest text-blue-600 dark:text-sky-400 mb-2">
-            Built for Serious Traders &amp; Funded Accounts
+            How It Works
           </div>
           <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">
-            One unified engine. Full autonomy or one-tap approval.
+            Automate your strategies with built-in risk protection.
           </h2>
         </div>
 
@@ -137,17 +128,17 @@ export default function LandingPage() {
             {
               icon: Bot,
               title: "1. Auto-Execute or Ask Permission",
-              body: "Let the AI execute A+ setups automatically 24/7 with mandatory hard SL/TP, or toggle Ask-Permission mode to receive instant notifications and approve trades with one tap.",
+              body: "Let DashPredy execute high-probability setups automatically with stop-loss and take-profit attached, or require one-tap approval before any order is placed.",
             },
             {
               icon: Sliders,
               title: "2. 12 Strategies + Custom Builder",
-              body: "Run multi-timeframe Breakout, Pullback, SMC Sweep, VWAP, Donchian, and Killzone strategies — or describe your own rules and compile them safely into your bot.",
+              body: "Run built-in multi-timeframe strategies across crypto, gold, FX, and indices — or create your own custom trading rules.",
             },
             {
               icon: Shield,
-              title: "3. Automated Prop-Firm Risk Shield",
-              body: "Pre-trade daily loss halts (FTMO, FundedNext, The5ers), automatic +1.5R break-even moves, red-folder news pauses, and an emergency Flatten All kill-switch.",
+              title: "3. Prop-Firm Risk Shield",
+              body: "Automatic daily loss halts (FTMO, FundedNext, The5ers), +1.5R break-even moves, high-impact news pauses, and an emergency flatten control.",
             },
           ].map((card) => {
             const Icon = card.icon;
@@ -171,7 +162,7 @@ export default function LandingPage() {
             Strictly Out-of-Sample · Purged Walk-Forward
           </div>
           <h2 className="text-2xl sm:text-4xl font-bold tracking-tight">
-            Verified Proof: Unfiltered Rules vs. DashPredy AI Gatekeeper
+            Unfiltered Rules vs. DashPredy AI Filter
           </h2>
           <p className="text-sm text-[var(--text-muted)] mt-2">
             Simulated net of realistic exchange fees, bid/ask spreads, and slippage across multi-year purged walk-forward folds.
@@ -185,7 +176,7 @@ export default function LandingPage() {
                 <tr>
                   <th className="text-left px-6 py-4 font-sans">Asset Family</th>
                   <th className="text-right px-5 py-4 font-sans">Unfiltered Rules (OOS)</th>
-                  <th className="text-right px-5 py-4 font-sans">With AI Gatekeeper</th>
+                  <th className="text-right px-5 py-4 font-sans">With AI Filter</th>
                   <th className="text-right px-5 py-4 font-sans">Max Drawdown</th>
                   <th className="text-right px-6 py-4 font-sans">$100k Sim Result</th>
                 </tr>
@@ -235,7 +226,7 @@ export default function LandingPage() {
               usd: "$0",
               ngn: "₦0 / mo",
               desc: "Validate strategies on Demo accounts with zero risk.",
-              items: ["1 Demo Broker Connection", "Live AI Gatekeeper Scanner", "Strategy Lab Backtester"],
+              items: ["1 Demo Broker Connection", "Live Market Scanner", "Strategy Backtester"],
               popular: false,
             },
             {
@@ -317,20 +308,11 @@ export default function LandingPage() {
       {/* FOOTER */}
       <footer className="border-t border-[var(--border)] py-10 px-5">
         <div className="max-w-6xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-[var(--text-subtle)]">
-          <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
-            <Activity className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-            DashPredy AI Trading OS
-          </div>
-          <div className="flex items-center gap-5">
-            <span className="inline-flex items-center gap-1">
-              <Layers className="w-3.5 h-3.5" /> Non-Custodial
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Sparkles className="w-3.5 h-3.5" /> Walk-Forward AI
-            </span>
-            <span className="inline-flex items-center gap-1">
-              <Zap className="w-3.5 h-3.5" /> Frankfurt EU Edge
-            </span>
+          <DashPredyLogo variant="full" size="sm" />
+          <div className="flex items-center gap-6">
+            <a href="#how-it-works" className="hover:text-[var(--text-primary)] transition">How It Works</a>
+            <a href="#pricing" className="hover:text-[var(--text-primary)] transition">Pricing</a>
+            <Link href="/login" className="hover:text-[var(--text-primary)] transition">Sign In</Link>
           </div>
         </div>
       </footer>

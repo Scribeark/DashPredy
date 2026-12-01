@@ -4,9 +4,10 @@ import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import Script from "next/script";
 import { useRouter, useSearchParams } from "next/navigation";
-import { Activity, ArrowLeft, Lock, Mail, ShieldCheck } from "lucide-react";
+import { ArrowLeft, Lock, Mail } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
+import DashPredyLogo from "@/components/DashPredyLogo";
 
 const GOOGLE_CLIENT_ID =
   process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
@@ -215,16 +216,12 @@ function LoginForm() {
             <ArrowLeft className="w-3.5 h-3.5" />
             Back to Home
           </Link>
-          <span className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full glass-pill text-blue-600 dark:text-sky-300">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            Protected Access
-          </span>
         </div>
 
         <div className="glass-panel rounded-3xl p-7 sm:p-8 space-y-6 shadow-2xl shadow-slate-900/10 dark:shadow-black/40">
           <div className="space-y-2 text-center">
-            <div className="mx-auto w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center shadow-lg shadow-blue-600/25">
-              <Activity className="w-5 h-5 text-white" />
+            <div className="flex justify-center">
+              <DashPredyLogo variant="mark" size="lg" />
             </div>
             <h1 className="text-xl font-bold tracking-tight">
               {mode === "signin" ? "Sign in to DashPredy" : "Create your DashPredy workspace"}
@@ -339,7 +336,7 @@ function LoginForm() {
         </div>
 
         <p className="text-center text-[11px] text-[var(--text-muted)]">
-          Non-custodial architecture · Trade-only API keys · Protected by DashPredy Auth.
+          Trade-only API access. DashPredy never holds your funds.
         </p>
       </div>
     </div>
