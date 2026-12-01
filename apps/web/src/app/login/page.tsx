@@ -1,11 +1,50 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
+import Script from "next/script";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Activity, ArrowLeft, Lock, Mail, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
+
+const GOOGLE_CLIENT_ID =
+  process.env.NEXT_PUBLIC_GOOGLE_CLIENT_ID ||
+  "271388394005-m0locj85v9db6fqmio39okl5hb47ipaq.apps.googleusercontent.com";
+
+declare global {
+  interface Window {
+    google?: {
+      accounts: {
+        id: {
+          initialize: (cfg: {
+            client_id: string;
+            callback: (res: { credential: string }) => void;
+            nonce?: string;
+            auto_select?: boolean;
+            use_fedcm_for_prompt?: boolean;
+          }) => void;
+          renderButton: (
+            el: HTMLElement,
+            opts: Record<string, string | number | boolean>
+          ) => void;
+        };
+      };
+    };
+  }
+}
+
+async function generateNoncePair(): Promise<{ rawNonce: string; hashedNonce: string }> {
+  const rawNonce = btoa(
+    String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))
+  );
+  const encoded = new TextEncoder().encode(rawNonce);
+  const hashBuf = await crypto.subtle.digest("SHA-256", encoded);
+  const hashedNonce = Array.from(new Uint8Array(hashBuf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+  return { rawNonce, hashedNonce };
+}
 
 function LoginForm() {
   const router = useRouter();
@@ -17,10 +56,91 @@ function LoginForm() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [gsiReady, setGsiReady] = useState(false);
 
-  const signInWithGoogle = async () => {
-    setGoogleLoading(true);
+  const googleBtnRef = useRef<HTMLDivElement | null>(null);
+  const rawNonceRef = useRef<string>("");
+
+  const routeAfterAuth = useCallback(
+    async (userId: string, userEmail: string) => {
+      try {
+        await supabase.rpc("provision_user_workspace", {
+          p_user_id: userId,
+          p_email: userEmail,
+        });
+      } catch {}
+
+      if (nextPath === "/app") {
+        const { data: profile } = await supabase
+          .from("profiles")
+          .select("role")
+          .eq("id", userId)
+          .maybeSingle();
+        if (profile?.role === "super_admin" || profile?.role === "admin") {
+          toast.success("Signed in with Super-Admin clearance");
+          router.push("/admin");
+          router.refresh();
+          return;
+        }
+      }
+      toast.success("Welcome to DashPredy");
+      router.push(nextPath);
+      router.refresh();
+    },
+    [nextPath, router, supabase]
+  );
+
+  const initGoogleButton = useCallback(async () => {
+    if (!window.google?.accounts?.id || !googleBtnRef.current) return;
+    const { rawNonce, hashedNonce } = await generateNoncePair();
+    rawNonceRef.current = rawNonce;
+
+    window.google.accounts.id.initialize({
+      client_id: GOOGLE_CLIENT_ID,
+      nonce: hashedNonce,
+      use_fedcm_for_prompt: true,
+      callback: async (response) => {
+        setGoogleBusy(true);
+        try {
+          const { data, error } = await supabase.auth.signInWithIdToken({
+            provider: "google",
+            token: response.credential,
+            nonce: rawNonceRef.current,
+          });
+          if (error) throw error;
+          if (data.user) {
+            await routeAfterAuth(data.user.id, data.user.email || "");
+          }
+        } catch (err) {
+          toast.error(err instanceof Error ? err.message : "Google sign-in failed");
+        } finally {
+          setGoogleBusy(false);
+        }
+      },
+    });
+
+    googleBtnRef.current.innerHTML = "";
+    window.google.accounts.id.renderButton(googleBtnRef.current, {
+      type: "standard",
+      theme: "outline",
+      size: "large",
+      text: "continue_with",
+      shape: "pill",
+      width: 340,
+      logo_alignment: "center",
+    });
+    setGsiReady(true);
+  }, [routeAfterAuth, supabase.auth]);
+
+  useEffect(() => {
+    if (window.google?.accounts?.id) {
+      initGoogleButton();
+    }
+  }, [initGoogleButton]);
+
+  const fallbackGoogleRedirect = async () => {
+    setGoogleBusy(true);
     try {
       const redirectTo = `${window.location.origin}/auth/callback?next=${encodeURIComponent(
         nextPath
@@ -31,12 +151,8 @@ function LoginForm() {
       });
       if (error) throw error;
     } catch (err) {
-      toast.error(
-        err instanceof Error
-          ? `${err.message} — Make sure Google OAuth is enabled in Supabase Auth Providers.`
-          : "Google sign-in failed"
-      );
-      setGoogleLoading(false);
+      toast.error(err instanceof Error ? err.message : "Google sign-in failed");
+      setGoogleBusy(false);
     }
   };
 
@@ -55,42 +171,17 @@ function LoginForm() {
           },
         });
         if (error) throw error;
-        if (data.user) {
-          try {
-            await supabase.rpc("provision_user_workspace", {
-              p_user_id: data.user.id,
-              p_email: data.user.email || email,
-            });
-          } catch {}
-        }
-        toast.success("Account created! Checking session...");
-        if (data.session) {
-          router.push(nextPath);
-          router.refresh();
+        if (data.user && data.session) {
+          await routeAfterAuth(data.user.id, data.user.email || email);
         } else {
           toast.info("Check your inbox to confirm your email address, then sign in.");
         }
       } else {
         const { data, error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
-
-        // Route founder/admin cleanly if no explicit next target was set
-        if (nextPath === "/app" && data.user) {
-          const { data: profile } = await supabase
-            .from("profiles")
-            .select("role")
-            .eq("id", data.user.id)
-            .maybeSingle();
-          if (profile?.role === "super_admin" || profile?.role === "admin") {
-            toast.success("Signed in with Super-Admin clearance");
-            router.push("/admin");
-            router.refresh();
-            return;
-          }
+        if (data.user) {
+          await routeAfterAuth(data.user.id, data.user.email || email);
         }
-        toast.success("Welcome back to DashPredy");
-        router.push(nextPath);
-        router.refresh();
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Authentication failed");
@@ -101,7 +192,12 @@ function LoginForm() {
 
   return (
     <div className="min-h-dvh relative flex flex-col justify-center items-center px-4 py-12 bg-[var(--canvas)] text-[var(--text-primary)] overflow-hidden">
-      {/* Subtle Ambient Aura */}
+      <Script
+        src="https://accounts.google.com/gsi/client"
+        strategy="afterInteractive"
+        onLoad={() => initGoogleButton()}
+      />
+
       <div
         className="pointer-events-none fixed inset-0 opacity-70"
         style={{
@@ -125,7 +221,6 @@ function LoginForm() {
           </span>
         </div>
 
-        {/* Liquid Glass Card */}
         <div className="glass-panel rounded-3xl p-7 sm:p-8 space-y-6 shadow-2xl shadow-slate-900/10 dark:shadow-black/40">
           <div className="space-y-2 text-center">
             <div className="mx-auto w-11 h-11 rounded-2xl bg-gradient-to-br from-blue-600 to-sky-500 flex items-center justify-center shadow-lg shadow-blue-600/25">
@@ -139,33 +234,25 @@ function LoginForm() {
             </p>
           </div>
 
-          {/* Primary Google OAuth Button */}
-          <button
-            type="button"
-            onClick={signInWithGoogle}
-            disabled={googleLoading}
-            className="w-full h-11 rounded-xl bg-white dark:bg-white/[0.08] hover:bg-slate-50 dark:hover:bg-white/[0.12] border border-slate-200 dark:border-white/[0.12] text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition cursor-pointer shadow-sm"
-          >
-            <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-              <path
-                fill="#4285F4"
-                d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
-              />
-              <path
-                fill="#34A853"
-                d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.29v3.1A12 12 0 0 0 12 24Z"
-              />
-              <path
-                fill="#FBBC05"
-                d="M5.28 14.29A7.2 7.2 0 0 1 4.9 12c0-.8.14-1.57.38-2.29v-3.1H1.29A12 12 0 0 0 0 12c0 1.94.46 3.77 1.29 5.39l3.99-3.1Z"
-              />
-              <path
-                fill="#EA4335"
-                d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.29 6.61l3.99 3.1C6.23 6.87 8.88 4.76 12 4.76Z"
-              />
-            </svg>
-            {googleLoading ? "Connecting to Google..." : "Continue with Google"}
-          </button>
+          {/* Direct Google Identity Services Button (Zero Supabase Subdomain Shown) */}
+          <div className="flex flex-col items-center gap-2">
+            <div ref={googleBtnRef} className="min-h-[44px] flex items-center justify-center" />
+            {!gsiReady && (
+              <button
+                type="button"
+                onClick={fallbackGoogleRedirect}
+                disabled={googleBusy}
+                className="w-full h-11 rounded-full bg-white dark:bg-white/[0.08] border border-slate-200 dark:border-white/[0.12] text-slate-900 dark:text-white font-semibold text-sm flex items-center justify-center gap-2.5 transition cursor-pointer shadow-sm"
+              >
+                {googleBusy ? "Connecting to Google..." : "Continue with Google"}
+              </button>
+            )}
+            {googleBusy && gsiReady && (
+              <span className="text-xs text-blue-600 dark:text-sky-400 font-medium">
+                Verifying your Google account...
+              </span>
+            )}
+          </div>
 
           <div className="relative flex items-center">
             <div className="flex-1 border-t border-[var(--border)]" />
@@ -252,7 +339,7 @@ function LoginForm() {
         </div>
 
         <p className="text-center text-[11px] text-[var(--text-muted)]">
-          Non-custodial architecture · Trade-only API keys · All sessions encrypted via Supabase Auth.
+          Non-custodial architecture · Trade-only API keys · Protected by DashPredy Auth.
         </p>
       </div>
     </div>
