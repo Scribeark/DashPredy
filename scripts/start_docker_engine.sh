@@ -35,7 +35,7 @@ if [ ! -f ".env.local" ]; then
 fi
 
 echo "▶ Building & starting DashPredy 24/7 Engine in Docker (restart: unless-stopped)..."
-docker compose up -d --build dashpredy-engine
+DOCKER_BUILDKIT=0 docker compose up -d --build dashpredy-engine
 
 echo ""
 echo "✓ DashPredy 24/7 Engine is running in Docker!"

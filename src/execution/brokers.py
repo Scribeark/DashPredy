@@ -12,9 +12,17 @@ Unified Multi-Broker Execution Adapters for DashPredy:
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
 import logging
+import os
+import time
 from typing import Any, Dict, List, Optional, Tuple
-import ccxt
+try:
+    import ccxt
+except ImportError:
+    ccxt = None  # type: ignore
 import requests
 
 from src.risk.compliance_supervisor import DEFAULT_SYMBOL_SPECS, SymbolSpec
@@ -550,3 +558,102 @@ class MT5BridgeAdapter(BrokerAdapter):
         )
         resp.raise_for_status()
         return int(resp.json().get("closed_count", 0))
+
+
+class BybitDirectAdapter:
+    """Lightweight signed Bybit V5 REST adapter (Demo or Live) with zero heavy deps."""
+
+    def __init__(self, demo: bool = True) -> None:
+        self.demo = demo
+        self.base_url = "https://api-demo.bybit.com" if demo else "https://api.bybit.com"
+        self.api_key = os.getenv("BYBIT_DEMO_API_KEY" if demo else "BYBIT_LIVE_API_KEY", "").strip()
+        self.api_secret = os.getenv("BYBIT_DEMO_API_SECRET" if demo else "BYBIT_LIVE_API_SECRET", "").strip()
+
+    def _signed_headers(self, payload: str) -> Dict[str, str]:
+        ts = str(int(time.time() * 1000))
+        recv = "5000"
+        sig = hmac.new(
+            self.api_secret.encode("utf-8"),
+            f"{ts}{self.api_key}{recv}{payload}".encode("utf-8"),
+            hashlib.sha256,
+        ).hexdigest()
+        return {
+            "X-BAPI-API-KEY": self.api_key,
+            "X-BAPI-TIMESTAMP": ts,
+            "X-BAPI-RECV-WINDOW": recv,
+            "X-BAPI-SIGN": sig,
+            "Content-Type": "application/json",
+        }
+
+    def get_equity(self) -> float:
+        if not self.api_key or not self.api_secret:
+            return float(os.getenv("INITIAL_EQUITY", "50000"))
+        qs = "accountType=UNIFIED"
+        try:
+            r = requests.get(
+                f"{self.base_url}/v5/account/wallet-balance?{qs}",
+                headers=self._signed_headers(qs),
+                timeout=10,
+            )
+            d = r.json()
+            lst = d.get("result", {}).get("list", [])
+            if lst:
+                return float(lst[0].get("totalEquity") or 50000.0)
+        except Exception as exc:
+            logger.warning("Bybit equity fetch failed: %s", exc)
+        return float(os.getenv("INITIAL_EQUITY", "50000"))
+
+    def place_order(
+        self,
+        symbol: str,
+        side: str,
+        risk_pct: float,
+        sl_price: float,
+        tp_price: float,
+    ) -> OrderResult:
+        if not self.api_key or not self.api_secret:
+            return OrderResult(False, None, 0.0, 0.0, "Missing Bybit API credentials")
+        try:
+            t_resp = requests.get(
+                f"https://api.bybit.com/v5/market/tickers?category=linear&symbol={symbol}",
+                timeout=8,
+            ).json()
+            price = float(t_resp["result"]["list"][0]["lastPrice"])
+            stop_dist = max(abs(price - sl_price), price * 0.002)
+            equity = self.get_equity()
+            qty = round(max(0.001, (equity * risk_pct) / stop_dist), 3)
+            body = {
+                "category": "linear",
+                "symbol": symbol,
+                "side": "Buy" if side.upper() == "BUY" else "Sell",
+                "orderType": "Market",
+                "qty": str(qty),
+                "stopLoss": str(round(sl_price, 4)),
+                "takeProfit": str(round(tp_price, 4)),
+            }
+            payload = json.dumps(body)
+            resp = requests.post(
+                f"{self.base_url}/v5/order/create",
+                data=payload,
+                headers=self._signed_headers(payload),
+                timeout=12,
+            ).json()
+            ok = resp.get("retCode") == 0
+            return OrderResult(
+                success=ok,
+                ticket=resp.get("result", {}).get("orderId"),
+                filled_price=price,
+                volume=qty,
+                message=str(resp.get("retMsg", "OK")),
+            )
+        except Exception as exc:
+            return OrderResult(False, None, 0.0, 0.0, str(exc))
+
+
+def create_broker_adapter(mode: str = "bybit_demo") -> Any:
+    clean = (mode or "bybit_demo").lower().strip()
+    if clean == "bybit_live":
+        return BybitDirectAdapter(demo=False)
+    if clean in ("bybit", "bybit_demo"):
+        return BybitDirectAdapter(demo=True)
+    return PaperBrokerAdapter(initial_balance=float(os.getenv("INITIAL_EQUITY", "50000")))

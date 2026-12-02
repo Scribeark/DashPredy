@@ -662,21 +662,41 @@ export default function SettingsControlPanel({
             </div>
           </section>
 
-          <section className="glass-panel rounded-2xl p-6 space-y-3">
+          <section className="glass-panel rounded-2xl p-6 space-y-4">
             <h3 className="text-sm font-bold flex items-center gap-2">
               <CliIcon className="w-4 h-4 text-blue-500" />
-              Local Background Engine (macOS Docker)
+              Local 24/7 Background Engine (Native Python or Docker)
             </h3>
             <p className="text-xs text-[var(--text-muted)]">
-              Run this command from any macOS Terminal window (or double-click{" "}
-              <code className="font-mono">Start DashPredy Engine.command</code> in Finder) to run your local 24/7 execution worker connected to your Supabase &amp; broker credentials.
+              Both options automatically sync with your Global Settings and broker keys. Use{" "}
+              <strong>Native Python</strong> on days you don&apos;t want Docker Desktop open (zero extra RAM/disk), or{" "}
+              <strong>Docker</strong> for container auto-restart.
             </p>
-            <div className="rounded-xl bg-slate-950 text-slate-100 p-4 font-mono text-xs space-y-1.5 overflow-x-auto">
-              <div className="text-sky-400 select-all">
-                ~/Documents/DASHPREDY/scripts/start_docker_engine.sh
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+              <div className="rounded-xl bg-slate-950 text-slate-100 p-4 font-mono text-xs space-y-1.5 overflow-x-auto">
+                <div className="text-[10px] uppercase tracking-wider text-emerald-400">
+                  Option A · Native Python (No Docker Required)
+                </div>
+                <div className="text-sky-300 select-all">
+                  ~/Documents/DASHPREDY/scripts/start_python_engine.sh
+                </div>
+                <div className="text-slate-400 text-[11px] select-all">
+                  Background mode: ~/Documents/DASHPREDY/scripts/start_python_engine.sh --bg
+                </div>
+                <div className="text-slate-500 text-[11px] select-all">
+                  Stop background: ~/Documents/DASHPREDY/scripts/stop_python_engine.sh
+                </div>
               </div>
-              <div className="text-slate-400 text-[11px] select-all">
-                docker logs -f dashpredy-engine
+              <div className="rounded-xl bg-slate-950 text-slate-100 p-4 font-mono text-xs space-y-1.5 overflow-x-auto">
+                <div className="text-[10px] uppercase tracking-wider text-sky-400">
+                  Option B · Docker Desktop (24/7 Container)
+                </div>
+                <div className="text-sky-300 select-all">
+                  ~/Documents/DASHPREDY/scripts/start_docker_engine.sh
+                </div>
+                <div className="text-slate-400 text-[11px] select-all">
+                  Live logs: docker logs -f dashpredy-engine
+                </div>
               </div>
             </div>
           </section>

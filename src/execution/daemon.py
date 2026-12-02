@@ -15,6 +15,7 @@ Runs continuously inside Docker on the founder's laptop or any EU node (`restart
 
 from __future__ import annotations
 
+import argparse
 import logging
 import os
 import signal
@@ -24,15 +25,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from dotenv import load_dotenv
 import pandas as pd
 import requests
+
+# Auto-load .env.local when run natively via Python (Docker injects env_file automatically)
+_ROOT = Path(__file__).resolve().parents[2]
+if (_ROOT / ".env.local").exists():
+    load_dotenv(_ROOT / ".env.local", override=False)
+elif (_ROOT / "apps" / "web" / ".env.local").exists():
+    load_dotenv(_ROOT / "apps" / "web" / ".env.local", override=False)
 
 from src.config import MODELS_DIR
 from src.execution.brokers import create_broker_adapter
 from src.features.microstructure import MicrostructureFeatureEngine
 from src.models.meta_filter import MetaLabelingGatekeeper
 from src.notifications.telegram import TelegramNotifier
-from src.risk.compliance_supervisor import ComplianceSupervisor, PropFirmRules
+from src.risk.compliance_supervisor import PropFirmComplianceSupervisor, RiskProfile
 from src.risk.news_filter import EconomicNewsFilter
 from src.strategies.expanded import generate_all_12_setups
 
@@ -97,27 +106,80 @@ class SupabaseRestClient:
 
 
 def fetch_bybit_ohlcv(symbol: str, interval: str = "15", limit: int = 200) -> pd.DataFrame:
-    url = (
-        f"https://api.bybit.com/v5/market/kline?category=linear"
-        f"&symbol={symbol}&interval={interval}&limit={limit}"
+    """Fetch live OHLCV candles from Bybit V5 with automatic Binance/OKX fallback."""
+    try:
+        url = (
+            f"https://api.bybit.com/v5/market/kline?category=linear"
+            f"&symbol={symbol}&interval={interval}&limit={limit}"
+        )
+        resp = requests.get(url, timeout=8)
+        resp.raise_for_status()
+        rows = resp.json().get("result", {}).get("list", [])
+        if rows:
+            return pd.DataFrame(
+                [
+                    {
+                        "timestamp": pd.to_datetime(int(r[0]), unit="ms", utc=True),
+                        "open": float(r[1]),
+                        "high": float(r[2]),
+                        "low": float(r[3]),
+                        "close": float(r[4]),
+                        "volume": float(r[5]),
+                    }
+                    for r in reversed(rows)
+                ]
+            )
+    except Exception:
+        pass
+
+    # Fallback 1: Binance Futures / Spot klines
+    bn_iv = {"1": "1m", "5": "5m", "15": "15m", "60": "1h", "240": "4h"}.get(str(interval), "15m")
+    for base in ("https://fapi.binance.com/fapi/v1/klines", "https://api.binance.com/api/v3/klines"):
+        try:
+            r = requests.get(f"{base}?symbol={symbol}&interval={bn_iv}&limit={limit}", timeout=8)
+            if r.ok:
+                data = r.json()
+                if isinstance(data, list) and data:
+                    return pd.DataFrame(
+                        [
+                            {
+                                "timestamp": pd.to_datetime(int(row[0]), unit="ms", utc=True),
+                                "open": float(row[1]),
+                                "high": float(row[2]),
+                                "low": float(row[3]),
+                                "close": float(row[4]),
+                                "volume": float(row[5]),
+                            }
+                            for row in data
+                        ]
+                    )
+        except Exception:
+            continue
+
+    # Fallback 2: OKX V5 Swap candles
+    okx_iv = {"1": "1m", "5": "5m", "15": "15m", "60": "1H", "240": "4H"}.get(str(interval), "15m")
+    inst_id = f"{symbol.replace('USDT', '')}-USDT-SWAP"
+    r = requests.get(
+        f"https://www.okx.com/api/v5/market/candles?instId={inst_id}&bar={okx_iv}&limit={min(limit, 200)}",
+        timeout=8,
     )
-    resp = requests.get(url, timeout=12)
-    resp.raise_for_status()
-    rows = resp.json().get("result", {}).get("list", [])
+    r.raise_for_status()
+    rows = r.json().get("data", [])
     if not rows:
         return pd.DataFrame()
-    records = [
-        {
-            "timestamp": pd.to_datetime(int(r[0]), unit="ms", utc=True),
-            "open": float(r[1]),
-            "high": float(r[2]),
-            "low": float(r[3]),
-            "close": float(r[4]),
-            "volume": float(r[5]),
-        }
-        for r in reversed(rows)
-    ]
-    return pd.DataFrame(records)
+    return pd.DataFrame(
+        [
+            {
+                "timestamp": pd.to_datetime(int(row[0]), unit="ms", utc=True),
+                "open": float(row[1]),
+                "high": float(row[2]),
+                "low": float(row[3]),
+                "close": float(row[4]),
+                "volume": float(row[5]),
+            }
+            for row in reversed(rows)
+        ]
+    )
 
 
 def compute_fast_causal_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -164,12 +226,15 @@ class DashPredyDaemon:
         self.news_filter = EconomicNewsFilter()
         self.symbols = [
             s.strip().upper()
-            for s in os.getenv("ENGINE_SYMBOLS", "BTCUSDT,ETHUSDT,SOLUSDT,XAUTUSDT").split(",")
+            for s in os.getenv(
+                "ENGINE_SYMBOLS",
+                "BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,XAUTUSDT",
+            ).split(",")
             if s.strip()
         ]
         self.timeframe = os.getenv("ENGINE_TIMEFRAME", "15")
         self.interval_sec = int(os.getenv("ENGINE_LOOP_SEC", "60"))
-        self.dispatch_mode = os.getenv("ENGINE_DISPATCH_MODE", "approve").lower()  # auto | approve
+        self.dispatch_mode = os.getenv("ENGINE_DISPATCH_MODE", "approve").lower()  # auto | approve | notify_only
         self.risk_pct = float(os.getenv("ENGINE_RISK_PCT", "0.005"))
         self.founder_user_id = os.getenv("FOUNDER_USER_ID", "")
 
@@ -180,13 +245,10 @@ class DashPredyDaemon:
         # Initialize Bybit Demo Broker Adapter (safe default: Demo Trading)
         broker_mode = os.getenv("ENGINE_BROKER", "bybit_demo")
         self.broker = create_broker_adapter(broker_mode)
-        self.supervisor = ComplianceSupervisor(
-            PropFirmRules(
-                firm_name=os.getenv("PROP_FIRM_PRESET", "FTMO"),
+        self.supervisor = PropFirmComplianceSupervisor(
+            RiskProfile.preset(
+                os.getenv("PROP_FIRM_PRESET", "ftmo_100k").lower(),
                 initial_balance=float(os.getenv("INITIAL_EQUITY", "50000")),
-                max_daily_loss_pct=0.05,
-                max_total_loss_pct=0.10,
-                risk_per_trade_pct=self.risk_pct,
             )
         )
         self.last_signal_bar: Dict[str, str] = {}
@@ -208,13 +270,13 @@ class DashPredyDaemon:
 
     def run_cycle(self) -> None:
         now_utc = datetime.now(timezone.utc)
-        news_blocked, news_reason = self.news_filter.is_news_blackout(now_utc)
-        if news_blocked:
-            logger.info("News blackout active (%s) — skipping new entries this cycle.", news_reason)
-            return
 
         for sym in self.symbols:
             try:
+                news_blocked, news_reason = self.news_filter.check_blackout(sym, now_utc)
+                if news_blocked:
+                    logger.info("[%s] News blackout active (%s) — skipping.", sym, news_reason)
+                    continue
                 raw = fetch_bybit_ohlcv(sym, interval=self.timeframe, limit=220)
                 if len(raw) < 80:
                     continue
@@ -268,13 +330,13 @@ class DashPredyDaemon:
                         sl_price=setup.sl_price,
                         tp_price=setup.tp_price,
                     )
-                    self.telegram.send_message(
-                        f"🤖 DashPredy AUTO-EXECUTED\n"
+                    self.telegram.send_alert(
+                        "DashPredy AUTO-EXECUTED",
                         f"{setup.direction} {sym} ({setup.strategy})\n"
                         f"AI Confidence: {win_prob:.1f}% | E[R]: {exp_r:+.2f}R\n"
-                        f"Entry: {setup.entry_price:.4f} | SL: {setup.sl_price:.4f} | TP: {setup.tp_price:.4f}"
+                        f"Entry: {setup.entry_price:.4f} | SL: {setup.sl_price:.4f} | TP: {setup.tp_price:.4f}",
                     )
-                else:
+                elif self.dispatch_mode == "approve":
                     # Human-in-the-loop Ask-Permission mode
                     if self.sb.configured and self.founder_user_id:
                         self.sb.insert(
@@ -296,27 +358,62 @@ class DashPredyDaemon:
                                 "execution_venue": "BYBIT_DEMO",
                             },
                         )
-                    self.telegram.send_message(
-                        f"🔔 DashPredy APPROVAL REQUEST\n"
+                    self.telegram.send_alert(
+                        "DashPredy APPROVAL REQUEST",
                         f"{setup.direction} {sym} ({setup.strategy})\n"
                         f"AI Confidence: {win_prob:.1f}% | E[R]: {exp_r:+.2f}R\n"
-                        f"Open DashPredy to Approve or Skip."
+                        f"Open DashPredy to Approve or Skip.",
+                    )
+                else:
+                    self.telegram.send_alert(
+                        "DashPredy SIGNAL ALERT",
+                        f"{setup.direction} {sym} ({setup.strategy}) | AI {win_prob:.1f}%",
                     )
             except Exception as exc:
                 logger.warning("[%s] Cycle error: %s", sym, exc)
 
-    def serve_forever(self) -> None:
+    def _sync_global_settings(self) -> None:
+        """Pull live Global Settings from Supabase so web app mode changes sync immediately."""
+        if not self.sb.configured:
+            return
+        rows = self.sb.select("user_settings", "select=user_id,bot_submission_mode,default_risk_pct&limit=5")
+        target = None
+        if self.founder_user_id:
+            target = next((r for r in rows if r.get("user_id") == self.founder_user_id), None)
+        if not target and rows:
+            target = rows[0]
+            if not self.founder_user_id and target.get("user_id"):
+                self.founder_user_id = str(target["user_id"])
+        if target:
+            mode = str(target.get("bot_submission_mode") or "").lower()
+            if mode in ("auto", "approve", "notify_only") and mode != self.dispatch_mode:
+                logger.info("Global Settings synced: execution mode -> %s", mode.upper())
+                self.dispatch_mode = mode
+            rp = target.get("default_risk_pct")
+            if rp is not None:
+                try:
+                    self.risk_pct = max(0.001, min(0.03, float(rp) / 100.0))
+                except ValueError:
+                    pass
+
+    def serve_forever(self, once: bool = False) -> None:
         signal.signal(signal.SIGINT, self.stop)
         signal.signal(signal.SIGTERM, self.stop)
+        self._sync_global_settings()
         logger.info(
-            "DashPredy 24/7 Docker Engine online | symbols=%s | tf=%sm | mode=%s | loop=%ss",
-            ",".join(self.symbols),
+            "DashPredy 24/7 Engine online | symbols=%d | tf=%sm | mode=%s | loop=%ss",
+            len(self.symbols),
             self.timeframe,
             self.dispatch_mode.upper(),
             self.interval_sec,
         )
+        if once:
+            self.run_cycle()
+            logger.info("Single verification cycle complete.")
+            return
         while self.running:
             started = time.time()
+            self._sync_global_settings()
             self.run_cycle()
             elapsed = time.time() - started
             sleep_for = max(5.0, self.interval_sec - elapsed)
@@ -327,4 +424,7 @@ class DashPredyDaemon:
 
 
 if __name__ == "__main__":
-    DashPredyDaemon().serve_forever()
+    parser = argparse.ArgumentParser(description="DashPredy 24/7 Execution & Scanning Engine")
+    parser.add_argument("--once", action="store_true", help="Run one scan cycle and exit")
+    args = parser.parse_args()
+    DashPredyDaemon().serve_forever(once=args.once)
