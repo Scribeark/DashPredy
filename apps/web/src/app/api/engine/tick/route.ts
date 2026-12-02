@@ -16,6 +16,18 @@ import { isFounderEmail } from "@/lib/auth";
 import { fetchBrokerCandles, RequestedFeedSource } from "@/lib/marketFeeds";
 import { analyzeMarketWithStrategies, CustomRuleInput } from "@/lib/strategyEngine";
 import { STRATEGY_CATALOG } from "@/lib/markets";
+import {
+  closeIqOptionPosition,
+  syncIqOptionAccount,
+} from "@/lib/iqoption";
+import {
+  computeSplitBudgetPlan,
+  DEFAULT_PORTFOLIO_SPLIT_CONFIG,
+  evaluatePeakProfitCapture,
+  MonitoredPosition,
+  normalizePortfolioSplitConfig,
+  PortfolioSplitConfig,
+} from "@/lib/portfolioRiskManager";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -38,6 +50,10 @@ const CLOUD_SCAN_UNIVERSE = [
   "UNIUSDT",
   "INJUSDT",
   "XAUTUSDT",
+  "DOGEUSDT",
+  "LTCUSDT",
+  "DOTUSDT",
+  "ATOMUSDT",
 ];
 
 function getAdminSupabase() {
@@ -74,15 +90,27 @@ interface UserTickReport {
   mode: string;
   scanned: number;
   managedPositions: string[];
-  executed: { symbol: string; side: string; qty: string; setup: string; confidence: number }[];
+  capturedProfits: { symbol: string; side: string; pnlUsd: number; peakProgressPct: number }[];
+  executed: { symbol: string; side: string; qty: string; setup: string; confidence: number; riskUsd?: number }[];
   queued: { symbol: string; side: string; setup: string; confidence: number }[];
   skipped: string[];
+  portfolioSplit?: {
+    enabled: boolean;
+    totalRiskPct: number;
+    earlyProfitCapturePct: number;
+    maxConcurrentSplits: number;
+    totalPortfolioRiskUsd: number;
+    existingOpenRiskUsd: number;
+    remainingRiskUsd: number;
+    perTradeRiskUsd: number;
+  };
 }
 
 async function runTickForUser(
   adminSb: SupabaseClient,
   userId: string,
-  email: string
+  email: string,
+  options: { forceExecuteSplit?: boolean } = {}
 ): Promise<UserTickReport> {
   const report: UserTickReport = {
     email,
@@ -90,18 +118,20 @@ async function runTickForUser(
     mode: "approve",
     scanned: 0,
     managedPositions: [],
+    capturedProfits: [],
     executed: [],
     queued: [],
     skipped: [],
   };
 
-  // 1. Load user_settings, active broker (strictly single active), watchlist, custom rules, recent approvals
+  // 1. Load user_settings, active broker (strictly single active), watchlist, custom rules, recent approvals, open trade_history TPs
   const [
     { data: settings },
     { data: brokerRows },
     { data: wlRows },
     { data: customRules },
     { data: recentApprovals },
+    { data: openHistoryRows },
   ] = await Promise.all([
     adminSb.from("user_settings").select("*").eq("user_id", userId).maybeSingle(),
     adminSb
@@ -121,10 +151,28 @@ async function runTickForUser(
       .select("symbol,status,created_at")
       .eq("user_id", userId)
       .gte("created_at", new Date(Date.now() - 35 * 60 * 1000).toISOString()),
+    adminSb
+      .from("trade_history")
+      .select("symbol,tp_price,sl_price")
+      .eq("user_id", userId)
+      .eq("status", "OPEN"),
   ]);
 
   const activeBroker = brokerRows?.[0] || null;
   const founder = isFounderEmail(email);
+
+  const botStates = (settings?.bot_states || {}) as Record<string, unknown>;
+  const portfolioSplit: PortfolioSplitConfig = normalizePortfolioSplitConfig(
+    botStates._portfolioSplit
+  );
+  const targetRR = Number(settings?.default_rr ?? 2.5);
+
+  const dbTpBySymbol = new Map<string, number>();
+  for (const h of openHistoryRows || []) {
+    if (h.symbol && h.tp_price && Number(h.tp_price) > 0) {
+      dbTpBySymbol.set(String(h.symbol).toUpperCase(), Number(h.tp_price));
+    }
+  }
 
   const globalMode: string = settings?.bot_submission_mode || "approve";
   report.mode = globalMode;
@@ -135,8 +183,10 @@ async function runTickForUser(
     wlMap.set(String(w.symbol).toUpperCase(), w);
   }
 
-  // Resolve single active Bybit credentials (if active broker is non-Bybit, Bybit stays silent!)
+  // Resolve single active broker credentials (if active broker is IQ_OPTION, monitor IQ positions & keep Bybit silent!)
   let creds: BybitCreds | null = null;
+  let iqToken: string | null = null;
+  let iqEnv: "DEMO" | "LIVE" = "DEMO";
   let maxLotCap = Number(settings?.max_lot_size || 5);
   let maxRiskUsdCap = 2500;
   let botPermAllowed = true;
@@ -162,6 +212,14 @@ async function runTickForUser(
         const s = (process.env.BYBIT_DEMO_API_SECRET || "").trim();
         if (k && s) creds = { apiKey: k, apiSecret: s, environment: "DEMO" };
       }
+    } else if (activeBroker.broker_type === "IQ_OPTION") {
+      iqEnv = activeBroker.environment === "LIVE" ? "LIVE" : "DEMO";
+      if (activeBroker.encrypted_credentials) {
+        const dec = decryptCredentials(activeBroker.encrypted_credentials);
+        if (dec?.apiKey) iqToken = dec.apiKey;
+      } else if (founder && process.env.IQ_OPTION_MCP_TOKEN) {
+        iqToken = process.env.IQ_OPTION_MCP_TOKEN.trim();
+      }
     }
   } else if (founder) {
     // Only if founder has ZERO broker rows at all
@@ -179,6 +237,64 @@ async function runTickForUser(
     }
   }
 
+  // If IQ Option is the active broker, monitor open IQ positions for 30% peak profit capture
+  if (!creds && iqToken) {
+    try {
+      const iqSnap = await syncIqOptionAccount(iqToken, iqEnv);
+      if (portfolioSplit.enabled) {
+        for (const p of iqSnap.positions || []) {
+          const evalRes = evaluatePeakProfitCapture(
+            {
+              symbol: p.symbol,
+              side: p.side,
+              size: p.size,
+              entryPrice: p.entryPrice,
+              markPrice: p.markPrice,
+              unrealisedPnl: p.unrealisedPnl,
+              stopLoss: p.stopLoss || 0,
+              takeProfit: p.takeProfit || 0,
+            },
+            portfolioSplit,
+            dbTpBySymbol.get(p.symbol.toUpperCase()),
+            targetRR
+          );
+          if (evalRes.shouldCaptureProfit) {
+            const closed = await closeIqOptionPosition(iqToken, p.id, p.gateway);
+            if (closed.ok) {
+              report.capturedProfits.push({
+                symbol: p.symbol,
+                side: p.side,
+                pnlUsd: p.unrealisedPnl,
+                peakProgressPct: evalRes.peakProgressPct,
+              });
+              report.managedPositions.push(
+                `${p.symbol}: captured +$${p.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
+              );
+              await adminSb
+                .from("trade_history")
+                .update({
+                  status: "CLOSED",
+                  exit_price: p.markPrice,
+                  realized_pnl: p.unrealisedPnl,
+                  closed_at: new Date().toISOString(),
+                  notes: evalRes.reason,
+                })
+                .eq("user_id", userId)
+                .eq("symbol", p.symbol.toUpperCase())
+                .eq("status", "OPEN");
+            }
+          }
+        }
+      }
+      report.scanned = iqSnap.positions?.length || 0;
+    } catch (err) {
+      report.skipped.push(
+        `IQ Option monitor: ${err instanceof Error ? err.message : "sync error"}`
+      );
+    }
+    return report;
+  }
+
   if (!creds) {
     report.skipped.push(
       activeBroker
@@ -188,11 +304,12 @@ async function runTickForUser(
     return report;
   }
 
-  // 2. Sync live broker account & manage existing open positions (Auto-BE & Trailing SL)
+  // 2. Sync live broker account & manage existing open positions (30% Peak Profit Capture, Auto-BE & Trailing SL)
   const snapshot = await syncBybitAccount(creds);
   const equity = snapshot.usdtBalance > 0 ? snapshot.usdtBalance : snapshot.totalEquity;
   const openPositions = snapshot.positions || [];
-  const openSymbols = new Set(openPositions.map((p) => p.symbol.toUpperCase()));
+  const remainingOpenPositions: MonitoredPosition[] = [];
+  const openSymbols = new Set<string>();
 
   const autoBeR = Number(settings?.auto_be_trigger_r ?? 1.5);
   const beFeeOffset = settings?.auto_be_include_fees !== false ? 0.0008 : 0;
@@ -200,13 +317,66 @@ async function runTickForUser(
   const trailingPct = Number(settings?.trailing_sl_pct ?? 0.8) / 100;
 
   for (const pos of openPositions) {
+    let closedEarly = false;
     try {
+      const sym = pos.symbol.toUpperCase();
+      // 2A) Early Peak-Profit Capture (default 30% of set Peak TP -> close in profit & recycle slot)
+      if (portfolioSplit.enabled) {
+        const evalRes = evaluatePeakProfitCapture(
+          pos,
+          portfolioSplit,
+          dbTpBySymbol.get(sym),
+          targetRR
+        );
+        if (evalRes.shouldCaptureProfit) {
+          const { data: closeData } = await bybitPost(
+            "/v5/order/create",
+            {
+              category: "linear",
+              symbol: pos.symbol,
+              side: pos.side === "BUY" ? "Sell" : "Buy",
+              orderType: "Market",
+              qty: String(pos.size),
+              reduceOnly: true,
+              timeInForce: "IOC",
+            },
+            creds
+          );
+          if (closeData.retCode === 0) {
+            closedEarly = true;
+            report.capturedProfits.push({
+              symbol: pos.symbol,
+              side: pos.side,
+              pnlUsd: pos.unrealisedPnl,
+              peakProgressPct: evalRes.peakProgressPct,
+            });
+            report.managedPositions.push(
+              `${pos.symbol}: captured +$${pos.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
+            );
+            await adminSb
+              .from("trade_history")
+              .update({
+                status: "CLOSED",
+                exit_price: pos.markPrice,
+                realized_pnl: pos.unrealisedPnl,
+                closed_at: new Date().toISOString(),
+                notes: evalRes.reason,
+              })
+              .eq("user_id", userId)
+              .eq("symbol", sym)
+              .eq("status", "OPEN");
+          }
+        }
+      }
+
+      if (closedEarly) continue;
+
       const isLong = pos.side === "BUY";
       const stopDist = pos.stopLoss > 0 ? Math.abs(pos.entryPrice - pos.stopLoss) : pos.entryPrice * 0.008;
       const favorable = isLong ? pos.markPrice - pos.entryPrice : pos.entryPrice - pos.markPrice;
       const spec = await getBybitInstrumentSpec(pos.symbol, creds.environment);
 
-      // A) Auto-Breakeven management when profit >= autoBeR * stopDist
+      // 2B) Auto-Breakeven management when profit >= autoBeR * stopDist
       if (autoBeR > 0 && stopDist > 0 && favorable >= stopDist * autoBeR) {
         const targetBe = isLong
           ? pos.entryPrice * (1 + beFeeOffset)
@@ -221,12 +391,9 @@ async function runTickForUser(
             creds
           );
           report.managedPositions.push(`${pos.symbol}: moved SL to Breakeven (${slStr})`);
-          continue;
         }
-      }
-
-      // B) Optional Trailing Stop management
-      if (trailingOn && favorable > pos.entryPrice * trailingPct) {
+      } else if (trailingOn && favorable > pos.entryPrice * trailingPct) {
+        // 2C) Optional Trailing Stop management
         const trailSl = isLong
           ? pos.markPrice * (1 - trailingPct)
           : pos.markPrice * (1 + trailingPct);
@@ -243,12 +410,20 @@ async function runTickForUser(
         }
       }
     } catch {}
+
+    if (!closedEarly) {
+      remainingOpenPositions.push(pos);
+      openSymbols.add(pos.symbol.toUpperCase());
+    }
   }
 
   // 3. Enforce account daily loss cap & max open positions before taking new trades
   const maxDailyLossPct = Number(settings?.daily_loss_limit_pct ?? 3.5);
   const maxDailyLossUsd = Number(settings?.daily_loss_limit_usd ?? 3500);
   const maxOpenPos = Number(settings?.max_open_positions ?? 4);
+  const effectiveMaxOpenPos = portfolioSplit.enabled
+    ? Math.max(maxOpenPos, portfolioSplit.maxConcurrentSplits)
+    : maxOpenPos;
   const floatingLossUsd = snapshot.unrealisedPnl < 0 ? Math.abs(snapshot.unrealisedPnl) : 0;
   const floatingLossPct = equity > 0 ? (floatingLossUsd / equity) * 100 : 0;
 
@@ -258,7 +433,6 @@ async function runTickForUser(
   }
 
   // 4. Scan live markets across all enabled strategies + user's custom rules
-  const botStates = (settings?.bot_states || {}) as Record<string, unknown>;
   const enabledStrategies = Array.isArray(botStates._enabledStrategies) && botStates._enabledStrategies.length
     ? botStates._enabledStrategies.map(String)
     : STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id);
@@ -283,7 +457,6 @@ async function runTickForUser(
   const recentSymbols = new Set(
     (recentApprovals || []).map((r) => String(r.symbol).toUpperCase())
   );
-  const targetRR = Number(settings?.default_rr ?? 2.5);
 
   const scanResults = await Promise.all(
     CLOUD_SCAN_UNIVERSE.map(async (sym) => {
@@ -307,7 +480,48 @@ async function runTickForUser(
     .sort((a, b) => b.aiConfidence - a.aiConfidence);
 
   report.scanned = validSignals.length;
-  let currentOpenCount = openPositions.length;
+  let currentOpenCount = remainingOpenPositions.length;
+
+  // Pre-compute eligible auto candidates so Shared Portfolio Risk (3%) splits cleanly across them
+  const eligibleAutoCandidates = validSignals.filter((sig) => {
+    if (sig.verdict !== "APPROVED" || sig.side === "NEUTRAL") return false;
+    const wl = wlMap.get(sig.symbol);
+    const rawRouting = wl?.routing_mode || "inherit";
+    const effectiveMode = rawRouting === "inherit" ? globalMode : rawRouting;
+    if (effectiveMode === "muted" || effectiveMode === "notify_only") return false;
+    if (openSymbols.has(sig.symbol)) return false;
+    if (!options.forceExecuteSplit && recentSymbols.has(sig.symbol)) return false;
+    return effectiveMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled);
+  });
+
+  const splitPlan = portfolioSplit.enabled
+    ? computeSplitBudgetPlan({
+        equity,
+        openPositions: remainingOpenPositions,
+        candidateCount: eligibleAutoCandidates.length,
+        config: portfolioSplit,
+        maxOpenPositionsSetting: maxOpenPos,
+        maxRiskUsdCapPerTrade: maxRiskUsdCap,
+      })
+    : null;
+
+  if (splitPlan) {
+    report.portfolioSplit = {
+      enabled: true,
+      totalRiskPct: portfolioSplit.totalRiskPct,
+      earlyProfitCapturePct: portfolioSplit.earlyProfitCapturePct,
+      maxConcurrentSplits: portfolioSplit.maxConcurrentSplits,
+      totalPortfolioRiskUsd: splitPlan.totalPortfolioRiskUsd,
+      existingOpenRiskUsd: splitPlan.existingOpenRiskUsd,
+      remainingRiskUsd: splitPlan.remainingRiskUsd,
+      perTradeRiskUsd: splitPlan.perTradeRiskUsd,
+    };
+  }
+
+  let remainingSplitRiskUsd = splitPlan ? splitPlan.remainingRiskUsd : Number.POSITIVE_INFINITY;
+  const maxExecutionsThisTick = portfolioSplit.enabled
+    ? Math.max(1, splitPlan?.targetSplitCount || 0)
+    : 2;
 
   for (const sig of validSignals) {
     if (sig.verdict !== "APPROVED" || sig.side === "NEUTRAL") continue;
@@ -321,25 +535,33 @@ async function runTickForUser(
       report.skipped.push(`${sig.symbol}: already has open position`);
       continue;
     }
-    if (recentSymbols.has(sig.symbol)) {
+    if (!options.forceExecuteSplit && recentSymbols.has(sig.symbol)) {
       report.skipped.push(`${sig.symbol}: 35m cooldown active`);
       continue;
     }
 
     const slPrice = wl?.custom_sl_price || sig.stopLoss;
     const tpPrice = wl?.custom_tp_price || sig.takeProfit;
+    const shouldAutoExecute =
+      effectiveMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled);
 
-    if (effectiveMode === "auto") {
+    if (shouldAutoExecute) {
       if (!botPermAllowed) {
         report.skipped.push(`${sig.symbol}: Bot Auto-Trade permission disabled on ${report.brokerLabel}`);
         continue;
       }
-      if (currentOpenCount >= maxOpenPos) {
-        report.skipped.push(`Max open positions (${maxOpenPos}) reached`);
+      if (currentOpenCount >= effectiveMaxOpenPos) {
+        report.skipped.push(`Max open positions (${effectiveMaxOpenPos}) reached`);
         break;
       }
-      // Execute max 2 new trades per 5-minute cloud tick to prevent burst risk
-      if (report.executed.length >= 2) break;
+      if (report.executed.length >= maxExecutionsThisTick) break;
+
+      if (portfolioSplit.enabled && splitPlan && (splitPlan.perTradeRiskUsd < 5 || remainingSplitRiskUsd < 5)) {
+        report.skipped.push(
+          `Shared ${portfolioSplit.totalRiskPct}% portfolio risk pool fully allocated ($${splitPlan.existingOpenRiskUsd.toFixed(0)} / $${splitPlan.totalPortfolioRiskUsd.toFixed(0)})`
+        );
+        break;
+      }
 
       try {
         const spec = await getBybitInstrumentSpec(sig.symbol, creds.environment);
@@ -377,15 +599,20 @@ async function runTickForUser(
             : spec.lastPrice - stopDist * targetRR;
 
         let rawQty = 0;
-        if (settings?.sizing_mode === "fixed_lot") {
+        let allocatedRiskUsd = 0;
+        if (portfolioSplit.enabled && splitPlan) {
+          allocatedRiskUsd = Math.min(splitPlan.perTradeRiskUsd, remainingSplitRiskUsd, maxRiskUsdCap);
+          rawQty = allocatedRiskUsd / stopDist;
+        } else if (settings?.sizing_mode === "fixed_lot") {
           rawQty = Number(settings?.default_fixed_lot || 0.05);
+          allocatedRiskUsd = rawQty * stopDist;
         } else if (settings?.sizing_mode === "risk_usd") {
-          const cappedUsd = Math.min(Number(settings?.default_risk_usd || 250), maxRiskUsdCap);
-          rawQty = cappedUsd / stopDist;
+          allocatedRiskUsd = Math.min(Number(settings?.default_risk_usd || 250), maxRiskUsdCap);
+          rawQty = allocatedRiskUsd / stopDist;
         } else {
           const riskPct = Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5)));
-          const riskUsd = Math.min(equity * (riskPct / 100), maxRiskUsdCap);
-          rawQty = riskUsd / stopDist;
+          allocatedRiskUsd = Math.min(equity * (riskPct / 100), maxRiskUsdCap);
+          rawQty = allocatedRiskUsd / stopDist;
         }
 
         // For sub-$50 coins (XRP, ADA, DOGE, APT), cap by notional value rather than raw 5-coin lot cap
@@ -423,12 +650,21 @@ async function runTickForUser(
           currentOpenCount++;
           openSymbols.add(sig.symbol);
           recentSymbols.add(sig.symbol);
+          const actualRiskUsd = Number((Number(qty) * stopDist).toFixed(2));
+          if (portfolioSplit.enabled) {
+            remainingSplitRiskUsd = Math.max(0, remainingSplitRiskUsd - actualRiskUsd);
+          }
+          const slicePct = equity > 0 ? (actualRiskUsd / equity) * 100 : 0;
+          const splitNote = portfolioSplit.enabled
+            ? `Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
+            : `Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`;
           report.executed.push({
             symbol: sig.symbol,
             side: sig.side,
             qty,
             setup: sig.setup,
             confidence: sig.aiConfidence,
+            riskUsd: actualRiskUsd,
           });
           await Promise.all([
             adminSb.from("trade_approvals").insert({
@@ -440,9 +676,9 @@ async function runTickForUser(
               entry_price: spec.lastPrice,
               sl_price: Number(slStr),
               tp_price: Number(tpStr),
-              risk_pct: Number(settings?.default_risk_pct || 0.5) / 100,
+              risk_pct: equity > 0 ? actualRiskUsd / equity : Number(settings?.default_risk_pct || 0.5) / 100,
               ai_confidence: sig.aiConfidence,
-              reason: `Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`,
+              reason: splitNote,
               status: "executed",
               execution_venue: activeBroker?.label || "BYBIT_DEMO",
               execution_order_id: data.result?.orderId || null,
@@ -463,7 +699,7 @@ async function runTickForUser(
               sl_price: Number(slStr),
               tp_price: Number(tpStr),
               ai_confidence: sig.aiConfidence,
-              notes: sig.reason,
+              notes: splitNote,
             }),
           ]);
         } else {
@@ -508,6 +744,7 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
     mode: "auto",
     scanned: 0,
     managedPositions: [],
+    capturedProfits: [],
     executed: [],
     queued: [],
     skipped: [],
@@ -522,11 +759,46 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
   const snapshot = await syncBybitAccount(creds);
   const equity = snapshot.usdtBalance > 0 ? snapshot.usdtBalance : snapshot.totalEquity;
   const openPositions = snapshot.positions || [];
-  const openSymbols = new Set(openPositions.map((p) => p.symbol.toUpperCase()));
+  const portfolioSplit = DEFAULT_PORTFOLIO_SPLIT_CONFIG;
+  const remainingOpenPositions: MonitoredPosition[] = [];
+  const openSymbols = new Set<string>();
 
-  // 1. Auto-Breakeven management (+1.5R) on all open positions
+  // 1. 30% Early Peak-Profit Capture + Auto-Breakeven (+1.5R) on all open positions
   for (const pos of openPositions) {
+    let closedEarly = false;
     try {
+      if (portfolioSplit.enabled) {
+        const evalRes = evaluatePeakProfitCapture(pos, portfolioSplit, null, 2.5);
+        if (evalRes.shouldCaptureProfit) {
+          const { data: closeData } = await bybitPost(
+            "/v5/order/create",
+            {
+              category: "linear",
+              symbol: pos.symbol,
+              side: pos.side === "BUY" ? "Sell" : "Buy",
+              orderType: "Market",
+              qty: String(pos.size),
+              reduceOnly: true,
+              timeInForce: "IOC",
+            },
+            creds
+          );
+          if (closeData.retCode === 0) {
+            closedEarly = true;
+            report.capturedProfits.push({
+              symbol: pos.symbol,
+              side: pos.side,
+              pnlUsd: pos.unrealisedPnl,
+              peakProgressPct: evalRes.peakProgressPct,
+            });
+            report.managedPositions.push(
+              `${pos.symbol}: captured +$${pos.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
+            );
+          }
+        }
+      }
+      if (closedEarly) continue;
+
       const isLong = pos.side === "BUY";
       const stopDist = pos.stopLoss > 0 ? Math.abs(pos.entryPrice - pos.stopLoss) : pos.entryPrice * 0.008;
       const favorable = isLong ? pos.markPrice - pos.entryPrice : pos.entryPrice - pos.markPrice;
@@ -545,21 +817,21 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
         }
       }
     } catch {}
+    if (!closedEarly) {
+      remainingOpenPositions.push(pos);
+      openSymbols.add(pos.symbol.toUpperCase());
+    }
   }
 
-  // 2. Daily risk cap (3.5%) & max open positions (4)
+  // 2. Daily risk cap (3.5%) & Shared 3% multi-instrument cap
   const floatingLossUsd = snapshot.unrealisedPnl < 0 ? Math.abs(snapshot.unrealisedPnl) : 0;
   const floatingLossPct = equity > 0 ? (floatingLossUsd / equity) * 100 : 0;
   if (floatingLossPct >= 3.5 || floatingLossUsd >= 3500) {
     report.skipped.push(`Daily loss cap reached (-${floatingLossPct.toFixed(2)}%).`);
     return report;
   }
-  if (openPositions.length >= 4) {
-    report.skipped.push("Max open positions (4) active.");
-    return report;
-  }
 
-  // 3. Scan 16 liquid crypto pairs across all default active strategies
+  // 3. Scan 20 liquid crypto pairs across all default active strategies
   const enabledStrategies = STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id);
   const scanResults = await Promise.all(
     CLOUD_SCAN_UNIVERSE.map(async (sym) => {
@@ -581,17 +853,54 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
     .sort((a, b) => b.aiConfidence - a.aiConfidence);
   report.scanned = valid.length;
 
-  let currentOpen = openPositions.length;
-  for (const sig of valid) {
-    if (sig.verdict !== "APPROVED" || sig.side === "NEUTRAL" || sig.aiConfidence < 80) continue;
-    if (openSymbols.has(sig.symbol)) continue;
-    if (currentOpen >= 4 || report.executed.length >= 1) break;
+  const candidates = valid.filter(
+    (sig) =>
+      sig.verdict === "APPROVED" &&
+      sig.side !== "NEUTRAL" &&
+      sig.aiConfidence >= 78 &&
+      !openSymbols.has(sig.symbol)
+  );
+
+  const splitPlan = computeSplitBudgetPlan({
+    equity,
+    openPositions: remainingOpenPositions,
+    candidateCount: candidates.length,
+    config: portfolioSplit,
+    maxOpenPositionsSetting: portfolioSplit.maxConcurrentSplits,
+    maxRiskUsdCapPerTrade: 25000,
+  });
+
+  report.portfolioSplit = {
+    enabled: true,
+    totalRiskPct: portfolioSplit.totalRiskPct,
+    earlyProfitCapturePct: portfolioSplit.earlyProfitCapturePct,
+    maxConcurrentSplits: portfolioSplit.maxConcurrentSplits,
+    totalPortfolioRiskUsd: splitPlan.totalPortfolioRiskUsd,
+    existingOpenRiskUsd: splitPlan.existingOpenRiskUsd,
+    remainingRiskUsd: splitPlan.remainingRiskUsd,
+    perTradeRiskUsd: splitPlan.perTradeRiskUsd,
+  };
+
+  if (splitPlan.targetSplitCount <= 0 || splitPlan.perTradeRiskUsd < 5) {
+    report.skipped.push(
+      `Shared ${portfolioSplit.totalRiskPct}% pool active (${remainingOpenPositions.length}/${portfolioSplit.maxConcurrentSplits} slots · $${splitPlan.existingOpenRiskUsd.toFixed(0)}/$${splitPlan.totalPortfolioRiskUsd.toFixed(0)} risk allocated).`
+    );
+    return report;
+  }
+
+  let currentOpen = remainingOpenPositions.length;
+  let remainingSplitUsd = splitPlan.remainingRiskUsd;
+
+  for (const sig of candidates) {
+    if (currentOpen >= portfolioSplit.maxConcurrentSplits) break;
+    if (report.executed.length >= splitPlan.targetSplitCount) break;
+    if (remainingSplitUsd < 5) break;
     try {
       const spec = await getBybitInstrumentSpec(sig.symbol, "DEMO");
       const rawStopDist = Math.max(Math.abs(sig.entry - sig.stopLoss), spec.lastPrice * 0.005);
       const safeSl = sig.side === "BUY" ? spec.lastPrice - rawStopDist : spec.lastPrice + rawStopDist;
       const safeTp = sig.side === "BUY" ? spec.lastPrice + rawStopDist * 2.5 : spec.lastPrice - rawStopDist * 2.5;
-      const riskUsd = Math.min(equity * 0.005, 2500);
+      const riskUsd = Math.min(splitPlan.perTradeRiskUsd, remainingSplitUsd);
       const notionalCapQty = spec.lastPrice > 0 ? (equity * 0.25) / spec.lastPrice : 5;
       const effectiveQtyCap = spec.lastPrice < 50 ? Math.max(5, notionalCapQty) : 5;
       const minNotionalQty = spec.lastPrice > 0 ? 10 / spec.lastPrice : spec.minOrderQty;
@@ -621,12 +930,15 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
       if (data.retCode === 0) {
         currentOpen++;
         openSymbols.add(sig.symbol);
+        const actualRiskUsd = Number((Number(qty) * rawStopDist).toFixed(2));
+        remainingSplitUsd = Math.max(0, remainingSplitUsd - actualRiskUsd);
         report.executed.push({
           symbol: sig.symbol,
           side: sig.side,
           qty,
           setup: sig.setup,
           confidence: sig.aiConfidence,
+          riskUsd: actualRiskUsd,
         });
       } else {
         report.skipped.push(`${sig.symbol}: ${data.retMsg}`);
@@ -641,6 +953,14 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
 async function handleTick(req: NextRequest) {
   const started = Date.now();
   const adminSb = getAdminSupabase();
+
+  let forceExecuteSplit = false;
+  if (req.method === "POST") {
+    try {
+      const body = await req.json();
+      forceExecuteSplit = Boolean(body?.forceExecuteSplit);
+    } catch {}
+  }
 
   // Path 1: 24/7 Cloud Cron (runs for all active auto-trading users even when laptops are off)
   if (isAuthorizedCron(req)) {
@@ -686,10 +1006,12 @@ async function handleTick(req: NextRequest) {
   }
 
   const clientToUse = adminSb || (supabase as unknown as SupabaseClient);
-  const report = await runTickForUser(clientToUse, user.id, user.email || "");
+  const report = await runTickForUser(clientToUse, user.id, user.email || "", {
+    forceExecuteSplit,
+  });
   return NextResponse.json({
     ok: true,
-    trigger: "user_session",
+    trigger: forceExecuteSplit ? "manual_split_execute" : "user_session",
     ranAt: new Date().toISOString(),
     latencyMs: Date.now() - started,
     report,

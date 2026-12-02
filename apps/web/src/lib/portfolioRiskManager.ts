@@ -1,0 +1,254 @@
+/**
+ * Shared Portfolio Risk & Early Peak-Profit Capture Engine
+ *
+ * Self-contained module (cleanly toggleable in Bots & Strategies and cleanly
+ * isolated from legacy per-trade execution for easy rollback via Git tag
+ * `v4.2-pre-portfolio-split`).
+ *
+ * Rules implemented:
+ * 1. Shared Portfolio Risk Cap (default 3.0% of account equity):
+ *    - Total risk across ALL concurrently open + newly opened trades is capped
+ *      at `totalRiskPct` of equity.
+ *    - Risk is NEVER concentrated onto a single instrument: each trade is
+ *      capped at `totalPortfolioRisk / max(3, splitDivisor)` and the remaining
+ *      budget is split across all qualifying winning setups simultaneously.
+ * 2. Early Peak-Profit Capture (default 30% of set Take Profit):
+ *    - Tracks every open position's live progress toward its set Peak TP target.
+ *    - Once any open position reaches `>= earlyProfitCapturePct` (30%) of its
+ *      set TP distance AND is in positive unrealized P&L, marks it for immediate
+ *      profit capture so capital & risk budget recycle into fresh setups.
+ */
+
+export interface PortfolioSplitConfig {
+  enabled: boolean;
+  totalRiskPct: number;
+  earlyProfitCapturePct: number;
+  maxConcurrentSplits: number;
+}
+
+export const DEFAULT_PORTFOLIO_SPLIT_CONFIG: PortfolioSplitConfig = {
+  enabled: true,
+  totalRiskPct: 3.0,
+  earlyProfitCapturePct: 30,
+  maxConcurrentSplits: 6,
+};
+
+export interface MonitoredPosition {
+  symbol: string;
+  side: "BUY" | "SELL";
+  size: number;
+  entryPrice: number;
+  markPrice: number;
+  unrealisedPnl: number;
+  stopLoss: number;
+  takeProfit: number;
+}
+
+export interface PeakProfitEvaluation {
+  symbol: string;
+  side: "BUY" | "SELL";
+  effectiveTpPrice: number;
+  targetTpDistance: number;
+  currentFavorableDistance: number;
+  peakProgressPct: number;
+  unrealisedPnl: number;
+  shouldCaptureProfit: boolean;
+  reason: string;
+}
+
+export interface SplitBudgetPlan {
+  totalPortfolioRiskUsd: number;
+  existingOpenRiskUsd: number;
+  remainingRiskUsd: number;
+  perTradeRiskUsd: number;
+  perInstrumentCapUsd: number;
+  targetSplitCount: number;
+  availableSlots: number;
+}
+
+export function normalizePortfolioSplitConfig(
+  raw: unknown
+): PortfolioSplitConfig {
+  if (!raw || typeof raw !== "object") {
+    return { ...DEFAULT_PORTFOLIO_SPLIT_CONFIG };
+  }
+  const obj = raw as Record<string, unknown>;
+  const enabled =
+    typeof obj.enabled === "boolean"
+      ? obj.enabled
+      : DEFAULT_PORTFOLIO_SPLIT_CONFIG.enabled;
+  const totalRiskPct = Math.min(
+    10,
+    Math.max(0.5, Number(obj.totalRiskPct ?? DEFAULT_PORTFOLIO_SPLIT_CONFIG.totalRiskPct) || 3.0)
+  );
+  const earlyProfitCapturePct = Math.min(
+    95,
+    Math.max(5, Number(obj.earlyProfitCapturePct ?? DEFAULT_PORTFOLIO_SPLIT_CONFIG.earlyProfitCapturePct) || 30)
+  );
+  const maxConcurrentSplits = Math.min(
+    12,
+    Math.max(2, Math.round(Number(obj.maxConcurrentSplits ?? DEFAULT_PORTFOLIO_SPLIT_CONFIG.maxConcurrentSplits) || 6))
+  );
+  return {
+    enabled,
+    totalRiskPct,
+    earlyProfitCapturePct,
+    maxConcurrentSplits,
+  };
+}
+
+/**
+ * Estimates total dollar risk currently exposed across all open positions
+ * (distance from entry to stop loss × quantity; falls back to 1% of notional
+ * if a position has no broker SL attached yet).
+ */
+export function computeOpenPositionsRiskUsd(positions: MonitoredPosition[]): number {
+  let total = 0;
+  for (const p of positions) {
+    if (!p || p.size <= 0 || p.entryPrice <= 0) continue;
+    const isLong = p.side === "BUY";
+    let stopDist = 0;
+    if (p.stopLoss > 0) {
+      // If SL has already been moved into profit (above entry for BUY or below entry for SELL),
+      // remaining downside risk on this position is effectively 0.
+      const slInProfit = isLong ? p.stopLoss >= p.entryPrice : p.stopLoss <= p.entryPrice;
+      stopDist = slInProfit ? 0 : Math.abs(p.entryPrice - p.stopLoss);
+    } else {
+      stopDist = p.entryPrice * 0.01;
+    }
+    total += stopDist * p.size;
+  }
+  return Number(total.toFixed(2));
+}
+
+/**
+ * Evaluates whether an open position has reached `earlyProfitCapturePct` (default 30%)
+ * of its set Peak Profit target (`takeProfit`).
+ */
+export function evaluatePeakProfitCapture(
+  pos: MonitoredPosition,
+  config: PortfolioSplitConfig,
+  fallbackTpPrice?: number | null,
+  fallbackRR = 2.5
+): PeakProfitEvaluation {
+  const isLong = pos.side === "BUY";
+  const entry = pos.entryPrice;
+  const mark = pos.markPrice;
+
+  // Resolve peak TP price: broker TP -> recorded DB TP -> derived from SL × RR
+  let effectiveTp = 0;
+  if (pos.takeProfit > 0) {
+    const validDirection = isLong ? pos.takeProfit > entry : pos.takeProfit < entry;
+    if (validDirection) effectiveTp = pos.takeProfit;
+  }
+  if (effectiveTp === 0 && fallbackTpPrice && fallbackTpPrice > 0) {
+    const validDirection = isLong ? fallbackTpPrice > entry : fallbackTpPrice < entry;
+    if (validDirection) effectiveTp = fallbackTpPrice;
+  }
+  if (effectiveTp === 0 && entry > 0) {
+    const stopDist =
+      pos.stopLoss > 0 && Math.abs(entry - pos.stopLoss) > 0
+        ? Math.abs(entry - pos.stopLoss)
+        : entry * 0.008;
+    effectiveTp = isLong ? entry + stopDist * fallbackRR : entry - stopDist * fallbackRR;
+  }
+
+  const targetTpDistance = Math.max(0, isLong ? effectiveTp - entry : entry - effectiveTp);
+  const currentFavorableDistance = isLong ? mark - entry : entry - mark;
+  const rawProgress =
+    targetTpDistance > 0 ? (currentFavorableDistance / targetTpDistance) * 100 : 0;
+  const peakProgressPct = Number(rawProgress.toFixed(1));
+
+  const shouldCaptureProfit =
+    config.enabled &&
+    targetTpDistance > 0 &&
+    peakProgressPct >= config.earlyProfitCapturePct &&
+    pos.unrealisedPnl > 0;
+
+  const reason = shouldCaptureProfit
+    ? `Reached ${peakProgressPct.toFixed(1)}% of peak TP target (>= ${config.earlyProfitCapturePct}% rule) with +$${pos.unrealisedPnl.toFixed(2)} profit`
+    : peakProgressPct > 0
+    ? `Tracking at ${peakProgressPct.toFixed(1)}% / ${config.earlyProfitCapturePct}% peak TP capture target`
+    : `Monitoring (${peakProgressPct.toFixed(1)}% vs peak TP)`;
+
+  return {
+    symbol: pos.symbol,
+    side: pos.side,
+    effectiveTpPrice: effectiveTp,
+    targetTpDistance,
+    currentFavorableDistance,
+    peakProgressPct,
+    unrealisedPnl: pos.unrealisedPnl,
+    shouldCaptureProfit,
+    reason,
+  };
+}
+
+/**
+ * Splits the shared portfolio risk cap (default 3.0% of equity) cleanly across
+ * multiple qualifying instruments so no single instrument ever consumes the
+ * entire 3% budget.
+ */
+export function computeSplitBudgetPlan(params: {
+  equity: number;
+  openPositions: MonitoredPosition[];
+  candidateCount: number;
+  config: PortfolioSplitConfig;
+  maxOpenPositionsSetting: number;
+  maxRiskUsdCapPerTrade: number;
+}): SplitBudgetPlan {
+  const {
+    equity,
+    openPositions,
+    candidateCount,
+    config,
+    maxOpenPositionsSetting,
+    maxRiskUsdCapPerTrade,
+  } = params;
+
+  const totalPortfolioRiskUsd = Number(
+    Math.max(0, equity * (config.totalRiskPct / 100)).toFixed(2)
+  );
+  const existingOpenRiskUsd = computeOpenPositionsRiskUsd(openPositions);
+  const remainingRiskUsd = Number(
+    Math.max(0, totalPortfolioRiskUsd - existingOpenRiskUsd).toFixed(2)
+  );
+
+  const effectiveMaxSlots = Math.max(config.maxConcurrentSplits, maxOpenPositionsSetting);
+  const availableSlots = Math.max(0, effectiveMaxSlots - openPositions.length);
+  const targetSplitCount = Math.min(candidateCount, availableSlots);
+
+  // Never allow one instrument to absorb the entire shared 3% pool:
+  // Always divide by at least 3 instruments (or the number of concurrent splits).
+  const minSafeDivisor = Math.min(effectiveMaxSlots, Math.max(3, targetSplitCount));
+  const perInstrumentCapUsd = Number(
+    (totalPortfolioRiskUsd / Math.max(1, minSafeDivisor)).toFixed(2)
+  );
+
+  if (targetSplitCount <= 0 || remainingRiskUsd < 5) {
+    return {
+      totalPortfolioRiskUsd,
+      existingOpenRiskUsd,
+      remainingRiskUsd,
+      perTradeRiskUsd: 0,
+      perInstrumentCapUsd,
+      targetSplitCount: 0,
+      availableSlots,
+    };
+  }
+
+  const equalShareOfRemaining = remainingRiskUsd / targetSplitCount;
+  const perTradeRiskUsd = Number(
+    Math.min(equalShareOfRemaining, perInstrumentCapUsd, maxRiskUsdCapPerTrade).toFixed(2)
+  );
+
+  return {
+    totalPortfolioRiskUsd,
+    existingOpenRiskUsd,
+    remainingRiskUsd,
+    perTradeRiskUsd,
+    perInstrumentCapUsd,
+    targetSplitCount,
+    availableSlots,
+  };
+}

@@ -53,6 +53,13 @@ import {
   TimeframeId,
 } from "@/lib/markets";
 import { RequestedFeedSource } from "@/lib/marketFeeds";
+import {
+  computeOpenPositionsRiskUsd,
+  DEFAULT_PORTFOLIO_SPLIT_CONFIG,
+  evaluatePeakProfitCapture,
+  normalizePortfolioSplitConfig,
+  PortfolioSplitConfig,
+} from "@/lib/portfolioRiskManager";
 import LiveChart, { ChartPositionOverlay } from "./LiveChart";
 import EquityChart from "./EquityChart";
 import { ThemeToggle } from "./ThemeProvider";
@@ -344,6 +351,9 @@ export default function BotControlCenter({
     STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id)
   );
   const [bots, setBots] = useState<ManagedBot[]>(INITIAL_BOTS);
+  const [portfolioSplit, setPortfolioSplit] = useState<PortfolioSplitConfig>(
+    DEFAULT_PORTFOLIO_SPLIT_CONFIG
+  );
   const [shieldLocked, setShieldLocked] = useState(false);
 
   // Broker & Account telemetry
@@ -539,6 +549,9 @@ export default function BotControlCenter({
         if (typeof bs._paywallEnabled === "boolean") {
           setPaywallEnabled(bs._paywallEnabled);
         }
+        if (bs._portfolioSplit && typeof bs._portfolioSplit === "object") {
+          setPortfolioSplit(normalizePortfolioSplitConfig(bs._portfolioSplit));
+        }
         setBots((prev) =>
           prev.map((b) => {
             const saved = bs[b.id] as { state?: BotState; dispatchMode?: BotDispatchMode } | undefined;
@@ -624,22 +637,44 @@ export default function BotControlCenter({
   );
 
   const runCloudBotTick = useCallback(
-    async (silent = false) => {
+    async (silent = false, options?: { forceExecuteSplit?: boolean }) => {
       setCloudTicking(true);
       try {
-        const res = await fetch("/api/engine/tick", { method: "POST" });
+        const res = await fetch("/api/engine/tick", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            forceExecuteSplit: Boolean(options?.forceExecuteSplit),
+          }),
+        });
         const data = await res.json();
         if (data.ok && data.report) {
           const r = data.report;
           const execCount = r.executed?.length || 0;
+          const capCount = r.capturedProfits?.length || 0;
           const mgdCount = r.managedPositions?.length || 0;
+          const parts: string[] = [];
+          if (capCount > 0) {
+            const capTotal = r.capturedProfits.reduce(
+              (acc: number, c: { pnlUsd: number }) => acc + (c.pnlUsd || 0),
+              0
+            );
+            parts.push(
+              `Captured profit on ${capCount} trade(s) (+$${capTotal.toFixed(2)})`
+            );
+          }
+          if (execCount > 0) {
+            parts.push(
+              `Executed ${execCount} trade(s): ${r.executed
+                .map((e: { side: string; symbol: string }) => `${e.side} ${e.symbol}`)
+                .join(", ")}`
+            );
+          } else if (mgdCount > 0 && capCount === 0) {
+            parts.push(`Managed ${mgdCount} open position(s)`);
+          }
           const summary =
-            execCount > 0
-              ? `Executed ${execCount} trade(s): ${r.executed
-                  .map((e: { side: string; symbol: string }) => `${e.side} ${e.symbol}`)
-                  .join(", ")}`
-              : mgdCount > 0
-              ? `Managed ${mgdCount} open position(s)`
+            parts.length > 0
+              ? parts.join(" · ")
               : `Scanned ${r.scanned || 0} pairs · Monitoring live`;
           setLastBotTick({
             ranAt: new Date(data.ranAt || Date.now()).toLocaleTimeString(),
@@ -648,7 +683,7 @@ export default function BotControlCenter({
             managed: mgdCount,
             summary,
           });
-          if (execCount > 0 || mgdCount > 0) {
+          if (execCount > 0 || mgdCount > 0 || capCount > 0) {
             toast.success(summary);
             syncBroker(true);
             loadWorkspaceState();
@@ -715,17 +750,39 @@ export default function BotControlCenter({
     botList: ManagedBot[],
     nextFeed: RequestedFeedSource = feedSource,
     nextStrats: string[] = enabledStrategies,
-    nextPaywall: boolean = paywallEnabled
+    nextPaywall: boolean = paywallEnabled,
+    nextPortfolioSplit: PortfolioSplitConfig = portfolioSplit
   ) => {
     const blob: Record<string, unknown> = {
       _feedSource: nextFeed,
       _enabledStrategies: nextStrats,
       _paywallEnabled: nextPaywall,
+      _portfolioSplit: nextPortfolioSplit,
     };
     for (const b of botList) {
       blob[b.id] = { state: b.state, dispatchMode: b.dispatchMode };
     }
     return blob;
+  };
+
+  const updatePortfolioSplit = async (patch: Partial<PortfolioSplitConfig>) => {
+    const next = normalizePortfolioSplitConfig({ ...portfolioSplit, ...patch });
+    setPortfolioSplit(next);
+    await persistSettings(
+      settings,
+      buildBotStatesBlob(bots, feedSource, enabledStrategies, paywallEnabled, next)
+    );
+    if ("enabled" in patch) {
+      toast.success(
+        next.enabled
+          ? `Shared ${next.totalRiskPct}% Risk & ${next.earlyProfitCapturePct}% Profit Capture enabled`
+          : "Shared Portfolio Risk & Profit Capture paused"
+      );
+    } else {
+      toast.success(
+        `Saved: ${next.totalRiskPct}% shared risk · ${next.earlyProfitCapturePct}% profit capture · ${next.maxConcurrentSplits} splits`
+      );
+    }
   };
 
   const persistSettings = async (
@@ -2399,9 +2456,227 @@ export default function BotControlCenter({
                 </div>
               </div>
 
-              {/* SUB-TAB A: ACTIVE BOTS (Tactile switches + Sliding pills + Glass selector) */}
+              {/* SUB-TAB A: ACTIVE BOTS (Shared 3% Split & 30% Profit Capture + Bot Cards) */}
               {botsTab === "bots" && (
-                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                <div className="space-y-4">
+                  {/* Shared Portfolio Risk & Early Profit Capture Toggle Card */}
+                  {(() => {
+                    const openPositions = broker?.positions || [];
+                    const totalPoolUsd = equityVal * (portfolioSplit.totalRiskPct / 100);
+                    const usedRiskUsd = computeOpenPositionsRiskUsd(openPositions);
+                    const usedRiskPct = totalPoolUsd > 0 ? Math.min(100, (usedRiskUsd / totalPoolUsd) * 100) : 0;
+                    const posEvals = openPositions.map((p) =>
+                      evaluatePeakProfitCapture(p, portfolioSplit, null, settings.default_rr || 2.5)
+                    );
+                    return (
+                      <div className="glass-panel rounded-2xl p-5 space-y-4 border border-emerald-500/20">
+                        <div className="flex flex-wrap items-start justify-between gap-4">
+                          <div className="space-y-1 max-w-2xl">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/12 border border-emerald-500/25 text-emerald-700 dark:text-emerald-300">
+                                <Sparkles className="w-3 h-3" />
+                                Portfolio Mode
+                              </span>
+                              <h3 className="text-sm font-bold">
+                                Shared {portfolioSplit.totalRiskPct}% Risk Split &amp; {portfolioSplit.earlyProfitCapturePct}% Profit Capture
+                              </h3>
+                              <span
+                                className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border ${
+                                  portfolioSplit.enabled
+                                    ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                                    : "bg-slate-500/10 border-slate-500/20 text-[var(--text-muted)]"
+                                }`}
+                              >
+                                {portfolioSplit.enabled ? "Active" : "Off"}
+                              </span>
+                            </div>
+                            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                              Shares your {portfolioSplit.totalRiskPct}% account risk across multiple qualifying strategies simultaneously instead of one pair, and automatically closes each open trade in profit once it reaches {portfolioSplit.earlyProfitCapturePct}% of its set peak TP.
+                            </p>
+                          </div>
+
+                          <div className="flex items-center gap-3">
+                            <TactileButton
+                              onClick={() => runCloudBotTick(false, { forceExecuteSplit: true })}
+                              disabled={cloudTicking || !portfolioSplit.enabled}
+                              className="h-9 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm"
+                            >
+                              <Play className={`w-3.5 h-3.5 ${cloudTicking ? "animate-pulse" : ""}`} />
+                              {cloudTicking ? "Executing..." : "Execute Split Now"}
+                            </TactileButton>
+                            <TactileSwitch
+                              checked={portfolioSplit.enabled}
+                              onChange={(on) => updatePortfolioSplit({ enabled: on })}
+                              size="md"
+                              color="emerald"
+                            />
+                          </div>
+                        </div>
+
+                        {/* Compact Parameter Controls + Live Risk Pool Utilization */}
+                        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 pt-1">
+                          <div className="rounded-xl p-3 bg-[var(--surface-muted)]/70 border border-[var(--border-subtle)]">
+                            <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block">
+                              Shared Risk Pool (%)
+                            </label>
+                            <div className="flex items-center gap-2 mt-1">
+                              <input
+                                type="number"
+                                min={0.5}
+                                max={10}
+                                step={0.5}
+                                value={portfolioSplit.totalRiskPct}
+                                onChange={(e) =>
+                                  updatePortfolioSplit({
+                                    totalRiskPct: Number(e.target.value) || 3,
+                                  })
+                                }
+                                className="w-20 h-8 px-2 rounded-lg text-sm font-mono font-bold bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
+                              />
+                              <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                                {fmtUsd(totalPoolUsd)}
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl p-3 bg-[var(--surface-muted)]/70 border border-[var(--border-subtle)]">
+                            <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block">
+                              Profit Capture (% of Peak TP)
+                            </label>
+                            <div className="flex items-center gap-2 mt-1">
+                              <input
+                                type="number"
+                                min={5}
+                                max={95}
+                                step={5}
+                                value={portfolioSplit.earlyProfitCapturePct}
+                                onChange={(e) =>
+                                  updatePortfolioSplit({
+                                    earlyProfitCapturePct: Number(e.target.value) || 30,
+                                  })
+                                }
+                                className="w-20 h-8 px-2 rounded-lg text-sm font-mono font-bold bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
+                              />
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                Auto-close in profit
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl p-3 bg-[var(--surface-muted)]/70 border border-[var(--border-subtle)]">
+                            <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block">
+                              Max Split Instruments
+                            </label>
+                            <div className="flex items-center gap-2 mt-1">
+                              <input
+                                type="number"
+                                min={2}
+                                max={12}
+                                step={1}
+                                value={portfolioSplit.maxConcurrentSplits}
+                                onChange={(e) =>
+                                  updatePortfolioSplit({
+                                    maxConcurrentSplits: Number(e.target.value) || 6,
+                                  })
+                                }
+                                className="w-20 h-8 px-2 rounded-lg text-sm font-mono font-bold bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
+                              />
+                              <span className="text-[11px] text-[var(--text-muted)]">
+                                {openPositions.length}/{portfolioSplit.maxConcurrentSplits} open
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="rounded-xl p-3 bg-[var(--surface-muted)]/70 border border-[var(--border-subtle)] flex flex-col justify-between">
+                            <div className="flex items-center justify-between text-[10px] uppercase font-semibold text-[var(--text-subtle)]">
+                              <span>Active Pool Used</span>
+                              <span className="font-mono text-[var(--text-primary)]">
+                                {fmtUsd(usedRiskUsd)} / {fmtUsd(totalPoolUsd)}
+                              </span>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-slate-500/15 overflow-hidden mt-2">
+                              <div
+                                className="h-full rounded-full bg-emerald-500 transition-all duration-300"
+                                style={{ width: `${usedRiskPct}%` }}
+                              />
+                            </div>
+                            <div className="text-[10px] text-[var(--text-muted)] mt-1">
+                              Remaining: {fmtUsd(Math.max(0, totalPoolUsd - usedRiskUsd))}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Live Bot / AI Peak-Profit Progress Monitor across Open Positions */}
+                        {portfolioSplit.enabled && posEvals.length > 0 && (
+                          <div className="pt-2 border-t border-[var(--border-subtle)]">
+                            <div className="flex items-center justify-between mb-2">
+                              <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                                Live Peak-Profit Capture Monitor ({portfolioSplit.earlyProfitCapturePct}% Auto-Close Threshold)
+                              </span>
+                              <span className="text-[10px] text-[var(--text-subtle)]">
+                                Monitored every 60s in app &amp; 24/7 in cloud
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                              {posEvals.map((ev) => {
+                                const barFill = Math.min(
+                                  100,
+                                  Math.max(
+                                    0,
+                                    (ev.peakProgressPct / Math.max(1, portfolioSplit.earlyProfitCapturePct)) * 100
+                                  )
+                                );
+                                return (
+                                  <div
+                                    key={`${ev.symbol}-${ev.side}`}
+                                    className="rounded-xl px-3 py-2 bg-[var(--surface-elevated)]/80 border border-[var(--border-subtle)]"
+                                  >
+                                    <div className="flex items-center justify-between text-xs">
+                                      <span className="font-mono font-bold">{ev.symbol}</span>
+                                      <span
+                                        className={`font-mono font-semibold text-[11px] ${
+                                          ev.shouldCaptureProfit
+                                            ? "text-emerald-600 dark:text-emerald-400"
+                                            : ev.peakProgressPct > 0
+                                            ? "text-blue-600 dark:text-sky-400"
+                                            : "text-[var(--text-muted)]"
+                                        }`}
+                                      >
+                                        {ev.peakProgressPct > 0 ? `${ev.peakProgressPct.toFixed(1)}%` : "0.0%"} / {portfolioSplit.earlyProfitCapturePct}%
+                                      </span>
+                                    </div>
+                                    <div className="w-full h-1.5 rounded-full bg-slate-500/15 overflow-hidden mt-1.5">
+                                      <div
+                                        className={`h-full rounded-full transition-all duration-300 ${
+                                          ev.shouldCaptureProfit ? "bg-emerald-500" : "bg-blue-500"
+                                        }`}
+                                        style={{ width: `${barFill}%` }}
+                                      />
+                                    </div>
+                                    <div className="flex items-center justify-between text-[10px] text-[var(--text-subtle)] mt-1">
+                                      <span>{ev.side}</span>
+                                      <span
+                                        className={`font-mono ${
+                                          ev.unrealisedPnl >= 0
+                                            ? "text-emerald-600 dark:text-emerald-400"
+                                            : "text-rose-600 dark:text-rose-400"
+                                        }`}
+                                      >
+                                        {ev.unrealisedPnl >= 0 ? "+" : ""}
+                                        {fmtUsd(ev.unrealisedPnl)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
                   {bots.map((bot) => {
                     const effective =
                       bot.dispatchMode === "inherit"
@@ -2515,6 +2790,7 @@ export default function BotControlCenter({
                       </motion.div>
                     );
                   })}
+                  </div>
                 </div>
               )}
 
