@@ -430,22 +430,42 @@ async function runTickForUser(
             setup: sig.setup,
             confidence: sig.aiConfidence,
           });
-          await adminSb.from("trade_approvals").insert({
-            user_id: userId,
-            symbol: sig.symbol,
-            side: sig.side,
-            strategy_name: sig.setup,
-            timeframe: "15m",
-            entry_price: spec.lastPrice,
-            sl_price: Number(slStr),
-            tp_price: Number(tpStr),
-            risk_pct: Number(settings?.default_risk_pct || 0.5) / 100,
-            ai_confidence: sig.aiConfidence,
-            reason: `Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`,
-            status: "executed",
-            execution_venue: activeBroker?.label || "BYBIT_DEMO",
-            broker_order_id: data.result?.orderId || null,
-          });
+          await Promise.all([
+            adminSb.from("trade_approvals").insert({
+              user_id: userId,
+              symbol: sig.symbol,
+              side: sig.side,
+              strategy_name: sig.setup,
+              timeframe: "15m",
+              entry_price: spec.lastPrice,
+              sl_price: Number(slStr),
+              tp_price: Number(tpStr),
+              risk_pct: Number(settings?.default_risk_pct || 0.5) / 100,
+              ai_confidence: sig.aiConfidence,
+              reason: `Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`,
+              status: "executed",
+              execution_venue: activeBroker?.label || "BYBIT_DEMO",
+              execution_order_id: data.result?.orderId || null,
+            }),
+            adminSb.from("trade_history").insert({
+              user_id: userId,
+              broker_account_id: activeBroker?.id || null,
+              broker_label: activeBroker?.label || "Bybit Demo",
+              broker_type: activeBroker?.broker_type || "BYBIT",
+              broker_order_id: data.result?.orderId || null,
+              symbol: sig.symbol,
+              side: sig.side,
+              status: "OPEN",
+              origin: "TRADING_BOT",
+              strategy_name: sig.setup,
+              qty: Number(qty),
+              entry_price: spec.lastPrice,
+              sl_price: Number(slStr),
+              tp_price: Number(tpStr),
+              ai_confidence: sig.aiConfidence,
+              notes: sig.reason,
+            }),
+          ]);
         } else {
           report.skipped.push(`${sig.symbol}: broker rejected (${data.retMsg})`);
         }

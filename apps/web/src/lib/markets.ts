@@ -418,16 +418,16 @@ export const SUPPORTED_BROKERS: BrokerDirectoryItem[] = [
     status: "Live Feed + API Vault",
   },
 
-  // Local Docker / Webhook Bridge
+  // Official MCP Cloud Brokerage
   {
     id: "IQ_OPTION",
-    name: "IQ Option (Local Docker Bridge)",
-    category: "Local Docker / Webhook Bridge",
-    feedSupport: "webhook",
-    connectionType: "docker_bridge",
-    mode: "Local Docker Worker / Webhook Relay",
-    status: "Local Docker Only",
-    note: "IQ Option does not publish an official public trading API. Connecting requires running a local Docker bridge or webhook relay on your own machine and carries broker ToS risk.",
+    name: "IQ Option (Official MCP Cloud)",
+    category: "Forex, CFD & Prop Firms",
+    feedSupport: "deriv",
+    connectionType: "oauth_token",
+    mode: "IQ Option MCP Token (Forex, Crypto, CFD, Binary, Digital, Blitz, Turbo)",
+    status: "Live Feed + Execution",
+    note: "Connected via IQ Option's 7 official MCP gateways (marginal-forex, marginal-crypto, marginal-cfd, binary, digital, blitz, turbo).",
   },
 ];
 

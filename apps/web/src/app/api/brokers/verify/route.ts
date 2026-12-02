@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { NextRequest, NextResponse } from "next/server";
+import { syncIqOptionAccount } from "@/lib/iqoption";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -147,6 +148,33 @@ export async function POST(req: NextRequest) {
       }
       const result = await verifyDeriv(token);
       return NextResponse.json(result, { status: result.ok ? 200 : 400 });
+    }
+
+    if (brokerType === "IQ_OPTION") {
+      const token =
+        body.useServerToken && process.env.IQ_OPTION_MCP_TOKEN
+          ? process.env.IQ_OPTION_MCP_TOKEN
+          : String(body.apiKey || "").trim();
+      if (!token) {
+        return NextResponse.json({ ok: false, error: "IQ Option MCP Bearer token is required." }, { status: 400 });
+      }
+      const envMode = environment === "LIVE" ? "LIVE" : "DEMO";
+      const result = await syncIqOptionAccount(token, envMode);
+      if (!result.ok) {
+        return NextResponse.json(
+          { ok: false, latencyMs: result.latencyMs, error: "IQ Option MCP verification failed." },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({
+        ok: true,
+        latencyMs: result.latencyMs,
+        balance: result.walletBalance,
+        equity: result.totalEquity,
+        unrealizedPnl: result.unrealisedPnl,
+        currency: result.currency || "USD",
+        accountInfo: `IQ Option ${envMode} MCP verified (${result.gatewaysConnected} gateways · Balance ID ${result.balanceId ?? "active"})`,
+      });
     }
 
     return NextResponse.json({

@@ -161,6 +161,25 @@ export async function POST(req: NextRequest) {
             throw new Error(orderRes.retMsg || `Bybit error ${orderRes.retCode}`);
           }
           orderId = orderRes.result?.orderId || "BYBIT_FILLED";
+          try {
+            await supabase.from("trade_history").insert({
+              user_id: user.id,
+              broker_account_id: resolved.accountId || null,
+              broker_label: resolved.accountLabel || "Bybit Demo",
+              broker_type: resolved.brokerType || "BYBIT",
+              broker_order_id: orderId,
+              symbol: item.symbol,
+              side: item.side,
+              status: "OPEN",
+              origin: "AI",
+              strategy_name: item.strategy_name || "AI Signal",
+              qty: Number(qty),
+              entry_price: Number(entry),
+              sl_price: Number(sl),
+              tp_price: Number(tp),
+              ai_confidence: item.ai_confidence != null ? Number(item.ai_confidence) : null,
+            });
+          } catch {}
         } catch (err) {
           execError = err instanceof Error ? err.message : "Order execution failed";
         }

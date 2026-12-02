@@ -14,6 +14,8 @@ export interface ResolvedUserBybit {
   accountId?: string;
   brokerType?: string;
   creds?: BybitCreds;
+  iqOptionToken?: string;
+  iqOptionEnv?: "DEMO" | "LIVE";
   maxLotCap: number;
   maxRiskUsdCap: number;
   permissions: {
@@ -155,6 +157,35 @@ export async function resolveUserBybit(
             permissions: perms,
           };
         }
+      }
+    }
+
+    // If active broker is IQ_OPTION -> resolve user's encrypted IQ Option MCP token (Bybit stays strictly SILENT!)
+    if (activeRow.broker_type === "IQ_OPTION") {
+      let token = "";
+      if (activeRow.encrypted_credentials) {
+        const decrypted = decryptCredentials(activeRow.encrypted_credentials);
+        token = (decrypted?.apiKey || decrypted?.token || "").trim();
+      }
+      if (!token && founder) {
+        token = (process.env.IQ_OPTION_MCP_TOKEN || "").trim();
+      }
+      if (token) {
+        const iqEnv: "DEMO" | "LIVE" = activeRow.environment === "LIVE" ? "LIVE" : "DEMO";
+        return {
+          ok: true,
+          connected: true,
+          userId: user.id,
+          email: user.email,
+          accountId: activeRow.id,
+          accountLabel: activeRow.label || "IQ Option (MCP)",
+          brokerType: "IQ_OPTION",
+          iqOptionToken: token,
+          iqOptionEnv: iqEnv,
+          maxLotCap: Number(activeRow.max_lot_cap || 10),
+          maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
+          permissions: perms,
+        };
       }
     }
 

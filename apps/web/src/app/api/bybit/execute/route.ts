@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
 import {
   bybitPost,
   getBybitInstrumentSpec,
@@ -154,12 +155,43 @@ export async function POST(req: NextRequest) {
     }
 
     const realizedRiskUsd = Number((Number(qty) * actualStopDist).toFixed(2));
+    const tradeOrigin = ["MANUAL", "TRADING_BOT", "AI"].includes(String(body.origin || "").toUpperCase())
+      ? String(body.origin).toUpperCase()
+      : isBot
+      ? "TRADING_BOT"
+      : "MANUAL";
+
+    // Log opened trade into persistent trade_history with origin tag (best-effort)
+    try {
+      const supabase = await createServerSupabaseClient();
+      if (resolved.userId) {
+        await supabase.from("trade_history").insert({
+          user_id: resolved.userId,
+          broker_account_id: resolved.accountId || null,
+          broker_label: resolved.accountLabel || "Bybit Demo",
+          broker_type: resolved.brokerType || "BYBIT",
+          broker_order_id: data.result?.orderId || null,
+          symbol,
+          side,
+          status: "OPEN",
+          origin: tradeOrigin,
+          strategy_name: String(body.strategyName || (tradeOrigin === "MANUAL" ? "Manual Order" : "Auto-Bot")),
+          qty: Number(qty),
+          entry_price: Number(entryStr),
+          sl_price: Number(slStr),
+          tp_price: Number(tpStr),
+          ai_confidence: body.aiConfidence != null ? Number(body.aiConfidence) : null,
+        });
+      }
+    } catch {}
+
     return NextResponse.json({
       ok: true,
       orderId: data.result?.orderId,
       symbol,
       side,
       orderType,
+      origin: tradeOrigin,
       qty,
       entry: Number(entryStr),
       stopLoss: slStr,

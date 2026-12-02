@@ -13,6 +13,7 @@ const ALLOWED_DB_TYPES = new Set([
   "DERIV",
   "MT5_EA",
   "CTRADER",
+  "IQ_OPTION",
 ]);
 
 const SELECT_COLS =

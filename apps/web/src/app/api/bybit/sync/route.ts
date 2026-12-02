@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { syncBybitAccount } from "@/lib/bybit";
+import { syncIqOptionAccount } from "@/lib/iqoption";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -23,7 +24,37 @@ export async function GET() {
     });
   }
 
-  // User has another broker active (e.g. Paper/MT5/Binance) -> Bybit is silent!
+  // Active broker is IQ Option (Official MCP Cloud) -> Bybit stays silent
+  if (resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
+    try {
+      const iqSnap = await syncIqOptionAccount(
+        resolved.iqOptionToken,
+        resolved.iqOptionEnv || "DEMO"
+      );
+      return NextResponse.json({
+        ...iqSnap,
+        connected: true,
+        brokerType: "IQ_OPTION",
+        accountLabel: resolved.accountLabel || "IQ Option (MCP)",
+        permissions: resolved.permissions,
+        maxLotCap: resolved.maxLotCap,
+        maxRiskUsdCap: resolved.maxRiskUsdCap,
+      });
+    } catch (err) {
+      return NextResponse.json(
+        {
+          ok: false,
+          connected: true,
+          brokerType: "IQ_OPTION",
+          accountLabel: resolved.accountLabel,
+          error: err instanceof Error ? err.message : "IQ Option MCP sync error",
+        },
+        { status: 500 }
+      );
+    }
+  }
+
+  // User has another non-Bybit broker active (e.g. Paper/MT5/Binance) -> Bybit is silent!
   if (!resolved.creds) {
     return NextResponse.json({
       ok: true,

@@ -17,6 +17,7 @@ import {
   Eye,
   EyeOff,
   FlaskConical,
+  History,
   Info,
   Layers,
   LayoutDashboard,
@@ -58,6 +59,7 @@ import { ThemeToggle } from "./ThemeProvider";
 import DashPredyLogo from "./DashPredyLogo";
 import OrderCalculatorTicket from "./OrderCalculatorTicket";
 import SettingsControlPanel, { UserSettingsState } from "./SettingsControlPanel";
+import TradeHistoryPanel from "./TradeHistoryPanel";
 import type { AiScanSignal } from "@/app/api/ai/scan/route";
 import {
   AnimatedSection,
@@ -71,6 +73,7 @@ type NavSection =
   | "overview"
   | "charts"
   | "watchlist"
+  | "history"
   | "bots"
   | "backtest"
   | "brokers"
@@ -307,7 +310,15 @@ function formatGlobalMode(mode: UserSettingsState["bot_submission_mode"]) {
 
 function normalizeSection(view?: string): NavSection {
   if (view === "terminal" || view === "charts") return "charts";
-  if (view === "watchlist" || view === "bots" || view === "backtest" || view === "brokers" || view === "community" || view === "settings") {
+  if (
+    view === "watchlist" ||
+    view === "history" ||
+    view === "bots" ||
+    view === "backtest" ||
+    view === "brokers" ||
+    view === "community" ||
+    view === "settings"
+  ) {
     return view;
   }
   return "overview";
@@ -1148,6 +1159,7 @@ export default function BotControlCenter({
           badge: openCount ? String(openCount) : undefined,
         },
         { id: "watchlist", label: "Watchlist & Signals", icon: ListFilter },
+        { id: "history", label: "Trade History", icon: History },
       ],
     },
     {
@@ -1438,6 +1450,8 @@ export default function BotControlCenter({
   const pageTitle =
     section === "watchlist"
       ? "Watchlist & Signals"
+      : section === "history"
+      ? "Trade History"
       : section === "bots"
       ? "Bots & Strategies"
       : section === "charts"
@@ -2346,6 +2360,14 @@ export default function BotControlCenter({
             </AnimatedSection>
           )}
 
+          {/* ================= 3B. TRADE HISTORY (Opened & Closed + Origin) ================= */}
+          {section === "history" && (
+            <TradeHistoryPanel
+              hideBalances={settings.hide_balances}
+              activeBrokerLabel={broker?.accountLabel}
+            />
+          )}
+
           {/* ================= 4. BOTS & STRATEGIES (18 Built-in + Rule Builder) ================= */}
           {section === "bots" && (
             <AnimatedSection sectionKey="sec-bots" className="space-y-5">
@@ -3200,7 +3222,9 @@ export default function BotControlCenter({
                       value={newApiKey}
                       onChange={(e) => setNewApiKey(e.target.value)}
                       placeholder={
-                        selectedBrokerMeta.connectionType === "mt5_ea"
+                        selectedBrokerMeta.id === "IQ_OPTION"
+                          ? "IQ Option MCP Access Token"
+                          : selectedBrokerMeta.connectionType === "mt5_ea"
                           ? "MT5 Account Number / Bridge Token"
                           : selectedBrokerMeta.connectionType === "docker_bridge"
                           ? "Local Docker Bridge Token / Webhook Key"
@@ -3208,14 +3232,16 @@ export default function BotControlCenter({
                       }
                       className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
                     />
-                    <input
-                      required
-                      type="password"
-                      value={newApiSecret}
-                      onChange={(e) => setNewApiSecret(e.target.value)}
-                      placeholder="API Secret / Passphrase"
-                      className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                    />
+                    {selectedBrokerMeta.id !== "IQ_OPTION" && (
+                      <input
+                        required
+                        type="password"
+                        value={newApiSecret}
+                        onChange={(e) => setNewApiSecret(e.target.value)}
+                        placeholder="API Secret / Passphrase"
+                        className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                      />
+                    )}
                     <div className="grid grid-cols-2 gap-2">
                       <div>
                         <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
