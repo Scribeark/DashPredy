@@ -365,7 +365,7 @@ export const SUPPORTED_BROKERS: BrokerDirectoryItem[] = [
   // Forex, CFD & Prop Firms
   {
     id: "MT5_EA",
-    name: "MetaTrader 5 (FTMO / FundedNext / The5ers / Exness)",
+    name: "MetaTrader 5 (MT5 FX & CFD Bridge)",
     category: "Forex, CFD & Prop Firms",
     feedSupport: "mt5",
     connectionType: "mt5_ea",
