@@ -29,6 +29,7 @@ export async function GET() {
     .from("broker_accounts")
     .select(SELECT_COLS)
     .eq("user_id", user.id)
+    .order("is_active", { ascending: false })
     .order("created_at", { ascending: false });
 
   if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
@@ -68,6 +69,13 @@ export async function POST(req: NextRequest) {
       preview = maskApiKey(apiKey);
     }
 
+    // Strict Single Active Broker Rule: silence all other connected brokers before activating the new one
+    await supabase
+      .from("broker_accounts")
+      .update({ is_active: false, updated_at: new Date().toISOString() })
+      .eq("user_id", user.id)
+      .eq("is_active", true);
+
     const { data, error } = await supabase
       .from("broker_accounts")
       .insert({
@@ -79,6 +87,7 @@ export async function POST(req: NextRequest) {
         api_key_preview: preview,
         encrypted_credentials: encrypted,
         permissions_verified: Boolean(apiKey),
+        is_active: true,
         perm_read_balance: body.permReadBalance !== false,
         perm_manual_trade: body.permManualTrade !== false,
         perm_bot_auto_trade: body.permBotAutoTrade !== false,
@@ -109,6 +118,16 @@ export async function PATCH(req: NextRequest) {
   const body = await req.json();
   const id = String(body.id || "");
   if (!id) return NextResponse.json({ ok: false, error: "Missing account id" }, { status: 400 });
+
+  // Strict Single Active Broker Rule: when activating this broker, silence all other brokers first
+  if (body.isActive === true) {
+    await supabase
+      .from("broker_accounts")
+      .update({ is_active: false, updated_at: new Date().toISOString() })
+      .eq("user_id", user.id)
+      .neq("id", id)
+      .eq("is_active", true);
+  }
 
   const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
   if (typeof body.isActive === "boolean") patch.is_active = body.isActive;

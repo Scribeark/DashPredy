@@ -8,18 +8,38 @@ export const preferredRegion = "fra1";
 export async function GET() {
   const resolved = await resolveUserBybit("read");
 
-  if (!resolved.connected || !resolved.creds) {
+  if (!resolved.connected) {
     return NextResponse.json({
       ok: true,
       connected: false,
-      accountLabel: "No Broker Connected",
+      accountLabel: "No Active Broker",
       totalEquity: 0,
       walletBalance: 0,
       availableBalance: 0,
       usdtBalance: 0,
       unrealisedPnl: 0,
       positions: [],
-      message: resolved.error || "Connect your broker API key under Brokers.",
+      message: resolved.error || "Activate a broker account under Brokers.",
+    });
+  }
+
+  // User has another broker active (e.g. Paper/MT5/Binance) -> Bybit is silent!
+  if (!resolved.creds) {
+    return NextResponse.json({
+      ok: true,
+      connected: true,
+      brokerType: resolved.brokerType,
+      accountLabel: resolved.accountLabel || "Active Broker",
+      permissions: resolved.permissions,
+      maxLotCap: resolved.maxLotCap,
+      maxRiskUsdCap: resolved.maxRiskUsdCap,
+      totalEquity: 0,
+      walletBalance: 0,
+      availableBalance: 0,
+      usdtBalance: 0,
+      unrealisedPnl: 0,
+      positions: [],
+      message: resolved.error,
     });
   }
 
@@ -28,6 +48,7 @@ export async function GET() {
     return NextResponse.json({
       ...snapshot,
       connected: true,
+      brokerType: resolved.brokerType || "BYBIT",
       accountLabel: resolved.accountLabel,
       permissions: resolved.permissions,
       maxLotCap: resolved.maxLotCap,
@@ -38,7 +59,8 @@ export async function GET() {
       {
         ok: false,
         connected: true,
-        error: err instanceof Error ? err.message : "Bybit sync error",
+        accountLabel: resolved.accountLabel,
+        error: err instanceof Error ? err.message : "Broker sync error",
       },
       { status: 500 }
     );

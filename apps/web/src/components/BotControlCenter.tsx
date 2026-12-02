@@ -240,7 +240,7 @@ const DEFAULT_SETTINGS: UserSettingsState = {
   default_order_type: "Market",
   default_rr: 2.5,
   reduce_only_default: true,
-  prop_preset: "FTMO",
+  prop_preset: "Balanced",
   daily_loss_limit_pct: 3.5,
   daily_loss_limit_usd: 3500,
   max_drawdown_pct: 8.0,
@@ -355,6 +355,14 @@ export default function BotControlCenter({
   // Watchlist & Signals state
   const [scanSignals, setScanSignals] = useState<AiScanSignal[]>([]);
   const [scanning, setScanning] = useState(false);
+  const [cloudTicking, setCloudTicking] = useState(false);
+  const [lastBotTick, setLastBotTick] = useState<{
+    ranAt: string;
+    scanned: number;
+    executed: number;
+    managed: number;
+    summary: string;
+  } | null>(null);
   const [scanTf, setScanTf] = useState<string>("15");
   const [scanAiMode, setScanAiMode] = useState<string>("a_plus");
   const [watchlistGroup, setWatchlistGroup] = useState<"ALL" | AssetGroup>("ALL");
@@ -604,12 +612,86 @@ export default function BotControlCenter({
     ]
   );
 
+  const runCloudBotTick = useCallback(
+    async (silent = false) => {
+      setCloudTicking(true);
+      try {
+        const res = await fetch("/api/engine/tick", { method: "POST" });
+        const data = await res.json();
+        if (data.ok && data.report) {
+          const r = data.report;
+          const execCount = r.executed?.length || 0;
+          const mgdCount = r.managedPositions?.length || 0;
+          const summary =
+            execCount > 0
+              ? `Executed ${execCount} trade(s): ${r.executed
+                  .map((e: { side: string; symbol: string }) => `${e.side} ${e.symbol}`)
+                  .join(", ")}`
+              : mgdCount > 0
+              ? `Managed ${mgdCount} open position(s)`
+              : `Scanned ${r.scanned || 0} pairs · Monitoring live`;
+          setLastBotTick({
+            ranAt: new Date(data.ranAt || Date.now()).toLocaleTimeString(),
+            scanned: r.scanned || 0,
+            executed: execCount,
+            managed: mgdCount,
+            summary,
+          });
+          if (execCount > 0 || mgdCount > 0) {
+            toast.success(summary);
+            syncBroker(true);
+            loadWorkspaceState();
+          } else if (!silent) {
+            toast.info(summary);
+          }
+        } else if (!silent && data.error) {
+          toast.error(data.error);
+        }
+      } catch {
+        if (!silent) toast.error("Cloud bot cycle failed");
+      } finally {
+        setCloudTicking(false);
+      }
+    },
+    [syncBroker, loadWorkspaceState]
+  );
+
   useEffect(() => {
     syncBroker(true);
     loadWorkspaceState();
     const id = setInterval(() => syncBroker(true), 20000);
     return () => clearInterval(id);
   }, [syncBroker, loadWorkspaceState]);
+
+  // Real-time cloud auto-trading heartbeat every 60s while Auto-Trade is active
+  const brokerOnline = Boolean(broker?.connected);
+  useEffect(() => {
+    if (settings.bot_submission_mode !== "auto" || !brokerOnline) return;
+    const id = setInterval(() => {
+      runCloudBotTick(true);
+    }, 60000);
+    return () => clearInterval(id);
+  }, [settings.bot_submission_mode, brokerOnline, runCloudBotTick]);
+
+  const setBrokerActive = async (id: string, isActive: boolean) => {
+    const res = await fetch("/api/accounts", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, isActive }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      toast.success(
+        isActive
+          ? "Broker activated — all other brokerages are now silent"
+          : "Broker set to silent standby"
+      );
+      await loadWorkspaceState();
+      syncBroker(true);
+    } else {
+      toast.error(data.error || "Could not switch active broker");
+    }
+  };
 
   useEffect(() => {
     if (!didInitRef.current) {
@@ -1448,11 +1530,11 @@ export default function BotControlCenter({
             <TactileButton
               onClick={() => selectNav("settings")}
               className="hidden md:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl glass-pill text-xs font-medium cursor-pointer"
-              title="Risk Guardrails"
+              title="Daily Risk Cap"
             >
               <Shield className="w-3.5 h-3.5 text-blue-500" />
               <span className="font-mono">
-                {settings.prop_preset} · {settings.daily_loss_limit_pct}%
+                Daily Cap · {settings.daily_loss_limit_pct}%
               </span>
             </TactileButton>
 
@@ -1877,6 +1959,15 @@ export default function BotControlCenter({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  <TactileButton
+                    onClick={() => runCloudBotTick(false)}
+                    disabled={cloudTicking}
+                    className="h-8 px-3 rounded-xl bg-emerald-600/15 hover:bg-emerald-600/25 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                    title="Run 24/7 Cloud Auto-Trading & Position Management cycle now"
+                  >
+                    <Activity className={`w-3.5 h-3.5 ${cloudTicking ? "animate-pulse" : ""}`} />
+                    {cloudTicking ? "Running Bot..." : "Run Auto-Bot Now"}
+                  </TactileButton>
                   <SegmentedControl
                     value={settings.bot_submission_mode}
                     onChange={(v) => {
@@ -1900,6 +1991,17 @@ export default function BotControlCenter({
                       Reset All to Global
                     </TactileButton>
                   )}
+                </div>
+                <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+                    <strong>24/7 Cloud Bot Active</strong> (runs every 5m online even when your laptop is off + every 60s while open)
+                  </span>
+                  <span className="font-mono">
+                    {lastBotTick
+                      ? `Last cycle ${lastBotTick.ranAt} · ${lastBotTick.summary}`
+                      : "Click Run Auto-Bot Now to trigger an immediate live execution & BE check"}
+                  </span>
                 </div>
               </div>
 
@@ -2044,6 +2146,56 @@ export default function BotControlCenter({
                                 {sig.regime}
                               </span>
 
+                              {/* High-Visibility Trade Assurance / Confidence Gauge */}
+                              {(() => {
+                                const conf = Math.round(sig.aiConfidence || 0);
+                                const tier =
+                                  conf >= 82
+                                    ? {
+                                        box: "bg-emerald-500/15 border-emerald-500/40 text-emerald-700 dark:text-emerald-300",
+                                        bar: "bg-emerald-500",
+                                        label: "HIGH",
+                                      }
+                                    : conf >= 72
+                                    ? {
+                                        box: "bg-blue-500/15 border-blue-500/40 text-blue-700 dark:text-sky-300",
+                                        bar: "bg-blue-500",
+                                        label: "SOLID",
+                                      }
+                                    : conf >= 60
+                                    ? {
+                                        box: "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300",
+                                        bar: "bg-amber-500",
+                                        label: "WATCH",
+                                      }
+                                    : {
+                                        box: "bg-slate-500/15 border-[var(--border)] text-[var(--text-muted)]",
+                                        bar: "bg-slate-400",
+                                        label: "LOW",
+                                      };
+                                return (
+                                  <div
+                                    className={`inline-flex items-center gap-2 px-2.5 py-1 rounded-xl border ${tier.box}`}
+                                    title={`Trade Assurance Score: ${conf}%`}
+                                  >
+                                    <span className="font-mono text-sm font-extrabold tabular-nums leading-none">
+                                      {conf}%
+                                    </span>
+                                    <div className="flex flex-col gap-0.5">
+                                      <span className="text-[9px] font-bold uppercase tracking-wider leading-none">
+                                        {tier.label} ASSURANCE
+                                      </span>
+                                      <div className="w-16 h-1.5 rounded-full bg-black/15 dark:bg-white/15 overflow-hidden">
+                                        <div
+                                          className={`h-full rounded-full ${tier.bar}`}
+                                          style={{ width: `${Math.min(100, Math.max(8, conf))}%` }}
+                                        />
+                                      </div>
+                                    </div>
+                                  </div>
+                                );
+                              })()}
+
                               {sig.side !== "NEUTRAL" && (
                                 <span
                                   className={`inline-flex items-center gap-1 text-xs font-mono font-bold ${
@@ -2057,7 +2209,7 @@ export default function BotControlCenter({
                                   ) : (
                                     <TrendingDown className="w-3.5 h-3.5" />
                                   )}
-                                  {sig.side} · {sig.setup} ({sig.aiConfidence}%)
+                                  {sig.side} · {sig.setup}
                                 </span>
                               )}
                             </div>
@@ -3114,10 +3266,15 @@ export default function BotControlCenter({
 
                 {/* Connected Accounts + Tactile Permission Switches */}
                 <section className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h2 className="text-sm font-bold">
-                      Connected Accounts &amp; Permissions ({accounts.length})
-                    </h2>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h2 className="text-sm font-bold">
+                        Connected Accounts &amp; Permissions ({accounts.length})
+                      </h2>
+                      <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                        Only <strong>one broker can be active at a time</strong> — activating one automatically silences all others.
+                      </p>
+                    </div>
                     {isConnected && (
                       <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5" />
@@ -3128,45 +3285,65 @@ export default function BotControlCenter({
 
                   {accounts.length === 0 ? (
                     <div className="text-xs text-[var(--text-muted)] py-4">
-                      {isSuperAdmin
-                        ? "Your Founder workspace connection is active. Add any additional brokerage accounts on the left to manage multiple accounts."
-                        : "No brokerage connected yet. Connect your API key on the left to unlock manual and automated execution."}
+                      No brokerage connected yet. Connect your API key on the left to unlock manual and automated execution.
                     </div>
                   ) : (
                     <div className="space-y-3">
                       {accounts.map((acc) => (
                         <div
                           key={acc.id}
-                          className="rounded-xl border border-[var(--border)] p-4 space-y-3.5"
+                          className={`rounded-xl border p-4 space-y-3.5 transition ${
+                            acc.is_active
+                              ? "border-emerald-500/45 bg-emerald-500/[0.03]"
+                              : "border-[var(--border)] opacity-75"
+                          }`}
                         >
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
-                              <div className="font-bold text-sm flex items-center gap-2">
+                              <div className="font-bold text-sm flex flex-wrap items-center gap-2">
                                 {acc.label}
+                                <span
+                                  className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-md font-bold ${
+                                    acc.is_active
+                                      ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-slate-500/15 text-[var(--text-muted)]"
+                                  }`}
+                                >
+                                  {acc.is_active ? "● Active" : "Silent"}
+                                </span>
                                 <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-md bg-blue-600/12 text-blue-600 dark:text-sky-300">
                                   {acc.broker_type} · {acc.environment}
                                 </span>
                               </div>
                               <div className="text-[11px] font-mono text-[var(--text-subtle)] mt-0.5">
-                                {acc.api_key_masked || "Encrypted"} · Max {acc.max_lot_cap ?? 10} lots · Max $
+                                {acc.api_key_masked || "Connected"} · Max {acc.max_lot_cap ?? 10} lots · Max $
                                 {acc.max_risk_usd_cap ?? 2500}/trade
                               </div>
                             </div>
 
-                            {acc.webhook_token && (
-                              <TactileButton
-                                onClick={() => {
-                                  navigator.clipboard.writeText(
-                                    `${window.location.origin}/api/webhooks/tradingview/${acc.webhook_token}`
-                                  );
-                                  toast.success("Copied personal webhook URL");
-                                }}
-                                className="h-7 px-2.5 rounded-lg glass-pill text-[11px] inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Copy className="w-3 h-3" />
-                                Webhook URL
-                              </TactileButton>
-                            )}
+                            <div className="flex items-center gap-2.5">
+                              <TactileSwitch
+                                checked={Boolean(acc.is_active)}
+                                onChange={(next) => setBrokerActive(acc.id, next)}
+                                label={acc.is_active ? "Active" : "Set Active"}
+                                size="sm"
+                                color="emerald"
+                              />
+                              {acc.webhook_token && (
+                                <TactileButton
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(
+                                      `${window.location.origin}/api/webhooks/tradingview/${acc.webhook_token}`
+                                    );
+                                    toast.success("Copied personal webhook URL");
+                                  }}
+                                  className="h-7 px-2.5 rounded-lg glass-pill text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Copy className="w-3 h-3" />
+                                  Webhook
+                                </TactileButton>
+                              )}
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2.5 border-t border-[var(--border)]">

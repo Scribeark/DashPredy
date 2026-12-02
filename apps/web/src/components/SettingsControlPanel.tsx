@@ -110,20 +110,27 @@ export default function SettingsControlPanel({
     onChange({ ...settings, [key]: val });
   };
 
-  const applyPropPreset = (preset: string) => {
-    if (preset === "FTMO" || preset === "FundedNext") {
+  const applyRiskPreset = (preset: string) => {
+    if (preset === "Conservative") {
+      onChange({
+        ...settings,
+        prop_preset: preset,
+        daily_loss_limit_pct: 2.0,
+        max_drawdown_pct: 5.0,
+      });
+    } else if (preset === "Balanced") {
       onChange({
         ...settings,
         prop_preset: preset,
         daily_loss_limit_pct: 3.5,
         max_drawdown_pct: 8.0,
       });
-    } else if (preset === "The5ers") {
+    } else if (preset === "Aggressive") {
       onChange({
         ...settings,
         prop_preset: preset,
-        daily_loss_limit_pct: 3.2,
-        max_drawdown_pct: 6.5,
+        daily_loss_limit_pct: 5.0,
+        max_drawdown_pct: 10.0,
       });
     } else {
       onChange({ ...settings, prop_preset: preset });
@@ -425,20 +432,24 @@ export default function SettingsControlPanel({
             <div>
               <h3 className="text-sm font-bold flex items-center gap-2">
                 <Shield className="w-4 h-4 text-blue-500" />
-                Account &amp; Prop-Firm Safety Limits
+                Account Risk Safety Limits
               </h3>
               <p className="text-xs text-[var(--text-muted)]">
                 Hard limits enforced before any manual or automated order is routed.
               </p>
             </div>
             <SegmentedControl
-              value={settings.prop_preset}
-              onChange={(p) => applyPropPreset(p)}
+              value={
+                ["Conservative", "Balanced", "Aggressive", "Custom"].includes(settings.prop_preset)
+                  ? settings.prop_preset
+                  : "Balanced"
+              }
+              onChange={(p) => applyRiskPreset(p)}
               options={[
-                { value: "FTMO", label: "FTMO" },
-                { value: "The5ers", label: "The5ers" },
-                { value: "FundedNext", label: "FundedNext" },
-                { value: "Personal", label: "Personal" },
+                { value: "Conservative", label: "Conservative" },
+                { value: "Balanced", label: "Balanced" },
+                { value: "Aggressive", label: "Aggressive" },
+                { value: "Custom", label: "Custom" },
               ]}
               size="sm"
             />

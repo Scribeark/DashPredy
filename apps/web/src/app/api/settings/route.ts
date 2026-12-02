@@ -17,7 +17,7 @@ const DEFAULT_USER_SETTINGS = {
   default_order_type: "Market",
   default_rr: 2.5,
   reduce_only_default: true,
-  prop_preset: "FTMO",
+  prop_preset: "Balanced",
   daily_loss_limit_pct: 3.5,
   daily_loss_limit_usd: 3500,
   max_drawdown_pct: 8.0,

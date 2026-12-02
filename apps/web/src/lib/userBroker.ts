@@ -12,6 +12,7 @@ export interface ResolvedUserBybit {
   email?: string;
   accountLabel?: string;
   accountId?: string;
+  brokerType?: string;
   creds?: BybitCreds;
   maxLotCap: number;
   maxRiskUsdCap: number;
@@ -25,10 +26,11 @@ export interface ResolvedUserBybit {
 }
 
 /**
- * Resolves Bybit credentials strictly for the authenticated user:
- * 1. Checks user's own encrypted row in `public.broker_accounts` first.
- * 2. ONLY falls back to server env `BYBIT_DEMO_API_KEY` when the signed-in user IS the Founder.
- * 3. Community members NEVER inherit Founder env keys — they must connect their own broker API key.
+ * Resolves the SINGLE active broker strictly for the authenticated user:
+ * 1. Fetches the user's single `is_active = true` row from `public.broker_accounts`.
+ * 2. If another non-Bybit broker is currently active, Bybit goes SILENT (never 2 active brokers).
+ * 3. Founder env Bybit Demo keys apply ONLY when the active broker row is Bybit (without custom keys)
+ *    or when Founder has zero saved rows in `broker_accounts`.
  */
 export async function resolveUserBybit(
   requiredPerm: BrokerPermission = "read"
@@ -49,7 +51,6 @@ export async function resolveUserBybit(
     };
   }
 
-  // Check if community user has viewer-only or suspended status
   const { data: prof } = await supabase
     .from("profiles")
     .select("community_access")
@@ -78,62 +79,103 @@ export async function resolveUserBybit(
     };
   }
 
-  // 1. Check user's own saved Bybit row in `broker_accounts`
-  const { data: row } = await supabase
+  // Fetch ALL rows for user to know whether they have an explicit active broker or explicitly silenced all
+  const { data: allRows } = await supabase
     .from("broker_accounts")
     .select("*")
     .eq("user_id", user.id)
-    .eq("broker_type", "BYBIT")
-    .eq("is_active", true)
-    .order("created_at", { ascending: false })
-    .limit(1)
-    .maybeSingle();
+    .order("is_active", { ascending: false })
+    .order("created_at", { ascending: false });
 
-  if (row && row.encrypted_credentials) {
-    const decrypted = decryptCredentials(row.encrypted_credentials);
-    if (decrypted?.apiKey && decrypted?.apiSecret) {
-      const perms = {
-        read: row.perm_read_balance !== false,
-        manual: row.perm_manual_trade !== false,
-        bot: row.perm_bot_auto_trade !== false,
-        flatten: row.perm_auto_flatten !== false,
-      };
-      if (!perms[requiredPerm]) {
-        return {
-          ok: false,
-          connected: true,
-          userId: user.id,
-          email: user.email,
-          accountId: row.id,
-          accountLabel: row.label,
-          maxLotCap: Number(row.max_lot_cap || 10),
-          maxRiskUsdCap: Number(row.max_risk_usd_cap || 2500),
-          permissions: perms,
-          error: `Permission '${requiredPerm}' is turned off for ${row.label}. Enable it under Brokers.`,
-        };
-      }
-      const env: BybitEnv = row.environment === "LIVE" ? "LIVE" : "DEMO";
+  const activeRow = (allRows || []).find((r) => r.is_active === true) || null;
+
+  if (activeRow) {
+    const perms = {
+      read: activeRow.perm_read_balance !== false,
+      manual: activeRow.perm_manual_trade !== false,
+      bot: activeRow.perm_bot_auto_trade !== false,
+      flatten: activeRow.perm_auto_flatten !== false,
+    };
+
+    if (!perms[requiredPerm]) {
       return {
-        ok: true,
+        ok: false,
         connected: true,
         userId: user.id,
         email: user.email,
-        accountId: row.id,
-        accountLabel: row.label,
-        creds: {
-          apiKey: decrypted.apiKey,
-          apiSecret: decrypted.apiSecret,
-          environment: env,
-        },
-        maxLotCap: Number(row.max_lot_cap || 10),
-        maxRiskUsdCap: Number(row.max_risk_usd_cap || 2500),
+        accountId: activeRow.id,
+        accountLabel: activeRow.label,
+        brokerType: activeRow.broker_type,
+        maxLotCap: Number(activeRow.max_lot_cap || 10),
+        maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
         permissions: perms,
+        error: `Permission '${requiredPerm}' is turned off for ${activeRow.label}. Enable it under Brokers.`,
       };
     }
+
+    // If active broker is BYBIT -> use its encrypted keys (or Founder env Demo keys if this is Founder's built-in Bybit Demo row)
+    if (activeRow.broker_type === "BYBIT") {
+      if (activeRow.encrypted_credentials) {
+        const decrypted = decryptCredentials(activeRow.encrypted_credentials);
+        if (decrypted?.apiKey && decrypted?.apiSecret) {
+          const env: BybitEnv = activeRow.environment === "LIVE" ? "LIVE" : "DEMO";
+          return {
+            ok: true,
+            connected: true,
+            userId: user.id,
+            email: user.email,
+            accountId: activeRow.id,
+            accountLabel: activeRow.label,
+            brokerType: "BYBIT",
+            creds: {
+              apiKey: decrypted.apiKey,
+              apiSecret: decrypted.apiSecret,
+              environment: env,
+            },
+            maxLotCap: Number(activeRow.max_lot_cap || 10),
+            maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
+            permissions: perms,
+          };
+        }
+      } else if (founder && activeRow.environment !== "LIVE") {
+        const apiKey = (process.env.BYBIT_DEMO_API_KEY || "").trim();
+        const apiSecret = (process.env.BYBIT_DEMO_API_SECRET || "").trim();
+        if (apiKey && apiSecret) {
+          return {
+            ok: true,
+            connected: true,
+            userId: user.id,
+            email: user.email,
+            accountId: activeRow.id,
+            accountLabel: activeRow.label || "Bybit Demo",
+            brokerType: "BYBIT",
+            creds: { apiKey, apiSecret, environment: "DEMO" },
+            maxLotCap: Number(activeRow.max_lot_cap || 50),
+            maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 25000),
+            permissions: perms,
+          };
+        }
+      }
+    }
+
+    // Active broker is NOT Bybit -> Bybit is strictly SILENT!
+    return {
+      ok: false,
+      connected: true,
+      userId: user.id,
+      email: user.email,
+      accountId: activeRow.id,
+      accountLabel: activeRow.label,
+      brokerType: activeRow.broker_type,
+      maxLotCap: Number(activeRow.max_lot_cap || 10),
+      maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
+      permissions: perms,
+      error: `${activeRow.label} (${activeRow.broker_type}) is your active broker. Switch back to Bybit under Brokers to place Bybit orders.`,
+    };
   }
 
-  // 2. Founder-ONLY personal Bybit Demo key (NEVER shared with other users!)
-  if (founder) {
+  // Only fall back to Founder env Bybit Demo if Founder has ZERO broker_accounts rows at all
+  if (founder && (!allRows || allRows.length === 0)) {
     const apiKey = (process.env.BYBIT_DEMO_API_KEY || "").trim();
     const apiSecret = (process.env.BYBIT_DEMO_API_SECRET || "").trim();
     if (apiKey && apiSecret) {
@@ -142,7 +184,8 @@ export async function resolveUserBybit(
         connected: true,
         userId: user.id,
         email: user.email,
-        accountLabel: "Founder Bybit Demo",
+        accountLabel: "Bybit Demo",
+        brokerType: "BYBIT",
         creds: { apiKey, apiSecret, environment: "DEMO" },
         maxLotCap: 50,
         maxRiskUsdCap: 25000,
@@ -151,7 +194,6 @@ export async function resolveUserBybit(
     }
   }
 
-  // 3. Community member has not connected their own broker yet -> clean disconnected state
   return {
     ok: false,
     connected: false,
@@ -160,6 +202,6 @@ export async function resolveUserBybit(
     maxLotCap: 5,
     maxRiskUsdCap: 1000,
     permissions: { read: false, manual: false, bot: false, flatten: false },
-    error: "Connect your Bybit API key under Brokers to enable live balance & trading.",
+    error: "No active broker selected. Activate a brokerage under Brokers.",
   };
 }
