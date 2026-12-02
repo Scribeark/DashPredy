@@ -50,9 +50,13 @@ function getAdminSupabase() {
 function getExpectedCronSecret(): string {
   const explicit = (process.env.ENGINE_CRON_SECRET || process.env.CRON_SECRET || "").trim();
   if (explicit) return explicit;
-  const svc = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
-  if (!svc) return "";
-  return crypto.createHash("sha256").update(`dashpredy-cloud-cron-v1:${svc}`).digest("hex");
+  const seed = (
+    process.env.BYBIT_DEMO_API_SECRET ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY ||
+    ""
+  ).trim();
+  if (!seed) return "";
+  return crypto.createHash("sha256").update(`dashpredy-cloud-cron-v1:${seed}`).digest("hex");
 }
 
 function isAuthorizedCron(req: NextRequest): boolean {
@@ -476,15 +480,15 @@ async function runTickForUser(
 async function handleTick(req: NextRequest) {
   const started = Date.now();
   const adminSb = getAdminSupabase();
-  if (!adminSb) {
-    return NextResponse.json(
-      { ok: false, error: "Server Supabase service credentials not configured." },
-      { status: 500 }
-    );
-  }
 
   // Path 1: 24/7 Cloud Cron (runs for all active auto-trading users even when laptops are off)
   if (isAuthorizedCron(req)) {
+    if (!adminSb) {
+      return NextResponse.json(
+        { ok: false, error: "SUPABASE_SERVICE_ROLE_KEY is required on Vercel for unattended cloud cron." },
+        { status: 500 }
+      );
+    }
     const { data: profiles } = await adminSb
       .from("profiles")
       .select("id, email, community_access")
@@ -515,7 +519,8 @@ async function handleTick(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
   }
 
-  const report = await runTickForUser(adminSb, user.id, user.email || "");
+  const clientToUse = adminSb || (supabase as unknown as SupabaseClient);
+  const report = await runTickForUser(clientToUse, user.id, user.email || "");
   return NextResponse.json({
     ok: true,
     trigger: "user_session",
