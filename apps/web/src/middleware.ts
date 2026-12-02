@@ -6,6 +6,7 @@ const PUBLIC_API_PREFIXES = [
   "/api/mt5/",
   "/api/ea/",
   "/api/candles",
+  "/api/engine/tick",
 ];
 
 const STATIC_PATHS = new Set([
