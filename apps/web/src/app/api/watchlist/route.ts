@@ -33,12 +33,15 @@ export async function POST(req: NextRequest) {
     const symbol = String(body.symbol || "").toUpperCase().trim();
     if (!symbol) return NextResponse.json({ ok: false, error: "Symbol required" }, { status: 400 });
 
+    const allowedModes = ["inherit", "auto", "approve", "muted"];
+    const routingMode = allowedModes.includes(String(body.routingMode))
+      ? String(body.routingMode)
+      : "inherit";
+
     const payload = {
       user_id: user.id,
       symbol,
-      routing_mode: ["auto", "approve", "muted"].includes(String(body.routingMode))
-        ? String(body.routingMode)
-        : "approve",
+      routing_mode: routingMode,
       sizing_override_mode: ["risk_pct", "risk_usd", "fixed_lot"].includes(
         String(body.sizingOverrideMode)
       )
@@ -70,6 +73,32 @@ export async function POST(req: NextRequest) {
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "Failed to save watchlist item" },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(req: NextRequest) {
+  const supabase = await createServerSupabaseClient();
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
+
+  try {
+    const body = await req.json();
+    if (body.resetAllToGlobal) {
+      const { error } = await supabase
+        .from("watchlist_items")
+        .update({ routing_mode: "inherit", updated_at: new Date().toISOString() })
+        .eq("user_id", user.id);
+      if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
+      return NextResponse.json({ ok: true });
+    }
+    return NextResponse.json({ ok: false, error: "Unsupported patch operation" }, { status: 400 });
+  } catch (err) {
+    return NextResponse.json(
+      { ok: false, error: err instanceof Error ? err.message : "Failed to update watchlist" },
       { status: 500 }
     );
   }

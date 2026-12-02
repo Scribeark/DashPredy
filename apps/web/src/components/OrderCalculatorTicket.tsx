@@ -1,9 +1,15 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { AlertTriangle, Lock, Unlock } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { MARKETS } from "@/lib/markets";
+import {
+  PremiumSelect,
+  SegmentedControl,
+  TactileButton,
+  TactileSwitch,
+} from "@/components/ui/Controls";
 
 export type SizingMode = "risk_pct" | "risk_usd" | "fixed_lot";
 
@@ -33,6 +39,13 @@ interface Props {
   onExecuted?: () => void;
   compact?: boolean;
 }
+
+const LEVERAGE_OPTIONS = [1, 2, 3, 5, 10, 15, 20, 25, 50].map((lv) => ({
+  value: String(lv),
+  label: `${lv}x`,
+  badge: lv >= 20 ? "High" : lv <= 5 ? "Safe" : undefined,
+  badgeTone: (lv >= 20 ? "amber" : "emerald") as "amber" | "emerald",
+}));
 
 export default function OrderCalculatorTicket({
   equity,
@@ -69,11 +82,38 @@ export default function OrderCalculatorTicket({
   const [qtyStr, setQtyStr] = useState(String(defaults?.fixedLot ?? 0.01));
   const [submitting, setSubmitting] = useState(false);
 
+  // Sync with parent symbol & global defaults
+  useEffect(() => {
+    if (defaults?.symbol && defaults.symbol !== symbol) {
+      setSymbol(defaults.symbol);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [defaults?.symbol]);
+
+  useEffect(() => {
+    if (defaults?.sizingMode) setSizingMode(defaults.sizingMode);
+    if (defaults?.riskPct != null) setRiskPctStr(String(defaults.riskPct));
+    if (defaults?.riskUsd != null) setRiskUsdStr(String(defaults.riskUsd));
+    if (defaults?.leverage != null) setLeverage(defaults.leverage);
+  }, [defaults?.sizingMode, defaults?.riskPct, defaults?.riskUsd, defaults?.leverage]);
+
+  const symbolOptions = useMemo(
+    () =>
+      MARKETS.map((m) => ({
+        value: m.symbol,
+        label: m.symbol,
+        subtitle: m.label,
+        group: m.group,
+        badge: m.assetClass === "CRYPTO" ? "PERP" : "FX/CFD",
+        badgeTone: (m.assetClass === "CRYPTO" ? "blue" : "amber") as "blue" | "amber",
+      })),
+    []
+  );
+
   const mkt = MARKETS.find((m) => m.symbol === symbol) || MARKETS[0];
   const dec = mkt.decimals;
   const effectiveEquity = equity > 0 ? equity : 50000;
 
-  // Keep Market entry tracking livePrice unless Limit or overridden
   const entryPrice =
     orderType === "Limit" && Number(entryStr) > 0
       ? Number(entryStr)
@@ -81,11 +121,10 @@ export default function OrderCalculatorTicket({
       ? livePrice
       : Number(entryStr) || 0;
 
-  // Initialize default SL & TP when entryPrice first arrives or symbol/side flips
   useEffect(() => {
     if (defaults?.initialSl && defaults?.initialTp) return;
     if (entryPrice <= 0) return;
-    const dist = entryPrice * 0.008;
+    const dist = entryPrice * (mkt.assetClass === "CRYPTO" ? 0.008 : 0.003);
     const nextSl = side === "BUY" ? entryPrice - dist : entryPrice + dist;
     const nextTp =
       side === "BUY"
@@ -104,7 +143,6 @@ export default function OrderCalculatorTicket({
   const stopDist = Math.abs(entryPrice - slPrice);
   const tpDist = Math.abs(tpPrice - entryPrice);
 
-  // Bidirectional calculation
   let solvedQty = Number(qtyStr) || 0;
   let solvedRiskUsd = Number(riskUsdStr) || 0;
   let solvedRiskPct = Number(riskPctStr) || 0;
@@ -130,7 +168,6 @@ export default function OrderCalculatorTicket({
   const notionalUsd = solvedQty * entryPrice;
   const requiredMargin = leverage > 0 ? notionalUsd / leverage : notionalUsd;
 
-  // Estimated liquidation price warning (isolated approx)
   const estLiqPrice =
     entryPrice > 0 && leverage > 1
       ? side === "BUY"
@@ -213,112 +250,89 @@ export default function OrderCalculatorTicket({
     <div className="space-y-3.5">
       {/* Symbol + Market/Limit */}
       {!compact && (
-        <div className="grid grid-cols-2 gap-2">
-          <select
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <PremiumSelect
             value={symbol}
-            onChange={(e) => {
-              setSymbol(e.target.value);
-              onSelectSymbol?.(e.target.value);
+            onChange={(val) => {
+              setSymbol(val);
+              onSelectSymbol?.(val);
             }}
-            className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs font-mono font-semibold"
-          >
-            <option value="BTCUSDT">BTCUSDT</option>
-            <option value="ETHUSDT">ETHUSDT</option>
-            <option value="SOLUSDT">SOLUSDT</option>
-            <option value="BNBUSDT">BNBUSDT</option>
-            <option value="XRPUSDT">XRPUSDT</option>
-            <option value="XAUTUSDT">XAUTUSDT</option>
-          </select>
+            options={symbolOptions}
+            searchable
+            searchPlaceholder="Search 44 pairs..."
+            size="sm"
+            className="w-full"
+          />
 
-          <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)]">
-            {(["Market", "Limit"] as const).map((t) => (
-              <button
-                key={t}
-                type="button"
-                onClick={() => {
-                  setOrderType(t);
-                  if (t === "Limit" && entryPrice > 0) setEntryStr(entryPrice.toFixed(dec));
-                }}
-                className={`rounded-lg text-xs font-semibold cursor-pointer py-1 ${
-                  orderType === t ? "bg-blue-600 text-white" : "text-[var(--text-muted)]"
-                }`}
-              >
-                {t}
-              </button>
-            ))}
-          </div>
+          <SegmentedControl
+            value={orderType}
+            onChange={(t) => {
+              setOrderType(t);
+              if (t === "Limit" && entryPrice > 0) setEntryStr(entryPrice.toFixed(dec));
+            }}
+            options={[
+              { value: "Market", label: "Market" },
+              { value: "Limit", label: "Limit" },
+            ]}
+            fullWidth
+            size="sm"
+          />
         </div>
       )}
 
       {/* Long / Short */}
       <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
+        <TactileButton
           onClick={() => setSide("BUY")}
           className={`h-9 rounded-xl text-xs font-bold cursor-pointer transition ${
             side === "BUY"
-              ? "bg-emerald-600 text-white shadow-sm"
-              : "bg-[var(--input-bg)] border border-[var(--border)] text-[var(--text-muted)]"
+              ? "bg-emerald-600 text-white shadow-md shadow-emerald-600/25"
+              : "bg-[var(--input-bg)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
           Long / Buy
-        </button>
-        <button
-          type="button"
+        </TactileButton>
+        <TactileButton
           onClick={() => setSide("SELL")}
           className={`h-9 rounded-xl text-xs font-bold cursor-pointer transition ${
             side === "SELL"
-              ? "bg-rose-600 text-white shadow-sm"
-              : "bg-[var(--input-bg)] border border-[var(--border)] text-[var(--text-muted)]"
+              ? "bg-rose-600 text-white shadow-md shadow-rose-600/25"
+              : "bg-[var(--input-bg)] border border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
           Short / Sell
-        </button>
+        </TactileButton>
       </div>
 
-      {/* Sizing Mode + Lock Size */}
-      <div className="space-y-2">
-        <div className="flex items-center justify-between">
-          <div className="inline-flex rounded-lg bg-[var(--input-bg)] border border-[var(--border)] p-0.5 text-[11px]">
-            {[
-              { id: "risk_pct", label: "Risk %" },
-              { id: "risk_usd", label: "Risk $" },
-              { id: "fixed_lot", label: "Lot / Qty" },
-            ].map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                onClick={() => {
-                  setSizingMode(m.id as SizingMode);
-                  if (m.id === "fixed_lot") {
-                    setQtyStr(solvedQty > 0 ? solvedQty.toFixed(4) : "0.01");
-                  }
-                }}
-                className={`px-2.5 py-1 rounded-md font-semibold cursor-pointer ${
-                  sizingMode === m.id ? "bg-blue-600 text-white" : "text-[var(--text-muted)]"
-                }`}
-              >
-                {m.label}
-              </button>
-            ))}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (!lockSize && solvedQty > 0) setQtyStr(solvedQty.toFixed(4));
-              setLockSize((v) => !v);
+      {/* Sizing Mode + Lock Size Switch */}
+      <div className="space-y-2.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SegmentedControl
+            value={sizingMode}
+            onChange={(m) => {
+              setSizingMode(m);
+              if (m === "fixed_lot") {
+                setQtyStr(solvedQty > 0 ? solvedQty.toFixed(4) : "0.01");
+              }
             }}
-            className={`inline-flex items-center gap-1 text-[11px] font-medium px-2 py-1 rounded-lg border cursor-pointer ${
-              lockSize
-                ? "bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300"
-                : "border-[var(--border)] text-[var(--text-muted)]"
-            }`}
-            title="Lock quantity so editing SL recalculates Risk $ instead of resizing lots"
-          >
-            {lockSize ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            {lockSize ? "Size Locked" : "Auto-Size"}
-          </button>
+            options={[
+              { value: "risk_pct", label: "Risk %" },
+              { value: "risk_usd", label: "Risk $" },
+              { value: "fixed_lot", label: "Lot / Qty" },
+            ]}
+            size="xs"
+          />
+
+          <TactileSwitch
+            checked={lockSize}
+            onChange={(next) => {
+              if (next && solvedQty > 0) setQtyStr(solvedQty.toFixed(4));
+              setLockSize(next);
+            }}
+            label={lockSize ? "Size Locked" : "Auto-Size"}
+            size="sm"
+            color="amber"
+          />
         </div>
 
         {/* Editable Risk %, Risk $, Quantity, Leverage */}
@@ -339,7 +353,7 @@ export default function OrderCalculatorTicket({
                 max="5"
                 value={riskPctStr}
                 onChange={(e) => setRiskPctStr(e.target.value)}
-                className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 text-xs font-mono tabular-nums"
+                className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-blue-500/70 outline-none px-2.5 text-xs font-mono tabular-nums"
               />
             ) : sizingMode === "risk_usd" && !lockSize ? (
               <input
@@ -348,10 +362,10 @@ export default function OrderCalculatorTicket({
                 min="1"
                 value={riskUsdStr}
                 onChange={(e) => setRiskUsdStr(e.target.value)}
-                className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 text-xs font-mono tabular-nums"
+                className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-blue-500/70 outline-none px-2.5 text-xs font-mono tabular-nums"
               />
             ) : (
-              <div className="h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 flex items-center text-xs font-mono tabular-nums text-[var(--text-muted)]">
+              <div className="h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 flex items-center text-[11px] font-mono tabular-nums text-[var(--text-muted)] truncate">
                 ${solvedRiskUsd.toFixed(0)} ({solvedRiskPct.toFixed(2)}%)
               </div>
             )}
@@ -376,7 +390,7 @@ export default function OrderCalculatorTicket({
                 setSizingMode("fixed_lot");
                 setQtyStr(e.target.value);
               }}
-              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 text-xs font-mono tabular-nums"
+              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-blue-500/70 outline-none px-2.5 text-xs font-mono tabular-nums"
             />
           </div>
 
@@ -384,17 +398,14 @@ export default function OrderCalculatorTicket({
             <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
               Leverage
             </label>
-            <select
-              value={leverage}
-              onChange={(e) => setLeverage(Number(e.target.value))}
-              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono"
-            >
-              {[1, 2, 3, 5, 10, 15, 20, 25, 50].map((lv) => (
-                <option key={lv} value={lv}>
-                  {lv}x
-                </option>
-              ))}
-            </select>
+            <PremiumSelect
+              value={String(leverage)}
+              onChange={(v) => setLeverage(Number(v))}
+              options={LEVERAGE_OPTIONS}
+              searchable={false}
+              size="sm"
+              className="w-full"
+            />
           </div>
         </div>
       </div>
@@ -411,7 +422,7 @@ export default function OrderCalculatorTicket({
               step="any"
               value={entryStr}
               onChange={(e) => setEntryStr(e.target.value)}
-              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono tabular-nums"
+              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-blue-500/70 outline-none px-3 text-xs font-mono tabular-nums"
             />
           </div>
         )}
@@ -427,7 +438,7 @@ export default function OrderCalculatorTicket({
                   key={p}
                   type="button"
                   onClick={() => applyStopPct(p)}
-                  className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] hover:text-blue-600 cursor-pointer"
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.06] hover:text-blue-500 transition active:scale-95 cursor-pointer"
                 >
                   -{p}%
                 </button>
@@ -439,7 +450,7 @@ export default function OrderCalculatorTicket({
             step="any"
             value={slStr}
             onChange={(e) => setSlStr(e.target.value)}
-            className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono tabular-nums text-rose-600 dark:text-rose-400 font-semibold"
+            className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-rose-500/70 outline-none px-3 text-xs font-mono tabular-nums text-rose-600 dark:text-rose-400 font-semibold"
           />
         </div>
 
@@ -454,7 +465,7 @@ export default function OrderCalculatorTicket({
                   key={r}
                   type="button"
                   onClick={() => applyTargetR(r)}
-                  className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] hover:text-blue-600 cursor-pointer"
+                  className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.06] hover:text-emerald-500 transition active:scale-95 cursor-pointer"
                 >
                   {r}R
                 </button>
@@ -466,65 +477,61 @@ export default function OrderCalculatorTicket({
             step="any"
             value={tpStr}
             onChange={(e) => setTpStr(e.target.value)}
-            className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-semibold"
+            className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-emerald-500/70 outline-none px-3 text-xs font-mono tabular-nums text-emerald-600 dark:text-emerald-400 font-semibold"
           />
         </div>
       </div>
 
-      {/* Live Risk / Reward / Margin Readout */}
-      <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3 text-[11px] font-mono tabular-nums space-y-1">
-        <div className="flex justify-between">
-          <span className="font-sans text-[var(--text-muted)]">Risk / Target</span>
-          <span>
-            <strong className="text-rose-600 dark:text-rose-400">
-              -${solvedRiskUsd.toFixed(2)}
-            </strong>{" "}
-            /{" "}
-            <strong className="text-emerald-600 dark:text-emerald-400">
-              +${expectedProfitUsd.toFixed(2)}
-            </strong>{" "}
-            ({rrRatio.toFixed(2)}R)
-          </span>
-        </div>
-        <div className="flex justify-between">
-          <span className="font-sans text-[var(--text-muted)]">Margin / Notional</span>
-          <span>
-            ${requiredMargin.toFixed(2)} / ${notionalUsd.toFixed(0)}
-          </span>
-        </div>
+      {/* Live Pre-Trade Risk Summary */}
+      <div className="rounded-xl bg-black/[0.03] dark:bg-white/[0.035] border border-[var(--border)] p-3 grid grid-cols-2 gap-y-1.5 text-[11px] font-mono tabular-nums">
+        <span className="text-[var(--text-muted)]">Est. Loss at SL</span>
+        <span className="text-right text-rose-600 dark:text-rose-400 font-semibold">
+          -${solvedRiskUsd.toFixed(2)} ({solvedRiskPct.toFixed(2)}%)
+        </span>
+        <span className="text-[var(--text-muted)]">Est. Profit at TP</span>
+        <span className="text-right text-emerald-600 dark:text-emerald-400 font-semibold">
+          +${expectedProfitUsd.toFixed(2)} ({rrRatio.toFixed(2)}R)
+        </span>
+        <span className="text-[var(--text-muted)]">Notional / Margin</span>
+        <span className="text-right">
+          ${notionalUsd.toFixed(0)} / ${requiredMargin.toFixed(0)}
+        </span>
         {estLiqPrice > 0 && (
-          <div className="flex justify-between">
-            <span className="font-sans text-[var(--text-muted)]">Est. Liquidation</span>
-            <span className={liqTrap ? "text-rose-600 font-bold" : ""}>
+          <>
+            <span className="text-[var(--text-muted)]">Est. Liquidation</span>
+            <span className="text-right text-[var(--text-subtle)]">
               {estLiqPrice.toFixed(dec)}
             </span>
-          </div>
+          </>
         )}
       </div>
 
       {liqTrap && (
-        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-2.5 text-[11px] text-rose-600 dark:text-rose-400 flex items-center gap-2">
+        <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-2.5 text-[11px] text-rose-600 dark:text-rose-300 flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 shrink-0" />
-          <span>Liquidation price sits inside your Stop Loss. Lower leverage or tighten SL.</span>
+          Liquidation price ({estLiqPrice.toFixed(dec)}) sits inside your Stop Loss. Lower leverage or tighten SL.
         </div>
       )}
 
-      <button
-        type="button"
-        disabled={submitting || !connected || !canTrade || liqTrap}
+      <TactileButton
+        disabled={submitting || !canTrade || !connected || solvedQty <= 0 || liqTrap}
         onClick={submitOrder}
-        className={`w-full h-10 rounded-xl font-bold text-xs uppercase tracking-wide transition cursor-pointer disabled:opacity-45 ${
+        className={`w-full h-11 rounded-xl text-xs font-bold text-white cursor-pointer transition disabled:opacity-45 disabled:cursor-not-allowed shadow-md ${
           side === "BUY"
-            ? "bg-emerald-600 hover:bg-emerald-500 text-white"
-            : "bg-rose-600 hover:bg-rose-500 text-white"
+            ? "bg-emerald-600 hover:bg-emerald-500 shadow-emerald-600/25"
+            : "bg-rose-600 hover:bg-rose-500 shadow-rose-600/25"
         }`}
       >
         {submitting
-          ? "Submitting..."
+          ? "Sending Order..."
           : !connected
-          ? "Connect Broker to Trade"
-          : `${orderType} ${side} ${solvedQty > 0 ? solvedQty.toFixed(3) : ""} ${symbol}`}
-      </button>
+          ? "Connect Your Broker First"
+          : !canTrade
+          ? "Viewer Mode — Execution Disabled"
+          : `${orderType} ${side === "BUY" ? "Buy" : "Sell"} ${solvedQty.toFixed(
+              4
+            )} ${symbol}`}
+      </TactileButton>
     </div>
   );
 }

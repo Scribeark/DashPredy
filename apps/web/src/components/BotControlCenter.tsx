@@ -1,51 +1,75 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import dynamic from "next/dynamic";
+import Link from "next/link";
+import { AnimatePresence, motion } from "framer-motion";
 import {
+  Activity,
+  AlertTriangle,
   Bell,
   Bot,
   CandlestickChart,
+  Check,
+  CheckCircle2,
   Copy,
   Download,
   Edit3,
   Eye,
   EyeOff,
   FlaskConical,
+  Info,
+  Layers,
   LayoutDashboard,
   Link2,
   ListFilter,
+  Lock,
   LogOut,
   Menu,
+  Play,
   Plus,
-  Radar,
   RefreshCw,
+  Search,
   Settings,
-  ShieldCheck,
+  Shield,
+  Sparkles,
   Star,
   Trash2,
   TrendingDown,
   TrendingUp,
   Users,
-  Webhook,
   X,
 } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
-import { MARKETS, MarketInstrument, SUPPORTED_BROKERS, TimeframeId } from "@/lib/markets";
-import type { ChartPositionOverlay } from "./TerminalChart";
-import type { AiScanSignal } from "@/app/api/ai/scan/route";
+import {
+  AssetGroup,
+  DATA_FEED_SOURCES,
+  MARKETS,
+  MarketInstrument,
+  STRATEGY_CATALOG,
+  SUPPORTED_BROKERS,
+  TIMEFRAMES,
+  TimeframeId,
+} from "@/lib/markets";
+import { RequestedFeedSource } from "@/lib/marketFeeds";
+import LiveChart, { ChartPositionOverlay } from "./LiveChart";
+import EquityChart from "./EquityChart";
 import { ThemeToggle } from "./ThemeProvider";
 import DashPredyLogo from "./DashPredyLogo";
 import OrderCalculatorTicket from "./OrderCalculatorTicket";
 import SettingsControlPanel, { UserSettingsState } from "./SettingsControlPanel";
-
-const TerminalChart = dynamic(() => import("./TerminalChart"), { ssr: false });
-const EquityChart = dynamic(() => import("./EquityChart"), { ssr: false });
+import type { AiScanSignal } from "@/app/api/ai/scan/route";
+import {
+  AnimatedSection,
+  PremiumSelect,
+  SegmentedControl,
+  TactileButton,
+  TactileSwitch,
+} from "@/components/ui/Controls";
 
 type NavSection =
   | "overview"
-  | "terminal"
+  | "charts"
   | "watchlist"
   | "bots"
   | "backtest"
@@ -53,16 +77,18 @@ type NavSection =
   | "community"
   | "settings";
 
-type DispatchMode = "auto" | "approve" | "notify_only";
 type BotState = "active" | "monitor" | "paused";
+type BotDispatchMode = "inherit" | "auto" | "approve" | "notify_only";
+type WatchlistRoutingMode = "inherit" | "auto" | "approve" | "muted";
+type BotsSubTab = "bots" | "library" | "builder";
 
-interface WorkspaceProps {
+interface Props {
   initialEmail: string;
-  initialRole: string;
+  initialRole: "user" | "admin" | "super_admin";
   initialTier: string;
-  canTrade?: boolean;
-  isAdmin?: boolean;
-  isSuperAdmin?: boolean;
+  canTrade: boolean;
+  isAdmin: boolean;
+  isSuperAdmin: boolean;
 }
 
 interface BybitPosition {
@@ -71,37 +97,40 @@ interface BybitPosition {
   size: number;
   entryPrice: number;
   markPrice: number;
-  unrealisedPnl: number;
   stopLoss: number;
   takeProfit: number;
+  unrealisedPnl: number;
   leverage: string;
-  positionValue: number;
 }
 
-interface BybitSyncState {
+interface BrokerSnapshot {
   ok: boolean;
-  connected?: boolean;
+  connected: boolean;
   accountLabel?: string;
-  environment?: string;
-  latencyMs?: number;
   totalEquity?: number;
   walletBalance?: number;
   availableBalance?: number;
   usdtBalance?: number;
   unrealisedPnl?: number;
+  latencyMs?: number;
   positions?: BybitPosition[];
   message?: string;
-  error?: string;
 }
 
-interface ManagedBot {
+interface BrokerAccountRow {
   id: string;
-  name: string;
-  subtitle: string;
-  symbols: string[];
-  venue: string;
-  dispatchMode: DispatchMode;
-  state: BotState;
+  broker_type: string;
+  environment: string;
+  label: string;
+  api_key_masked?: string | null;
+  webhook_token?: string | null;
+  is_active: boolean;
+  perm_read_balance?: boolean;
+  perm_manual_trade?: boolean;
+  perm_bot_auto_trade?: boolean;
+  perm_auto_flatten?: boolean;
+  max_lot_cap?: number;
+  max_risk_usd_cap?: number;
 }
 
 interface TradeApprovalRow {
@@ -116,13 +145,30 @@ interface TradeApprovalRow {
   ai_confidence: number;
   reason: string;
   status: string;
-  created_at: string;
+}
+
+interface CustomStrategyRow {
+  id: string;
+  name: string;
+  description_prompt: string;
+  timeframe: string;
+  symbols: string[];
+  dispatch_mode: BotDispatchMode;
+  is_active: boolean;
+  rule_spec: {
+    baseEngine?: string;
+    baseEngineName?: string;
+    humanSummary?: string;
+    trendFilter?: string;
+    minAiConfidence?: number;
+    slMultiplierAtr?: number;
+    rrRatio?: number;
+  };
 }
 
 interface WatchlistRow {
-  id?: string;
   symbol: string;
-  routing_mode: "auto" | "approve" | "muted";
+  routing_mode: WatchlistRoutingMode;
   custom_lot?: number | null;
   custom_risk_usd?: number | null;
   custom_entry_price?: number | null;
@@ -131,52 +177,54 @@ interface WatchlistRow {
   notes?: string | null;
 }
 
-interface SavedAccountRow {
-  id: string;
-  label: string;
-  broker_type: string;
-  provider_tag?: string;
-  environment: string;
-  api_key_preview?: string;
-  is_active: boolean;
-  perm_read_balance: boolean;
-  perm_manual_trade: boolean;
-  perm_bot_auto_trade: boolean;
-  perm_auto_flatten: boolean;
-  max_lot_cap: number;
-  max_risk_usd_cap: number;
-}
-
 interface CommunityMemberRow {
   id: string;
   email: string;
   role: "user" | "admin" | "super_admin";
   community_access: "viewer" | "trader" | "suspended";
-  connectedBrokersCount: number;
+  subscription_tier: string;
+  broker_count: number;
   created_at: string;
 }
 
-interface CustomStrategyRow {
+interface ManagedBot {
   id: string;
   name: string;
-  description_prompt: string;
-  timeframe: string;
-  dispatch_mode: DispatchMode;
-  rule_spec: { humanSummary?: string };
+  subtitle: string;
+  venue: string;
+  symbols: string[];
+  state: BotState;
+  dispatchMode: BotDispatchMode;
 }
 
 interface BacktestResult {
+  ok: boolean;
   symbol: string;
-  barsCount: number;
-  initialBalance: number;
+  provider: string;
+  barsAnalyzed: number;
+  rawSetups: number;
+  tradesTaken: number;
+  winRatePct: number;
+  avgR: number;
+  totalR: number;
+  profitFactor: number;
+  finalEquity: number;
+  initialBalance?: number;
   returnPct: number;
   maxDdPct: number;
-  winRate: number;
-  profitFactor: number;
-  totalTrades: number;
   propStatus: string;
   equityCurve: { time: number; value: number }[];
-  drawdownCurve: { time: number; value: number }[];
+  drawdownCurve?: { time: number; value: number }[];
+  recentTrades: {
+    time: number;
+    direction: string;
+    strategy: string;
+    entry: number;
+    exit: number;
+    outcome: string;
+    netR: number;
+    pnl: number;
+  }[];
 }
 
 const DEFAULT_SETTINGS: UserSettingsState = {
@@ -221,57 +269,140 @@ const DEFAULT_SETTINGS: UserSettingsState = {
 
 const INITIAL_BOTS: ManagedBot[] = [
   {
-    id: "crypto-momentum",
-    name: "Crypto Momentum",
-    subtitle: "Breakouts and trend pullbacks on BTC, ETH, SOL, and BNB.",
-    symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT"],
-    venue: "Bybit",
-    dispatchMode: "approve",
+    id: "crypto_momentum",
+    name: "Crypto Perps Momentum Bot",
+    subtitle: "Scans top perpetual contracts across Volatility Squeeze, EMA Pullback, and Volume Ignition.",
+    venue: "Connected Crypto Exchange",
+    symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "AVAXUSDT", "LINKUSDT"],
     state: "active",
+    dispatchMode: "inherit",
   },
   {
-    id: "metals-fx-session",
-    name: "Metals & FX Session",
-    subtitle: "Session sweeps and mean reversion on Gold, EURUSD, and NAS100.",
-    symbols: ["XAUTUSDT", "XAUUSD", "EURUSD", "NAS100"],
-    venue: "Bybit / MT5",
-    dispatchMode: "auto",
+    id: "gold_fx_smc",
+    name: "Gold & Forex Smart-Money Bot",
+    subtitle: "Tracks Liquidity Sweeps, FVG Mitigations, and London/NY Killzone ORB on FX & Metals.",
+    venue: "MT5 / FX & Metals Feed",
+    symbols: ["XAUUSD", "XAUTUSDT", "EURUSD", "GBPUSD", "USDJPY", "NAS100"],
     state: "active",
+    dispatchMode: "inherit",
   },
   {
-    id: "alert-router",
-    name: "External Signal Router",
-    subtitle: "Routes external TradingView alerts through your risk limits.",
-    symbols: ["All Connected Pairs"],
-    venue: "Bybit / MT5",
-    dispatchMode: "approve",
+    id: "mean_reversion_guard",
+    name: "VWAP & Range Reversion Bot",
+    subtitle: "Captures ±2σ VWAP & Keltner snap-backs during ranging sessions with tight ATR stops.",
+    venue: "Multi-Broker Feed",
+    symbols: ["BTCUSDT", "ETHUSDT", "EURUSD", "GBPUSD", "ADAUSDT"],
     state: "paused",
+    dispatchMode: "inherit",
   },
 ];
 
+const QUICK_FAVORITES = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "XRPUSDT", "XAUUSD", "EURUSD", "GBPUSD", "NAS100"];
+
+function formatGlobalMode(mode: UserSettingsState["bot_submission_mode"]) {
+  if (mode === "auto") return "Auto-Trade";
+  if (mode === "notify_only") return "Alerts Only";
+  return "Ask First";
+}
+
+function normalizeSection(view?: string): NavSection {
+  if (view === "terminal" || view === "charts") return "charts";
+  if (view === "watchlist" || view === "bots" || view === "backtest" || view === "brokers" || view === "community" || view === "settings") {
+    return view;
+  }
+  return "overview";
+}
+
 export default function BotControlCenter({
   initialEmail,
-  canTrade = true,
-  isAdmin = false,
-  isSuperAdmin = false,
-}: WorkspaceProps) {
-  const supabase = useMemo(() => createClient(), []);
+  initialRole,
+  initialTier,
+  canTrade,
+  isAdmin,
+  isSuperAdmin,
+}: Props) {
+  const supabase = createClient();
 
-  // Persistent Navigation & Global Settings
   const [section, setSection] = useState<NavSection>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  // Persisted global settings + data feed + enabled strategies
   const [settings, setSettings] = useState<UserSettingsState>(DEFAULT_SETTINGS);
+  const [feedSource, setFeedSource] = useState<RequestedFeedSource>("auto");
+  const [enabledStrategies, setEnabledStrategies] = useState<string[]>(
+    STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id)
+  );
+  const [bots, setBots] = useState<ManagedBot[]>(INITIAL_BOTS);
   const [shieldLocked, setShieldLocked] = useState(false);
-  const [webhookToken, setWebhookToken] = useState("loading...");
-  const [origin, setOrigin] = useState("https://dashpredy-app.vercel.app");
 
-  // Live Broker Snapshot
-  const [bybit, setBybit] = useState<BybitSyncState | null>(null);
+  // Broker & Account telemetry
+  const [broker, setBroker] = useState<BrokerSnapshot | null>(null);
   const [syncing, setSyncing] = useState(false);
-
-  // Saved Per-User Brokers & Community
-  const [savedAccounts, setSavedAccounts] = useState<SavedAccountRow[]>([]);
+  const [accounts, setAccounts] = useState<BrokerAccountRow[]>([]);
+  const [approvals, setApprovals] = useState<TradeApprovalRow[]>([]);
+  const [customStrategies, setCustomStrategies] = useState<CustomStrategyRow[]>([]);
+  const [watchlist, setWatchlist] = useState<Record<string, WatchlistRow>>({});
   const [members, setMembers] = useState<CommunityMemberRow[]>([]);
+  const [paywallEnabled, setPaywallEnabled] = useState(true);
+
+  // Charts state
+  const [market, setMarket] = useState<MarketInstrument>(MARKETS[0]);
+  const [timeframe, setTimeframe] = useState<TimeframeId>("15");
+  const [livePrice, setLivePrice] = useState(0);
+  const [showEmaOverlay, setShowEmaOverlay] = useState(true);
+  const [chartStrategyId, setChartStrategyId] = useState<string>("all");
+
+  // Watchlist & Signals state
+  const [scanSignals, setScanSignals] = useState<AiScanSignal[]>([]);
+  const [scanning, setScanning] = useState(false);
+  const [scanTf, setScanTf] = useState<string>("15");
+  const [scanAiMode, setScanAiMode] = useState<string>("a_plus");
+  const [watchlistGroup, setWatchlistGroup] = useState<"ALL" | AssetGroup>("ALL");
+  const [watchlistStrategyFilter, setWatchlistStrategyFilter] = useState<string>("all");
+  const [watchlistQuery, setWatchlistQuery] = useState("");
+  const [editingSignal, setEditingSignal] = useState<{
+    symbol: string;
+    side: "BUY" | "SELL";
+    entry: number;
+    sl: number;
+    tp: number;
+  } | null>(null);
+
+  // Inline SL/TP editing for open positions & approvals
+  const [editingPos, setEditingPos] = useState<{ symbol: string; sl: string; tp: string } | null>(null);
+  const [approvalEdits, setApprovalEdits] = useState<
+    Record<string, { sl: string; tp: string; qty: string }>
+  >({});
+
+  // Bots & Strategies sub-tab + filter + Visual Rule Builder state
+  const [botsTab, setBotsTab] = useState<BotsSubTab>("bots");
+  const [strategyCatFilter, setStrategyCatFilter] = useState<string>("ALL");
+  const [strategySearch, setStrategySearch] = useState("");
+
+  const [csName, setCsName] = useState("");
+  const [csBaseEngine, setCsBaseEngine] = useState<string>("smc_sweep");
+  const [csTrendFilter, setCsTrendFilter] = useState<"ema_20_50" | "htf_4h_bias" | "none">("ema_20_50");
+  const [csSessionFilter, setCsSessionFilter] = useState<"all" | "london_ny" | "asia_sweep">("all");
+  const [csTf, setCsTf] = useState("15m");
+  const [csSymbols, setCsSymbols] = useState<string[]>(["BTCUSDT", "ETHUSDT", "SOLUSDT", "XAUUSD"]);
+  const [csSlAtr, setCsSlAtr] = useState("1.5");
+  const [csRR, setCsRR] = useState("2.5");
+  const [csMinConf, setCsMinConf] = useState("75");
+  const [csMode, setCsMode] = useState<BotDispatchMode>("inherit");
+  const [csNotes, setCsNotes] = useState("");
+  const [compilingRule, setCompilingRule] = useState(false);
+
+  // Backtest state
+  const [btSymbol, setBtSymbol] = useState("BTCUSDT");
+  const [btStrategy, setBtStrategy] = useState("all");
+  const [btTf, setBtTf] = useState("60");
+  const [btAiMode, setBtAiMode] = useState("a_plus");
+  const [btRR, setBtRR] = useState("2.5");
+  const [btRunning, setBtRunning] = useState(false);
+  const [btResult, setBtResult] = useState<BacktestResult | null>(null);
+
+  // Broker connect state
+  const [brokerCatFilter, setBrokerCatFilter] = useState<string>("ALL");
   const [newBrokerType, setNewBrokerType] = useState("BYBIT");
   const [newBrokerEnv, setNewBrokerEnv] = useState("DEMO");
   const [newBrokerLabel, setNewBrokerLabel] = useState("");
@@ -281,90 +412,77 @@ export default function BotControlCenter({
   const [newMaxRiskUsd, setNewMaxRiskUsd] = useState("1000");
   const [savingBroker, setSavingBroker] = useState(false);
 
-  // Watchlist, Signals, Bots & Approvals
-  const [watchlist, setWatchlist] = useState<Record<string, WatchlistRow>>({});
-  const [scanSignals, setScanSignals] = useState<AiScanSignal[]>([]);
-  const [scanning, setScanning] = useState(false);
-  const [scanTf, setScanTf] = useState<"5" | "15" | "60" | "240">("15");
-  const [scanAiMode, setScanAiMode] = useState<"a_plus" | "moderate" | "off">("a_plus");
-  const [bots, setBots] = useState<ManagedBot[]>(INITIAL_BOTS);
-  const [approvals, setApprovals] = useState<TradeApprovalRow[]>([]);
-  const [approvalEdits, setApprovalEdits] = useState<
-    Record<string, { sl: string; tp: string; qty: string }>
-  >({});
-  const [customStrategies, setCustomStrategies] = useState<CustomStrategyRow[]>([]);
-
-  // Inline Edit Modal for Watchlist / Signal / Open Position Stops
-  const [editingSignal, setEditingSignal] = useState<{
-    symbol: string;
-    side: "BUY" | "SELL";
-    entry: number;
-    sl: number;
-    tp: number;
-  } | null>(null);
-
-  const [editingPos, setEditingPos] = useState<{
-    symbol: string;
-    sl: string;
-    tp: string;
-  } | null>(null);
-
-  // Terminal Chart State
-  const [market, setMarket] = useState<MarketInstrument>(MARKETS[0]);
-  const [timeframe, setTimeframe] = useState<TimeframeId>("15");
-  const [livePrice, setLivePrice] = useState<number>(0);
-
-  // Custom Strategy Form
-  const [csName, setCsName] = useState("");
-  const [csPrompt, setCsPrompt] = useState("");
-  const [csTimeframe, setCsTimeframe] = useState("15m");
-  const [csDispatch, setCsDispatch] = useState<DispatchMode>("approve");
-  const [csSaving, setCsSaving] = useState(false);
-
-  // Backtest
-  const [btSymbol, setBtSymbol] = useState("BTCUSDT");
-  const [btStrategy, setBtStrategy] = useState("all");
-  const [btAiMode, setBtAiMode] = useState("a_plus");
-  const [btLoading, setBtLoading] = useState(false);
-  const [btResult, setBtResult] = useState<BacktestResult | null>(null);
-
   const didInitRef = useRef(false);
 
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setOrigin(window.location.origin);
-      const savedNav = window.sessionStorage.getItem("dp_active_section") as NavSection | null;
-      if (savedNav) setSection(savedNav);
-    }
-  }, []);
-
-  const selectNav = (id: NavSection) => {
-    setSection(id);
+  const selectNav = (next: NavSection) => {
+    setSection(next);
     setMobileMenuOpen(false);
-    if (typeof window !== "undefined") {
-      window.sessionStorage.setItem("dp_active_section", id);
-    }
   };
 
-  const fmtUsd = (n: number | undefined | null) => {
-    if (settings.hide_balances) return "••••••";
-    return Number(n || 0).toLocaleString("en-US", {
-      style: "currency",
-      currency: "USD",
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
-  };
+  // Market dropdown options (44 pairs grouped cleanly)
+  const marketSelectOptions = useMemo(
+    () =>
+      MARKETS.map((m) => ({
+        value: m.symbol,
+        label: m.symbol,
+        subtitle: m.label,
+        group: m.group,
+        badge: m.assetClass === "CRYPTO" ? "CRYPTO" : "FX/CFD",
+        badgeTone: (m.assetClass === "CRYPTO" ? "blue" : "amber") as "blue" | "amber",
+      })),
+    []
+  );
+
+  const strategySelectOptions = useMemo(
+    () => [
+      {
+        value: "all",
+        label: `All Enabled Strategies (${enabledStrategies.length + customStrategies.filter((c) => c.is_active).length})`,
+        subtitle: "Evaluates every active strategy & custom rule together",
+        badge: "ALL",
+        badgeTone: "blue" as const,
+      },
+      ...STRATEGY_CATALOG.map((s) => ({
+        value: s.id,
+        label: s.name,
+        subtitle: `${s.timeframe} · ${s.bestFor}`,
+        group: s.category,
+        badge: `${s.defaultRR}R`,
+        badgeTone: "neutral" as const,
+      })),
+    ],
+    [enabledStrategies.length, customStrategies]
+  );
+
+  const brokerSelectOptions = useMemo(
+    () =>
+      SUPPORTED_BROKERS.map((b) => ({
+        value: b.id,
+        label: b.name,
+        subtitle: b.mode,
+        group: b.category,
+        badge: b.status === "Local Docker Only" ? "DOCKER" : b.status === "EA Bridge Ready" ? "EA" : "API",
+        badgeTone: (b.status === "Local Docker Only"
+          ? "amber"
+          : b.status === "EA Bridge Ready"
+          ? "blue"
+          : "emerald") as "amber" | "blue" | "emerald",
+      })),
+    []
+  );
 
   const syncBroker = useCallback(async (silent = false) => {
     setSyncing(true);
     try {
       const res = await fetch("/api/bybit/sync", { cache: "no-store" });
-      const data: BybitSyncState = await res.json();
-      setBybit(data);
-      if (!data.ok && !silent && data.error) toast.error(data.error);
+      const data: BrokerSnapshot = await res.json();
+      setBroker(data);
+      if (!silent) {
+        if (data.connected) toast.success(`Synced ${data.accountLabel || "broker"}`);
+        else toast.info("No broker connected yet. Add one under Brokers.");
+      }
     } catch {
-      if (!silent) toast.error("Could not sync broker state");
+      if (!silent) toast.error("Failed to sync broker account");
     } finally {
       setSyncing(false);
     }
@@ -372,83 +490,118 @@ export default function BotControlCenter({
 
   const loadWorkspaceState = useCallback(async () => {
     try {
-      const [setRes, wlRes, acctRes, appRes, stratRes, commRes] = await Promise.all([
+      const [setRes, accRes, appRes, stratRes, wlRes, commRes] = await Promise.all([
         fetch("/api/settings", { cache: "no-store" }),
-        fetch("/api/watchlist", { cache: "no-store" }),
         fetch("/api/accounts", { cache: "no-store" }),
         fetch("/api/approvals", { cache: "no-store" }),
         fetch("/api/strategies/compile", { cache: "no-store" }),
-        fetch("/api/community", { cache: "no-store" }),
+        fetch("/api/watchlist", { cache: "no-store" }),
+        isAdmin ? fetch("/api/community", { cache: "no-store" }) : Promise.resolve(null),
       ]);
-      const [setJ, wlJ, acctJ, appJ, stratJ, commJ] = await Promise.all([
+
+      const [setJ, accJ, appJ, stratJ, wlJ] = await Promise.all([
         setRes.json(),
-        wlRes.json(),
-        acctRes.json(),
+        accRes.json(),
         appRes.json(),
         stratRes.json(),
-        commRes.json(),
+        wlRes.json(),
       ]);
 
       if (setJ.ok && setJ.settings) {
-        setSettings((prev) => ({ ...prev, ...setJ.settings }));
-        if (setJ.settings.bot_states && typeof setJ.settings.bot_states === "object") {
-          setBots((prev) =>
-            prev.map((b) => ({
-              ...b,
-              ...(setJ.settings.bot_states[b.id] || {}),
-            }))
-          );
+        const s = { ...DEFAULT_SETTINGS, ...setJ.settings };
+        setSettings(s);
+        const bs = (setJ.settings.bot_states || {}) as Record<string, unknown>;
+        if (typeof bs._feedSource === "string") {
+          setFeedSource(bs._feedSource as RequestedFeedSource);
+        }
+        if (Array.isArray(bs._enabledStrategies) && bs._enabledStrategies.length > 0) {
+          setEnabledStrategies(bs._enabledStrategies.map(String));
+        }
+        if (typeof bs._paywallEnabled === "boolean") {
+          setPaywallEnabled(bs._paywallEnabled);
+        }
+        setBots((prev) =>
+          prev.map((b) => {
+            const saved = bs[b.id] as { state?: BotState; dispatchMode?: BotDispatchMode } | undefined;
+            return saved
+              ? {
+                  ...b,
+                  state: saved.state || b.state,
+                  dispatchMode: saved.dispatchMode || "inherit",
+                }
+              : b;
+          })
+        );
+        if (!didInitRef.current && s.default_view) {
+          setSection(normalizeSection(s.default_view));
         }
       }
+      if (accJ.ok) setAccounts(accJ.accounts || []);
+      if (appJ.ok) setApprovals(appJ.approvals || []);
+      if (stratJ.ok) setCustomStrategies(stratJ.strategies || []);
       if (wlJ.ok && Array.isArray(wlJ.items)) {
         const map: Record<string, WatchlistRow> = {};
         for (const row of wlJ.items) map[row.symbol] = row;
         setWatchlist(map);
       }
-      if (acctJ.ok) setSavedAccounts(acctJ.accounts || []);
-      if (appJ.ok) setApprovals(appJ.approvals || []);
-      if (stratJ.ok) setCustomStrategies(stratJ.strategies || []);
-      if (commJ.ok) setMembers(commJ.members || []);
-
-      const {
-        data: { user },
-      } = await supabase.auth.getUser();
-      if (user) {
-        const { data: wh } = await supabase
-          .from("webhook_endpoints")
-          .select("endpoint_token")
-          .eq("user_id", user.id)
-          .limit(1)
-          .maybeSingle();
-        if (wh?.endpoint_token) setWebhookToken(wh.endpoint_token);
+      if (commRes) {
+        const commJ = await commRes.json();
+        if (commJ.ok) setMembers(commJ.members || []);
       }
     } catch {}
-  }, [supabase]);
+  }, [isAdmin]);
+
+  const activeScanSymbols = useMemo(() => {
+    const pool =
+      watchlistGroup === "ALL"
+        ? MARKETS
+        : MARKETS.filter((m) => m.group === watchlistGroup);
+    return pool.slice(0, 20).map((m) => m.symbol);
+  }, [watchlistGroup]);
 
   const runLiveScan = useCallback(
-    async (silent = false) => {
+    async (silent = false, overrideSymbols?: string[]) => {
       setScanning(true);
       try {
         const res = await fetch("/api/ai/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
-            symbols: MARKETS.map((m) => m.symbol),
+            symbols: overrideSymbols || activeScanSymbols,
             timeframe: scanTf,
             aiMode: scanAiMode,
             targetRR: settings.default_rr || 2.5,
+            strategyId: watchlistStrategyFilter,
+            enabledStrategies,
+            feedSource,
           }),
         });
         const data = await res.json();
         if (data.ok) {
           setScanSignals(data.signals || []);
-          if (!silent) toast.success(`Updated ${data.signals?.length || 0} market pairs`);
+          if (!silent) {
+            toast.success(
+              `Scanned ${data.signals?.length || 0} pairs across ${
+                watchlistStrategyFilter === "all"
+                  ? `${enabledStrategies.length} strategies`
+                  : "selected strategy"
+              }`
+            );
+          }
         }
       } finally {
         setScanning(false);
       }
     },
-    [scanTf, scanAiMode, settings.default_rr]
+    [
+      activeScanSymbols,
+      scanTf,
+      scanAiMode,
+      settings.default_rr,
+      watchlistStrategyFilter,
+      enabledStrategies,
+      feedSource,
+    ]
   );
 
   useEffect(() => {
@@ -465,9 +618,31 @@ export default function BotControlCenter({
     }
   }, [runLiveScan]);
 
-  const persistSettings = async (next: UserSettingsState, extraBotStates?: Record<string, unknown>) => {
-    const payload: Record<string, unknown> = { ...next };
-    if (extraBotStates) payload.bot_states = extraBotStates;
+  const buildBotStatesBlob = (
+    botList: ManagedBot[],
+    nextFeed: RequestedFeedSource = feedSource,
+    nextStrats: string[] = enabledStrategies,
+    nextPaywall: boolean = paywallEnabled
+  ) => {
+    const blob: Record<string, unknown> = {
+      _feedSource: nextFeed,
+      _enabledStrategies: nextStrats,
+      _paywallEnabled: nextPaywall,
+    };
+    for (const b of botList) {
+      blob[b.id] = { state: b.state, dispatchMode: b.dispatchMode };
+    }
+    return blob;
+  };
+
+  const persistSettings = async (
+    next: UserSettingsState,
+    customBlob?: Record<string, unknown>
+  ) => {
+    const payload: Record<string, unknown> = {
+      ...next,
+      bot_states: customBlob || buildBotStatesBlob(bots),
+    };
     await fetch("/api/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
@@ -478,15 +653,28 @@ export default function BotControlCenter({
   const updateBotConfig = async (id: string, patch: Partial<ManagedBot>) => {
     const nextBots = bots.map((b) => (b.id === id ? { ...b, ...patch } : b));
     setBots(nextBots);
-    const stateMap: Record<string, { state: BotState; dispatchMode: DispatchMode }> = {};
-    for (const b of nextBots) stateMap[b.id] = { state: b.state, dispatchMode: b.dispatchMode };
-    await persistSettings(settings, stateMap);
+    await persistSettings(settings, buildBotStatesBlob(nextBots));
     toast.success("Bot configuration saved");
   };
 
+  const toggleStrategyActive = async (strategyId: string, nextOn: boolean) => {
+    const nextList = nextOn
+      ? Array.from(new Set([...enabledStrategies, strategyId]))
+      : enabledStrategies.filter((id) => id !== strategyId);
+    setEnabledStrategies(nextList);
+    await persistSettings(settings, buildBotStatesBlob(bots, feedSource, nextList));
+    toast.success(nextOn ? "Strategy enabled in scanner" : "Strategy disabled");
+  };
+
+  const handleFeedSourceChange = async (nextFeed: RequestedFeedSource) => {
+    setFeedSource(nextFeed);
+    await persistSettings(settings, buildBotStatesBlob(bots, nextFeed));
+    toast.success(`Market feed set to ${DATA_FEED_SOURCES.find((f) => f.id === nextFeed)?.label || nextFeed}`);
+  };
+
   const upsertWatchlistSymbol = async (symbol: string, patch: Partial<WatchlistRow>) => {
-    const current = watchlist[symbol] || { symbol, routing_mode: "approve" as const };
-    const merged = { ...current, ...patch };
+    const current: WatchlistRow = watchlist[symbol] || { symbol, routing_mode: "inherit" };
+    const merged: WatchlistRow = { ...current, ...patch };
     setWatchlist((prev) => ({ ...prev, [symbol]: merged }));
     const res = await fetch("/api/watchlist", {
       method: "POST",
@@ -502,7 +690,28 @@ export default function BotControlCenter({
       }),
     });
     const data = await res.json();
-    if (!data.ok) toast.error(data.error || "Could not save watchlist override");
+    if (!data.ok) toast.error(data.error || "Could not save watchlist setting");
+  };
+
+  const resetAllOverridesToGlobal = async () => {
+    // 1. Reset all Watchlist rows to inherit
+    const nextWl: Record<string, WatchlistRow> = {};
+    for (const [sym, row] of Object.entries(watchlist)) {
+      nextWl[sym] = { ...row, routing_mode: "inherit" };
+    }
+    setWatchlist(nextWl);
+    // 2. Reset all Bots to inherit
+    const nextBots = bots.map((b) => ({ ...b, dispatchMode: "inherit" as BotDispatchMode }));
+    setBots(nextBots);
+    await Promise.all([
+      fetch("/api/watchlist", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ resetAllToGlobal: true }),
+      }),
+      persistSettings(settings, buildBotStatesBlob(nextBots)),
+    ]);
+    toast.success(`All Watchlist pairs & Bots now follow Global (${formatGlobalMode(settings.bot_submission_mode)})`);
   };
 
   const removeWatchlistSymbol = async (symbol: string) => {
@@ -634,7 +843,7 @@ export default function BotControlCenter({
       });
       const data = await res.json();
       if (!data.ok) return toast.error(data.error || "Could not connect broker");
-      toast.success("Broker API key encrypted and connected");
+      toast.success("Broker credentials encrypted and connected");
       setNewBrokerLabel("");
       setNewApiKey("");
       setNewApiSecret("");
@@ -657,91 +866,142 @@ export default function BotControlCenter({
     });
     const data = await res.json();
     if (data.ok) {
-      toast.success("Permission updated");
+      toast.success("Broker permission updated");
       loadWorkspaceState();
+    } else {
+      toast.error(data.error || "Update failed");
     }
-  };
-
-  const updateCommunityMember = async (
-    memberId: string,
-    patch: { communityAccess?: string; role?: string }
-  ) => {
-    const res = await fetch("/api/community", {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ memberId, ...patch }),
-    });
-    const data = await res.json();
-    if (!data.ok) return toast.error(data.error || "Update failed");
-    toast.success("Member permissions updated");
-    loadWorkspaceState();
   };
 
   const createCustomStrategy = async (e: React.FormEvent) => {
     e.preventDefault();
-    setCsSaving(true);
+    if (!csName.trim()) {
+      toast.error("Give your strategy rule a name first.");
+      return;
+    }
+    setCompilingRule(true);
     try {
       const res = await fetch("/api/strategies/compile", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           name: csName,
-          descriptionPrompt: csPrompt,
-          timeframe: csTimeframe,
-          rrRatio: settings.default_rr || 2.5,
-          dispatchMode: csDispatch,
+          baseEngine: csBaseEngine,
+          trendFilter: csTrendFilter,
+          sessionFilter: csSessionFilter,
+          slMultiplierAtr: Number(csSlAtr || 1.5),
+          rrRatio: Number(csRR || 2.5),
+          minAiConfidence: Number(csMinConf || 75),
+          timeframe: csTf,
+          dispatchMode: csMode,
+          symbols: csSymbols.length ? csSymbols : ["BTCUSDT", "ETHUSDT"],
+          descriptionPrompt: csNotes,
         }),
       });
       const data = await res.json();
-      if (!data.ok) return toast.error(data.error || "Could not create strategy");
-      toast.success(`Created "${data.strategy.name}"`);
+      if (!data.ok) return toast.error(data.error || "Could not save strategy rule");
+      toast.success(`"${csName}" is now active in the live AI Scanner!`);
       setCsName("");
-      setCsPrompt("");
-      loadWorkspaceState();
+      setCsNotes("");
+      await loadWorkspaceState();
+      runLiveScan(true);
     } finally {
-      setCsSaving(false);
+      setCompilingRule(false);
     }
   };
 
-  const runBacktest = async () => {
-    setBtLoading(true);
+  const toggleCustomStrategy = async (id: string, isActive: boolean) => {
+    await fetch("/api/strategies/compile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, isActive }),
+    });
+    toast.success(isActive ? "Custom rule active in AI engine" : "Custom rule paused");
+    loadWorkspaceState();
+  };
+
+  const updateCustomStrategyMode = async (id: string, dispatchMode: BotDispatchMode) => {
+    await fetch("/api/strategies/compile", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id, dispatchMode }),
+    });
+    toast.success("Rule execution mode updated");
+    loadWorkspaceState();
+  };
+
+  const deleteCustomStrategy = async (id: string) => {
+    await fetch(`/api/strategies/compile?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+    toast.success("Strategy rule removed");
+    loadWorkspaceState();
+  };
+
+  const runBacktest = async (overrideStrategy?: string) => {
+    const stratToUse = overrideStrategy || btStrategy;
+    if (overrideStrategy) setBtStrategy(overrideStrategy);
+    setBtRunning(true);
     try {
       const res = await fetch("/api/backtest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           symbol: btSymbol,
-          timeframe: "60",
-          strategy: btStrategy,
+          strategy: stratToUse,
+          timeframe: btTf,
           aiMode: btAiMode,
-          riskPct: settings.default_risk_pct || 0.5,
-          rr: settings.default_rr || 2.5,
-          initialBalance: 100000,
+          rrRatio: Number(btRR || 2.5),
+          riskPct: (settings.default_risk_pct || 0.5) / 100,
+          feedSource,
         }),
       });
-      const data = await res.json();
-      if (!data.ok) return toast.error(data.error || "Backtest failed");
+      const data: BacktestResult = await res.json();
+      if (!data.ok) {
+        toast.error((data as unknown as { error?: string }).error || "Backtest failed");
+        return;
+      }
       setBtResult(data);
     } finally {
-      setBtLoading(false);
+      setBtRunning(false);
     }
   };
 
-  const isConnected = Boolean(bybit?.connected);
-  const equityVal = bybit?.usdtBalance || bybit?.totalEquity || 0;
-  const openCount = bybit?.positions?.length || 0;
+  const updateMemberAccess = async (
+    userId: string,
+    patch: { communityAccess?: string; role?: string }
+  ) => {
+    const res = await fetch("/api/community", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ userId, ...patch }),
+    });
+    const data = await res.json();
+    if (!data.ok) return toast.error(data.error || "Update failed");
+    toast.success("Member permission updated");
+    loadWorkspaceState();
+  };
+
+  const fmtUsd = (n?: number) => {
+    if (settings.hide_balances) return "••••••";
+    return Number(n || 0).toLocaleString("en-US", { style: "currency", currency: "USD" });
+  };
+
+  const isConnected = Boolean(broker?.connected);
+  const equityVal = broker?.usdtBalance || broker?.totalEquity || 0;
+  const openCount = broker?.positions?.length || 0;
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
   const activeBotsCount = bots.filter((b) => b.state === "active").length;
+  const globalModeLabel = formatGlobalMode(settings.bot_submission_mode);
+
   const dailyLossPct =
-    isConnected && (bybit?.totalEquity || 0) > 0 && (bybit?.unrealisedPnl || 0) < 0
-      ? (Math.abs(bybit?.unrealisedPnl || 0) / (bybit?.totalEquity || 1)) * 100
+    isConnected && (broker?.totalEquity || 0) > 0 && (broker?.unrealisedPnl || 0) < 0
+      ? (Math.abs(broker?.unrealisedPnl || 0) / (broker?.totalEquity || 1)) * 100
       : 0;
   const dailySafePct = Math.max(
     0,
     100 - Math.min(100, (dailyLossPct / Math.max(0.1, settings.daily_loss_limit_pct)) * 100)
   );
 
-  const chartPositions: ChartPositionOverlay[] = (bybit?.positions || [])
+  const chartPositions: ChartPositionOverlay[] = (broker?.positions || [])
     .filter((p) => p.symbol === market.symbol)
     .map((p, idx) => ({
       id: `${p.symbol}-${idx}`,
@@ -751,6 +1011,35 @@ export default function BotControlCenter({
       sl_price: p.stopLoss,
       tp_price: p.takeProfit,
     }));
+
+  const watchlistOverrideCount = Object.values(watchlist).filter(
+    (w) => w.routing_mode && w.routing_mode !== "inherit"
+  ).length;
+  const botOverrideCount = bots.filter((b) => b.dispatchMode !== "inherit").length;
+
+  const filteredWatchlistSignals = useMemo(() => {
+    const q = watchlistQuery.trim().toLowerCase();
+    return scanSignals.filter((s) => {
+      if (q && !s.symbol.toLowerCase().includes(q) && !s.label.toLowerCase().includes(q) && !s.setup.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [scanSignals, watchlistQuery]);
+
+  const filteredStrategyCards = useMemo(() => {
+    const q = strategySearch.trim().toLowerCase();
+    return STRATEGY_CATALOG.filter((s) => {
+      if (strategyCatFilter !== "ALL" && s.category !== strategyCatFilter) return false;
+      if (q && !s.name.toLowerCase().includes(q) && !s.summary.toLowerCase().includes(q) && !s.bestFor.toLowerCase().includes(q)) {
+        return false;
+      }
+      return true;
+    });
+  }, [strategyCatFilter, strategySearch]);
+
+  const selectedPlaybook = STRATEGY_CATALOG.find((s) => s.id === csBaseEngine) || STRATEGY_CATALOG[0];
+  const selectedBrokerMeta = SUPPORTED_BROKERS.find((b) => b.id === newBrokerType) || SUPPORTED_BROKERS[0];
 
   const navGroups: {
     group: string;
@@ -771,8 +1060,8 @@ export default function BotControlCenter({
           badge: pendingApprovals.length ? String(pendingApprovals.length) : undefined,
         },
         {
-          id: "terminal",
-          label: "Terminal",
+          id: "charts",
+          label: "Charts",
           icon: CandlestickChart,
           badge: openCount ? String(openCount) : undefined,
         },
@@ -782,7 +1071,12 @@ export default function BotControlCenter({
     {
       group: "Automation",
       items: [
-        { id: "bots", label: "Bots", icon: Bot, badge: `${activeBotsCount} ON` },
+        {
+          id: "bots",
+          label: "Bots & Strategies",
+          icon: Bot,
+          badge: `${enabledStrategies.length}`,
+        },
         { id: "backtest", label: "Backtest", icon: FlaskConical },
       ],
     },
@@ -805,13 +1099,13 @@ export default function BotControlCenter({
     <section className="glass-panel rounded-2xl overflow-hidden">
       <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
         <h3 className="text-sm font-bold">Open Positions ({openCount})</h3>
-        <button
-          type="button"
+        <TactileButton
           onClick={() => syncBroker(false)}
-          className="text-xs font-semibold text-blue-600 dark:text-sky-400 cursor-pointer"
+          className="text-xs font-semibold text-blue-600 dark:text-sky-400 cursor-pointer inline-flex items-center gap-1"
         >
+          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
           Refresh
-        </button>
+        </TactileButton>
       </div>
       <div className="overflow-x-auto">
         <table className="w-full text-xs font-mono tabular-nums">
@@ -828,36 +1122,97 @@ export default function BotControlCenter({
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border)]">
-            {!bybit?.positions?.length ? (
+            {!broker?.positions?.length ? (
               <tr>
                 <td colSpan={8} className="px-5 py-7 text-center font-sans text-xs text-[var(--text-muted)]">
                   {isConnected
                     ? "No open positions right now."
-                    : "Connect your broker API key under Brokers to view and manage live positions."}
+                    : "Connect your broker account under Brokers to view and manage live positions."}
                 </td>
               </tr>
             ) : (
-              bybit.positions.map((p) => (
-                <tr key={`${p.symbol}-${p.side}`}>
-                  <td className="px-5 py-3.5 font-bold">{p.symbol}</td>
-                  <td
-                    className={`px-4 py-3.5 font-bold ${
-                      p.side === "BUY"
-                        ? "text-emerald-600 dark:text-emerald-400"
-                        : "text-rose-600 dark:text-rose-400"
-                    }`}
-                  >
-                    {p.side}
+              broker.positions.map((p) => (
+                <tr key={p.symbol} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors">
+                  <td className="px-5 py-3.5 font-bold">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const found = MARKETS.find((m) => m.symbol === p.symbol);
+                        if (found) setMarket(found);
+                        selectNav("charts");
+                      }}
+                      className="hover:text-blue-500 cursor-pointer"
+                    >
+                      {p.symbol}
+                    </button>
+                  </td>
+                  <td className="px-4 py-3.5">
+                    <span
+                      className={`font-bold ${
+                        p.side === "BUY"
+                          ? "text-emerald-600 dark:text-emerald-400"
+                          : "text-rose-600 dark:text-rose-400"
+                      }`}
+                    >
+                      {p.side}
+                    </span>
                   </td>
                   <td className="px-4 py-3.5 text-right">{p.size}</td>
                   <td className="px-4 py-3.5 text-right">{p.entryPrice}</td>
                   <td className="px-4 py-3.5 text-right">{p.markPrice}</td>
                   <td className="px-4 py-3.5 text-right">
-                    <span className="text-rose-600 dark:text-rose-400">{p.stopLoss || "—"}</span>
-                    {" / "}
-                    <span className="text-emerald-600 dark:text-emerald-400">
-                      {p.takeProfit || "—"}
-                    </span>
+                    {editingPos?.symbol === p.symbol ? (
+                      <div className="inline-flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          step="any"
+                          value={editingPos.sl}
+                          onChange={(e) => setEditingPos({ ...editingPos, sl: e.target.value })}
+                          placeholder="SL"
+                          className="w-20 h-7 rounded-lg bg-[var(--input-bg)] border border-rose-500/40 px-1.5 text-[11px]"
+                        />
+                        <input
+                          type="number"
+                          step="any"
+                          value={editingPos.tp}
+                          onChange={(e) => setEditingPos({ ...editingPos, tp: e.target.value })}
+                          placeholder="TP"
+                          className="w-20 h-7 rounded-lg bg-[var(--input-bg)] border border-emerald-500/40 px-1.5 text-[11px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={savePositionStops}
+                          className="h-7 px-2 rounded-lg bg-blue-600 text-white font-sans text-[11px] font-semibold cursor-pointer"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingPos(null)}
+                          className="h-7 px-1.5 rounded-lg glass-pill text-[11px] cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingPos({
+                            symbol: p.symbol,
+                            sl: p.stopLoss ? String(p.stopLoss) : "",
+                            tp: p.takeProfit ? String(p.takeProfit) : "",
+                          })
+                        }
+                        className="inline-flex items-center gap-1 hover:text-blue-500 cursor-pointer"
+                        title="Edit Stop Loss & Take Profit"
+                      >
+                        <span className="text-rose-500">{p.stopLoss || "—"}</span>
+                        <span className="text-[var(--text-subtle)]">/</span>
+                        <span className="text-emerald-500">{p.takeProfit || "—"}</span>
+                        <Edit3 className="w-3 h-3 ml-0.5 opacity-60" />
+                      </button>
+                    )}
                   </td>
                   <td
                     className={`px-4 py-3.5 text-right font-bold ${
@@ -866,34 +1221,22 @@ export default function BotControlCenter({
                         : "text-rose-600 dark:text-rose-400"
                     }`}
                   >
-                    {p.unrealisedPnl >= 0 ? "+" : ""}
-                    {fmtUsd(p.unrealisedPnl)}
+                    {settings.hide_balances
+                      ? "••••"
+                      : `${p.unrealisedPnl >= 0 ? "+" : ""}$${p.unrealisedPnl.toFixed(2)}`}
                   </td>
-                  <td className="px-5 py-3.5 text-right space-x-1.5 font-sans">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setEditingPos({
-                          symbol: p.symbol,
-                          sl: p.stopLoss ? String(p.stopLoss) : String(p.entryPrice),
-                          tp: p.takeProfit ? String(p.takeProfit) : "",
-                        })
-                      }
-                      className="px-2.5 py-1 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
-                    >
-                      Edit SL/TP
-                    </button>
+                  <td className="px-5 py-3.5 text-right font-sans space-x-1.5 whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => moveBreakeven(p)}
-                      className="px-2.5 py-1 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg glass-pill text-[11px] font-semibold hover:border-blue-500/40 cursor-pointer transition active:scale-95"
                     >
-                      Breakeven
+                      BE
                     </button>
                     <button
                       type="button"
                       onClick={() => closePosition(p)}
-                      className="px-2.5 py-1 rounded-lg bg-rose-500/15 text-rose-600 dark:text-rose-400 text-[11px] font-semibold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-rose-600/15 hover:bg-rose-600/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold cursor-pointer transition active:scale-95"
                     >
                       Close
                     </button>
@@ -909,53 +1252,62 @@ export default function BotControlCenter({
 
   const renderSidebar = () => (
     <div className="flex flex-col h-full">
-      {/* Clicking the DashPredy logo ALWAYS stays inside /app (Overview) — NEVER signs you out! */}
-      <div className="h-16 px-5 flex items-center justify-between border-b border-[var(--border)] shrink-0">
+      {/* Logo stays inside /app — NEVER logs out */}
+      <div className="h-16 px-4 flex items-center justify-between border-b border-[var(--border)] shrink-0">
         <button
           type="button"
           onClick={() => selectNav("overview")}
-          className="inline-flex items-center cursor-pointer text-left"
+          className="inline-flex items-center cursor-pointer text-left transition active:scale-95"
+          title="Return to Overview"
         >
-          <DashPredyLogo variant="full" size="sm" />
+          <DashPredyLogo size="sm" />
         </button>
         <button
           type="button"
           onClick={() => setMobileMenuOpen(false)}
-          className="lg:hidden p-1.5 rounded-lg text-[var(--text-muted)]"
-          aria-label="Close navigation"
+          className="lg:hidden p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
+      {/* Navigation */}
       <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-        {navGroups.map((g) => (
-          <div key={g.group}>
-            <div className="px-3 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-subtle)]">
-              {g.group}
+        {navGroups.map((grp) => (
+          <div key={grp.group}>
+            <div className="px-2.5 mb-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--text-subtle)]">
+              {grp.group}
             </div>
-            <div className="space-y-0.5">
-              {g.items.map((item) => {
+            <div className="space-y-1">
+              {grp.items.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.id;
                 return (
-                  <button
+                  <motion.button
                     key={item.id}
                     type="button"
+                    whileTap={{ scale: 0.98 }}
                     onClick={() => selectNav(item.id)}
-                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] font-medium transition cursor-pointer ${
+                    className={`relative w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] font-medium transition cursor-pointer ${
                       active
-                        ? "bg-blue-600 text-white shadow-sm"
+                        ? "text-white"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
                     }`}
                   >
-                    <span className="flex items-center gap-2.5">
+                    {active && (
+                      <motion.span
+                        layoutId="sidebar-active-pill"
+                        transition={{ type: "spring", stiffness: 480, damping: 36 }}
+                        className="absolute inset-0 rounded-xl bg-blue-600 shadow-md shadow-blue-600/25"
+                      />
+                    )}
+                    <span className="relative z-10 flex items-center gap-2.5">
                       <Icon className="w-4 h-4" />
                       {item.label}
                     </span>
                     {item.badge && (
                       <span
-                        className={`text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md ${
+                        className={`relative z-10 text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded-md ${
                           active
                             ? "bg-white/20 text-white"
                             : "bg-black/[0.05] dark:bg-white/[0.08]"
@@ -964,7 +1316,7 @@ export default function BotControlCenter({
                         {item.badge}
                       </span>
                     )}
-                  </button>
+                  </motion.button>
                 );
               })}
             </div>
@@ -972,35 +1324,43 @@ export default function BotControlCenter({
         ))}
       </nav>
 
-      {/* Active Broker Context Card */}
+      {/* Active Broker Context Card (Dynamic — no hardcoded broker branding) */}
       <div className="p-3 border-t border-[var(--border)] shrink-0">
-        <button
-          type="button"
+        <TactileButton
           onClick={() => selectNav("brokers")}
           className="w-full rounded-xl glass-pill p-3 text-left hover:border-blue-500/40 transition cursor-pointer"
         >
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2">
             <span className="text-[11px] font-semibold flex items-center gap-1.5 truncate">
               <span
                 className={`w-2 h-2 rounded-full shrink-0 ${
-                  isConnected ? "bg-emerald-500" : "bg-amber-400"
+                  isConnected ? "bg-emerald-500 shadow-[0_0_8px_#10b981]" : "bg-amber-400"
                 }`}
               />
-              <span className="truncate">{bybit?.accountLabel || "Connect Broker"}</span>
+              <span className="truncate">{broker?.accountLabel || "No Broker Connected"}</span>
             </span>
-            {bybit?.latencyMs && (
-              <span className="text-[10px] font-mono text-[var(--text-subtle)]">
-                {bybit.latencyMs}ms
+            {broker?.latencyMs && (
+              <span className="text-[10px] font-mono text-[var(--text-subtle)] shrink-0">
+                {broker.latencyMs}ms
               </span>
             )}
           </div>
           <div className="text-sm font-mono font-bold mt-1 tabular-nums">
-            {isConnected ? fmtUsd(bybit?.totalEquity) : "Not connected"}
+            {isConnected ? fmtUsd(broker?.totalEquity) : "Connect under Brokers"}
           </div>
-        </button>
+        </TactileButton>
       </div>
     </div>
   );
+
+  const pageTitle =
+    section === "watchlist"
+      ? "Watchlist & Signals"
+      : section === "bots"
+      ? "Bots & Strategies"
+      : section === "charts"
+      ? "Charts"
+      : section;
 
   return (
     <div className="min-h-dvh bg-[var(--canvas)] text-[var(--text-primary)] flex">
@@ -1010,17 +1370,28 @@ export default function BotControlCenter({
       </aside>
 
       {/* MOBILE DRAWER */}
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-sm"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-10 w-64 max-w-[85vw] glass-nav border-r h-full flex flex-col">
-            {renderSidebar()}
-          </aside>
-        </div>
-      )}
+      <AnimatePresence>
+        {mobileMenuOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden flex">
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              className="fixed inset-0 bg-slate-950/45 backdrop-blur-sm"
+              onClick={() => setMobileMenuOpen(false)}
+            />
+            <motion.aside
+              initial={{ x: -260 }}
+              animate={{ x: 0 }}
+              exit={{ x: -260 }}
+              transition={{ type: "spring", stiffness: 420, damping: 36 }}
+              className="relative z-10 w-64 max-w-[85vw] glass-nav border-r h-full flex flex-col"
+            >
+              {renderSidebar()}
+            </motion.aside>
+          </div>
+        )}
+      </AnimatePresence>
 
       {/* MAIN CONTENT */}
       <div className="flex-1 min-w-0 flex flex-col">
@@ -1030,19 +1401,39 @@ export default function BotControlCenter({
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-2 rounded-xl glass-pill"
+              className="lg:hidden p-2 rounded-xl glass-pill cursor-pointer"
               aria-label="Open menu"
             >
               <Menu className="w-4 h-4" />
             </button>
-            <h1 className="text-base font-bold capitalize truncate">
-              {section === "watchlist" ? "Watchlist & Signals" : section}
-            </h1>
+            <h1 className="text-base font-bold capitalize truncate">{pageTitle}</h1>
+            <button
+              type="button"
+              onClick={() => selectNav("settings")}
+              className={`hidden sm:inline-flex items-center gap-1.5 text-[11px] font-semibold px-2.5 py-1 rounded-full border cursor-pointer transition ${
+                settings.bot_submission_mode === "auto"
+                  ? "bg-emerald-500/12 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                  : settings.bot_submission_mode === "notify_only"
+                  ? "bg-slate-500/12 border-[var(--border)] text-[var(--text-muted)]"
+                  : "bg-amber-500/12 border-amber-500/30 text-amber-700 dark:text-amber-300"
+              }`}
+              title="Global execution mode (click to adjust in Settings)"
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  settings.bot_submission_mode === "auto"
+                    ? "bg-emerald-500"
+                    : settings.bot_submission_mode === "notify_only"
+                    ? "bg-slate-400"
+                    : "bg-amber-400"
+                }`}
+              />
+              Global: {globalModeLabel}
+            </button>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
+            <TactileButton
               onClick={() => {
                 const next = { ...settings, hide_balances: !settings.hide_balances };
                 setSettings(next);
@@ -1051,148 +1442,166 @@ export default function BotControlCenter({
               className="h-9 w-9 rounded-xl glass-pill flex items-center justify-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
               title="Toggle balance privacy"
             >
-              {settings.hide_balances ? (
-                <EyeOff className="w-4 h-4" />
-              ) : (
-                <Eye className="w-4 h-4" />
-              )}
-            </button>
+              {settings.hide_balances ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </TactileButton>
 
-            <button
-              type="button"
+            <TactileButton
               onClick={() => selectNav("settings")}
-              className="hidden sm:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl glass-pill text-xs font-semibold text-blue-700 dark:text-sky-300 cursor-pointer"
+              className="hidden md:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl glass-pill text-xs font-medium cursor-pointer"
+              title="Risk Guardrails"
             >
-              <ShieldCheck className="w-3.5 h-3.5" />
-              <span>{settings.prop_preset} · {settings.daily_loss_limit_pct}% Cap</span>
-            </button>
+              <Shield className="w-3.5 h-3.5 text-blue-500" />
+              <span className="font-mono">
+                {settings.prop_preset} · {settings.daily_loss_limit_pct}%
+              </span>
+            </TactileButton>
 
-            <button
-              type="button"
+            <TactileButton
               onClick={() => syncBroker(false)}
               disabled={syncing}
               className="h-9 px-3 rounded-xl glass-pill text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
               <span className="hidden sm:inline">Sync</span>
-            </button>
+            </TactileButton>
 
             <ThemeToggle />
 
-            <button
-              type="button"
+            {isAdmin && (
+              <Link
+                href="/admin"
+                className="hidden xl:inline-flex items-center h-9 px-3 rounded-xl bg-blue-600/12 text-blue-600 dark:text-sky-300 text-xs font-semibold hover:bg-blue-600/20 transition"
+              >
+                Admin
+              </Link>
+            )}
+
+            <TactileButton
               onClick={async () => {
                 await supabase.auth.signOut();
-                window.location.assign("/");
+                window.location.assign("/login");
               }}
-              className="h-9 px-3 rounded-xl glass-pill text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
-              title={`Signed in as ${initialEmail} — Click to sign out`}
+              className="h-9 px-3 rounded-xl glass-pill text-xs text-[var(--text-muted)] hover:text-rose-500 inline-flex items-center gap-1.5 cursor-pointer"
+              title="Sign Out"
             >
-              <span className="max-w-[125px] truncate hidden md:inline">{initialEmail}</span>
-              <LogOut className="w-3.5 h-3.5 text-[var(--text-muted)]" />
-            </button>
+              <span className="hidden md:inline max-w-[130px] truncate">{initialEmail}</span>
+              <LogOut className="w-3.5 h-3.5" />
+            </TactileButton>
           </div>
         </header>
 
-        <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-5 space-y-5">
-          {/* Broker Prompt Banner for Community Members with No Connected API Key */}
-          {bybit && !isConnected && (
-            <div className="glass-panel rounded-2xl p-4 border-blue-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs">
-                <span className="font-bold">No broker connected yet.</span>{" "}
-                <span className="text-[var(--text-muted)]">
-                  You can browse strategies, signals, and backtests freely. Connect your own API key under Brokers to enable live trading.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => selectNav("brokers")}
-                className="h-9 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
-              >
-                Connect Broker
-              </button>
-            </div>
-          )}
+        {/* BROKER SETUP BANNER (For community members without keys yet) */}
+        {!isConnected && (
+          <div className="bg-amber-500/10 border-b border-amber-500/25 px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-2 text-amber-800 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              You can view live markets and strategies right away. Connect your own broker API key under{" "}
+              <strong>Brokers</strong> to place or automate trades.
+            </span>
+            <TactileButton
+              onClick={() => selectNav("brokers")}
+              className="px-3 py-1 rounded-lg bg-amber-500 text-slate-950 font-semibold text-xs cursor-pointer"
+            >
+              Connect Broker
+            </TactileButton>
+          </div>
+        )}
 
+        <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-6 py-6 space-y-6">
           {/* ================= 1. OVERVIEW ================= */}
           {section === "overview" && (
-            <>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="glass-panel rounded-2xl p-4">
+            <AnimatedSection sectionKey="sec-overview" className="space-y-6">
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="glass-panel rounded-2xl p-5">
                   <div className="text-xs text-[var(--text-muted)]">Total Equity</div>
-                  <div className="text-2xl font-mono font-bold mt-1 tabular-nums">
-                    {isConnected ? fmtUsd(bybit?.totalEquity) : "$0.00"}
+                  <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
+                    {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
                   </div>
-                  <div className="text-[11px] font-mono text-[var(--text-subtle)] mt-0.5">
-                    Available: {isConnected ? fmtUsd(bybit?.usdtBalance) : "$0.00"}
+                  <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono">
+                    Available: {isConnected ? fmtUsd(broker?.availableBalance) : "—"}
                   </div>
                 </div>
 
-                <div className="glass-panel rounded-2xl p-4">
+                <div className="glass-panel rounded-2xl p-5">
                   <div className="text-xs text-[var(--text-muted)]">Floating P&amp;L</div>
                   <div
-                    className={`text-2xl font-mono font-bold mt-1 tabular-nums ${
-                      (bybit?.unrealisedPnl || 0) >= 0
+                    className={`text-2xl font-mono font-bold mt-1.5 tabular-nums ${
+                      (broker?.unrealisedPnl || 0) >= 0
                         ? "text-emerald-600 dark:text-emerald-400"
                         : "text-rose-600 dark:text-rose-400"
                     }`}
                   >
-                    {(bybit?.unrealisedPnl || 0) >= 0 ? "+" : ""}
-                    {fmtUsd(bybit?.unrealisedPnl || 0)}
+                    {isConnected
+                      ? settings.hide_balances
+                        ? "••••"
+                        : `${(broker?.unrealisedPnl || 0) >= 0 ? "+" : ""}$${Number(
+                            broker?.unrealisedPnl || 0
+                          ).toFixed(2)}`
+                      : "—"}
                   </div>
-                  <div className="text-[11px] text-[var(--text-subtle)] mt-0.5">
+                  <div className="text-xs text-[var(--text-subtle)] mt-1">
                     {openCount} open position{openCount === 1 ? "" : "s"}
                   </div>
                 </div>
 
-                <div className="glass-panel rounded-2xl p-4">
-                  <div className="text-xs text-[var(--text-muted)]">Active Bots</div>
-                  <div className="text-2xl font-mono font-bold mt-1">
+                <div className="glass-panel rounded-2xl p-5">
+                  <div className="text-xs text-[var(--text-muted)]">Active Automation</div>
+                  <div className="text-2xl font-mono font-bold mt-1.5">
                     {activeBotsCount}{" "}
                     <span className="text-xs font-sans font-normal text-[var(--text-muted)]">
-                      running
+                      bots · {enabledStrategies.length} strategies
                     </span>
                   </div>
-                  <div className="text-[11px] text-[var(--text-subtle)] mt-0.5">
-                    Default: {settings.bot_submission_mode === "auto" ? "Auto-Trade" : "Ask Permission"}
+                  <div className="text-xs text-[var(--text-subtle)] mt-1">
+                    Global mode: <strong>{globalModeLabel}</strong>
                   </div>
                 </div>
 
-                <div className="glass-panel rounded-2xl p-4">
-                  <div className="text-xs text-[var(--text-muted)]">Daily Loss Headroom</div>
-                  <div className="text-2xl font-mono font-bold text-emerald-600 dark:text-emerald-400 mt-1">
-                    {dailySafePct.toFixed(0)}%
+                <div className="glass-panel rounded-2xl p-5">
+                  <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                    <span>Daily Loss Headroom</span>
+                    <span className="font-mono">{dailySafePct.toFixed(0)}%</span>
                   </div>
-                  <div className="text-[11px] text-[var(--text-subtle)] mt-0.5">
-                    {dailyLossPct.toFixed(2)}% / {settings.daily_loss_limit_pct}% limit
+                  <div className="w-full h-2 rounded-full bg-black/10 dark:bg-white/10 mt-3 overflow-hidden">
+                    <div
+                      className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                      style={{ width: `${dailySafePct}%` }}
+                    />
+                  </div>
+                  <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono">
+                    Cap: {settings.daily_loss_limit_pct}% / ${settings.daily_loss_limit_usd}
                   </div>
                 </div>
               </div>
 
-              {/* Pending Approvals Queue with Inline Editable SL / TP / Qty */}
-              <section className="glass-panel rounded-2xl p-5 space-y-3">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-bold flex items-center gap-2">
-                    <Bell className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                    Pending Signal Approvals ({pendingApprovals.length})
-                  </h2>
-                  <button
-                    type="button"
+              {/* Pending Signal Approvals (Editable SL/TP/Qty before execution) */}
+              <section className="glass-panel rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-sm font-bold flex items-center gap-2">
+                      <Bell className="w-4 h-4 text-blue-500" />
+                      Pending Signal Approvals ({pendingApprovals.length})
+                    </h2>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Adjust Stop Loss, Take Profit, or Lot Size inline before approving any queued setup.
+                    </p>
+                  </div>
+                  <TactileButton
                     onClick={() => selectNav("watchlist")}
-                    className="text-xs font-semibold text-blue-600 dark:text-sky-400 cursor-pointer"
+                    className="h-8 px-3 rounded-xl glass-pill text-xs font-semibold cursor-pointer"
                   >
-                    Open Watchlist &amp; Signals →
-                  </button>
+                    Open Watchlist &amp; Signals
+                  </TactileButton>
                 </div>
 
                 {pendingApprovals.length === 0 ? (
-                  <p className="text-xs text-[var(--text-muted)]">
-                    No setups awaiting manual confirmation right now.
-                  </p>
+                  <div className="text-xs text-[var(--text-muted)] py-3">
+                    No setups awaiting confirmation right now.
+                  </div>
                 ) : (
-                  <div className="space-y-2.5">
+                  <div className="space-y-3">
                     {pendingApprovals.map((item) => {
-                      const edit = approvalEdits[item.id] || {
+                      const ed = approvalEdits[item.id] || {
                         sl: String(item.sl_price),
                         tp: String(item.tp_price),
                         qty: "",
@@ -1200,90 +1609,79 @@ export default function BotControlCenter({
                       return (
                         <div
                           key={item.id}
-                          className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                          className="rounded-xl border border-[var(--border)] bg-black/[0.02] dark:bg-white/[0.02] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
                         >
                           <div className="space-y-1">
-                            <div className="flex items-center gap-2 text-xs">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono font-bold text-sm">{item.symbol}</span>
                               <span
-                                className={`font-bold ${
+                                className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
                                   item.side === "BUY"
-                                    ? "text-emerald-600 dark:text-emerald-400"
-                                    : "text-rose-600 dark:text-rose-400"
+                                    ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300"
+                                    : "bg-rose-500/15 text-rose-600 dark:text-rose-300"
                                 }`}
                               >
                                 {item.side}
                               </span>
-                              <span className="text-[var(--text-muted)]">
-                                {item.strategy_name} · {item.ai_confidence}% score
+                              <span className="text-xs text-[var(--text-muted)]">
+                                {item.strategy_name} · {item.timeframe} · {item.ai_confidence}%
                               </span>
                             </div>
-                            <p className="text-[11px] text-[var(--text-muted)]">{item.reason}</p>
+                            <p className="text-xs text-[var(--text-muted)]">{item.reason}</p>
                           </div>
 
-                          {/* Editable SL / TP / Qty right on the approval card */}
                           <div className="flex flex-wrap items-center gap-2">
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10px] text-[var(--text-subtle)]">SL</span>
-                              <input
-                                type="number"
-                                step="any"
-                                value={edit.sl}
-                                onChange={(e) =>
-                                  setApprovalEdits((prev) => ({
-                                    ...prev,
-                                    [item.id]: { ...edit, sl: e.target.value },
-                                  }))
-                                }
-                                className="w-24 h-8 rounded-lg bg-[var(--canvas)] border border-[var(--border)] px-2 text-xs font-mono text-rose-600 dark:text-rose-400"
-                              />
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10px] text-[var(--text-subtle)]">TP</span>
-                              <input
-                                type="number"
-                                step="any"
-                                value={edit.tp}
-                                onChange={(e) =>
-                                  setApprovalEdits((prev) => ({
-                                    ...prev,
-                                    [item.id]: { ...edit, tp: e.target.value },
-                                  }))
-                                }
-                                className="w-24 h-8 rounded-lg bg-[var(--canvas)] border border-[var(--border)] px-2 text-xs font-mono text-emerald-600 dark:text-emerald-400"
-                              />
-                            </div>
-                            <div className="flex items-center gap-1">
-                              <span className="text-[10px] text-[var(--text-subtle)]">Lot</span>
-                              <input
-                                type="number"
-                                step="any"
-                                placeholder="Auto"
-                                value={edit.qty}
-                                onChange={(e) =>
-                                  setApprovalEdits((prev) => ({
-                                    ...prev,
-                                    [item.id]: { ...edit, qty: e.target.value },
-                                  }))
-                                }
-                                className="w-20 h-8 rounded-lg bg-[var(--canvas)] border border-[var(--border)] px-2 text-xs font-mono"
-                              />
-                            </div>
-
-                            <button
-                              type="button"
+                            <input
+                              type="number"
+                              step="any"
+                              value={ed.sl}
+                              onChange={(e) =>
+                                setApprovalEdits((p) => ({
+                                  ...p,
+                                  [item.id]: { ...ed, sl: e.target.value },
+                                }))
+                              }
+                              placeholder="SL"
+                              className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-rose-500/35 px-2 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              step="any"
+                              value={ed.tp}
+                              onChange={(e) =>
+                                setApprovalEdits((p) => ({
+                                  ...p,
+                                  [item.id]: { ...ed, tp: e.target.value },
+                                }))
+                              }
+                              placeholder="TP"
+                              className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-emerald-500/35 px-2 text-xs font-mono"
+                            />
+                            <input
+                              type="number"
+                              step="0.001"
+                              value={ed.qty}
+                              onChange={(e) =>
+                                setApprovalEdits((p) => ({
+                                  ...p,
+                                  [item.id]: { ...ed, qty: e.target.value },
+                                }))
+                              }
+                              placeholder="Auto Qty"
+                              className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono"
+                            />
+                            <TactileButton
                               onClick={() => decideApproval(item, "approve")}
-                              className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
+                              className="h-8 px-3 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold cursor-pointer"
                             >
                               Approve &amp; Execute
-                            </button>
-                            <button
-                              type="button"
+                            </TactileButton>
+                            <TactileButton
                               onClick={() => decideApproval(item, "reject")}
                               className="h-8 px-2.5 rounded-lg glass-pill text-xs font-semibold cursor-pointer"
                             >
-                              Reject
-                            </button>
+                              Dismiss
+                            </TactileButton>
                           </div>
                         </div>
                       );
@@ -1293,797 +1691,1632 @@ export default function BotControlCenter({
               </section>
 
               {renderPositionsTable()}
-            </>
+            </AnimatedSection>
           )}
 
-          {/* ================= 2. TERMINAL (CHART + FULL EDITABLE ORDER CALCULATOR) ================= */}
-          {section === "terminal" && (
-            <>
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                <div className="lg:col-span-8 glass-panel rounded-2xl overflow-hidden flex flex-col">
-                  <div className="px-4 py-2.5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-1 overflow-x-auto">
-                      {MARKETS.map((m) => (
-                        <button
-                          key={m.symbol}
-                          type="button"
-                          onClick={() => setMarket(m)}
-                          className={`px-2.5 py-1 rounded-lg text-xs font-mono font-semibold cursor-pointer transition ${
-                            market.symbol === m.symbol
-                              ? "bg-blue-600 text-white"
-                              : "text-[var(--text-muted)] hover:bg-black/[0.04] dark:hover:bg-white/[0.05]"
-                          }`}
-                        >
-                          {m.symbol}
-                        </button>
-                      ))}
+          {/* ================= 2. CHARTS (Renamed from Terminal) ================= */}
+          {section === "charts" && (
+            <AnimatedSection sectionKey="sec-charts" className="space-y-5">
+              <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+                {/* Live Broker-Fed Chart */}
+                <div className="xl:col-span-8 glass-panel rounded-2xl overflow-hidden flex flex-col">
+                  <div className="px-4 py-3 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <PremiumSelect
+                        value={market.symbol}
+                        onChange={(sym) => {
+                          const found = MARKETS.find((m) => m.symbol === sym);
+                          if (found) setMarket(found);
+                        }}
+                        options={marketSelectOptions}
+                        searchable
+                        searchPlaceholder="Search 44 crypto, FX & metals..."
+                        size="sm"
+                        menuWidth={300}
+                      />
+
+                      <div className="hidden 2xl:flex items-center gap-1">
+                        {QUICK_FAVORITES.slice(0, 5).map((sym) => {
+                          const active = market.symbol === sym;
+                          return (
+                            <button
+                              key={sym}
+                              type="button"
+                              onClick={() => {
+                                const found = MARKETS.find((m) => m.symbol === sym);
+                                if (found) setMarket(found);
+                              }}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-mono font-semibold cursor-pointer transition active:scale-95 ${
+                                active
+                                  ? "bg-blue-600 text-white"
+                                  : "text-[var(--text-muted)] hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                              }`}
+                            >
+                              {sym.replace("USDT", "")}
+                            </button>
+                          );
+                        })}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1">
-                      {(["1", "5", "15", "60", "240"] as TimeframeId[]).map((tf) => (
-                        <button
-                          key={tf}
-                          type="button"
-                          onClick={() => setTimeframe(tf)}
-                          className={`px-2 py-1 rounded-md text-[11px] font-mono cursor-pointer ${
-                            timeframe === tf
-                              ? "bg-blue-600 text-white font-bold"
-                              : "text-[var(--text-muted)]"
-                          }`}
-                        >
-                          {tf === "60" ? "1h" : tf === "240" ? "4h" : `${tf}m`}
-                        </button>
-                      ))}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SegmentedControl
+                        value={timeframe}
+                        onChange={(tf) => setTimeframe(tf as TimeframeId)}
+                        options={TIMEFRAMES.map((t) => ({ value: t.id, label: t.label }))}
+                        size="xs"
+                      />
+
+                      <PremiumSelect
+                        value={feedSource}
+                        onChange={(v) => handleFeedSourceChange(v as RequestedFeedSource)}
+                        options={DATA_FEED_SOURCES.map((f) => ({
+                          value: f.id,
+                          label: f.label,
+                          subtitle: f.subtitle,
+                        }))}
+                        searchable={false}
+                        size="xs"
+                        align="right"
+                        menuWidth={260}
+                      />
+
+                      <TactileSwitch
+                        checked={showEmaOverlay}
+                        onChange={setShowEmaOverlay}
+                        label="EMA"
+                        size="sm"
+                        color="blue"
+                      />
                     </div>
                   </div>
-                  <div className="h-[490px] w-full">
-                    <TerminalChart
+
+                  {/* Chart Strategy Status Strip */}
+                  <div className="px-4 py-2 border-b border-[var(--border)] bg-black/[0.02] dark:bg-white/[0.02] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <Layers className="w-3.5 h-3.5 text-blue-500" />
+                      <span className="text-[var(--text-muted)]">Active Strategy Overlay:</span>
+                      <PremiumSelect
+                        value={chartStrategyId}
+                        onChange={(val) => setChartStrategyId(val)}
+                        options={strategySelectOptions}
+                        searchable
+                        searchPlaceholder="Filter 18 strategies..."
+                        size="xs"
+                        menuWidth={320}
+                      />
+                    </div>
+                    <TactileButton
+                      onClick={() => {
+                        setBtSymbol(market.symbol);
+                        setBtStrategy(chartStrategyId);
+                        selectNav("backtest");
+                      }}
+                      className="text-[11px] font-semibold text-blue-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      Backtest {market.symbol} →
+                    </TactileButton>
+                  </div>
+
+                  <div className="h-[450px]">
+                    <LiveChart
                       market={market}
                       timeframe={timeframe}
+                      feedSource={feedSource}
+                      showEmaOverlay={showEmaOverlay}
                       positions={chartPositions}
                       onLivePrice={(p) => setLivePrice(p)}
                     />
                   </div>
                 </div>
 
-                <div className="lg:col-span-4 glass-panel rounded-2xl p-4">
-                  <div className="text-sm font-bold mb-3">Order &amp; Risk Calculator</div>
+                {/* Bidirectional Order & Risk Calculator */}
+                <div className="xl:col-span-4 glass-panel rounded-2xl p-5">
+                  <div className="flex items-center justify-between mb-3.5">
+                    <h2 className="text-sm font-bold">Order &amp; Risk Calculator</h2>
+                    <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                      {livePrice > 0 ? livePrice.toFixed(market.decimals) : "—"}
+                    </span>
+                  </div>
                   <OrderCalculatorTicket
                     equity={equityVal}
                     livePrice={livePrice}
                     connected={isConnected}
                     canTrade={canTrade}
                     defaults={{
-                      symbol: market.symbol.endsWith("USDT") ? market.symbol : "BTCUSDT",
-                      orderType: settings.default_order_type,
+                      symbol: market.symbol,
                       sizingMode: settings.sizing_mode,
                       riskPct: settings.default_risk_pct,
                       riskUsd: settings.default_risk_usd,
                       fixedLot: settings.default_fixed_lot,
                       lockSize: settings.lock_size,
                       leverage: settings.default_leverage,
+                      orderType: settings.default_order_type,
                       rr: settings.default_rr,
                     }}
                     onSelectSymbol={(sym) => {
                       const found = MARKETS.find((m) => m.symbol === sym);
                       if (found) setMarket(found);
                     }}
-                    onExecuted={() => setTimeout(() => syncBroker(true), 700)}
+                    onExecuted={() => setTimeout(() => syncBroker(true), 600)}
                   />
                 </div>
               </div>
 
               {renderPositionsTable()}
-            </>
+            </AnimatedSection>
           )}
 
-          {/* ================= 3. WATCHLIST & SIGNALS (EDITABLE STOPS & LOT PRESETS) ================= */}
+          {/* ================= 3. WATCHLIST & SIGNALS (True Global Harmony) ================= */}
           {section === "watchlist" && (
-            <section className="glass-panel rounded-2xl overflow-hidden">
-              <div className="p-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
-                <div>
-                  <h2 className="text-base font-bold">Watchlist &amp; Live Market Signals</h2>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Star pairs to pin them, customize Stop Loss / Take Profit / Lot size on any row, or stage directly to execution.
-                  </p>
+            <AnimatedSection sectionKey="sec-watchlist" className="space-y-4">
+              {/* Global Harmony Banner */}
+              <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3">
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold ${
+                      settings.bot_submission_mode === "auto"
+                        ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                        : settings.bot_submission_mode === "notify_only"
+                        ? "bg-slate-500/15 text-[var(--text-muted)]"
+                        : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Global Mode: {globalModeLabel}
+                  </span>
+                  <span className="text-xs text-[var(--text-muted)]">
+                    Pairs set to <strong>Follow Global</strong> automatically inherit{" "}
+                    <strong>{globalModeLabel}</strong>.{" "}
+                    {watchlistOverrideCount > 0 && (
+                      <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                        ({watchlistOverrideCount} custom pair override{watchlistOverrideCount === 1 ? "" : "s"})
+                      </span>
+                    )}
+                  </span>
                 </div>
-                <div className="flex items-center gap-2">
-                  <select
-                    value={scanTf}
-                    onChange={(e) => setScanTf(e.target.value as "5" | "15" | "60" | "240")}
-                    className="h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                  >
-                    <option value="5">5m</option>
-                    <option value="15">15m</option>
-                    <option value="60">1h</option>
-                    <option value="240">4h</option>
-                  </select>
-                  <select
-                    value={scanAiMode}
-                    onChange={(e) => setScanAiMode(e.target.value as "a_plus" | "moderate" | "off")}
-                    className="h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-                  >
-                    <option value="a_plus">High Conviction (≥76%)</option>
-                    <option value="moderate">Standard (≥65%)</option>
-                    <option value="off">All Signals (≥52%)</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={() => runLiveScan(false)}
-                    disabled={scanning}
-                    className="h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Radar className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-                    {scanning ? "Scanning..." : "Refresh"}
-                  </button>
-                </div>
-              </div>
 
-              <div className="divide-y divide-[var(--border)]">
-                {scanSignals.map((sig) => {
-                  const wl = watchlist[sig.symbol];
-                  const pinned = Boolean(wl);
-                  const displaySl = wl?.custom_sl_price || sig.stopLoss;
-                  const displayTp = wl?.custom_tp_price || sig.takeProfit;
-
-                  return (
-                    <div
-                      key={sig.symbol}
-                      className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4"
+                <div className="flex flex-wrap items-center gap-2">
+                  <SegmentedControl
+                    value={settings.bot_submission_mode}
+                    onChange={(v) => {
+                      const next = { ...settings, bot_submission_mode: v };
+                      setSettings(next);
+                      persistSettings(next);
+                      toast.success(`Global mode updated to ${formatGlobalMode(v)} — all inherited pairs synced`);
+                    }}
+                    options={[
+                      { value: "approve", label: "Ask First" },
+                      { value: "auto", label: "Auto-Trade" },
+                      { value: "notify_only", label: "Alerts" },
+                    ]}
+                    size="xs"
+                  />
+                  {watchlistOverrideCount > 0 && (
+                    <TactileButton
+                      onClick={resetAllOverridesToGlobal}
+                      className="h-8 px-3 rounded-xl glass-pill text-[11px] font-semibold hover:border-blue-500/50 cursor-pointer"
                     >
-                      <div className="space-y-1 flex-1 min-w-0">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              pinned
-                                ? removeWatchlistSymbol(sig.symbol)
-                                : upsertWatchlistSymbol(sig.symbol, { routing_mode: "approve" })
-                            }
-                            className={`cursor-pointer ${
-                              pinned ? "text-amber-500" : "text-[var(--text-subtle)] hover:text-amber-500"
-                            }`}
-                            title={pinned ? "Remove from watchlist" : "Pin to watchlist"}
-                          >
-                            <Star className="w-4 h-4" fill={pinned ? "currentColor" : "none"} />
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const found = MARKETS.find((m) => m.symbol === sig.symbol);
-                              if (found) setMarket(found);
-                              selectNav("terminal");
-                            }}
-                            className="font-mono font-bold text-sm hover:text-blue-600 cursor-pointer"
-                          >
-                            {sig.symbol}
-                          </button>
-
-                          <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
-                            {sig.price.toFixed(sig.decimals)}
-                          </span>
-
-                          <span className="text-[11px] px-2 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06]">
-                            {sig.regime}
-                          </span>
-
-                          {sig.side !== "NEUTRAL" && (
-                            <span
-                              className={`inline-flex items-center gap-1 text-xs font-mono font-bold ${
-                                sig.side === "BUY"
-                                  ? "text-emerald-600 dark:text-emerald-400"
-                                  : "text-rose-600 dark:text-rose-400"
-                              }`}
-                            >
-                              {sig.side === "BUY" ? (
-                                <TrendingUp className="w-3.5 h-3.5" />
-                              ) : (
-                                <TrendingDown className="w-3.5 h-3.5" />
-                              )}
-                              {sig.side} · {sig.setup}
-                            </span>
-                          )}
-                        </div>
-
-                        <p className="text-xs text-[var(--text-muted)]">{sig.reason}</p>
-                      </div>
-
-                      {/* Inline Editable SL / TP + Routing Mode + Stage / Execute */}
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-[var(--text-subtle)]">SL</span>
-                          <input
-                            type="number"
-                            step="any"
-                            defaultValue={displaySl}
-                            onBlur={(e) => {
-                              const v = Number(e.target.value);
-                              if (v > 0 && v !== displaySl) {
-                                upsertWatchlistSymbol(sig.symbol, { custom_sl_price: v });
-                                toast.success(`Saved custom SL for ${sig.symbol}`);
-                              }
-                            }}
-                            className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono text-rose-600 dark:text-rose-400"
-                          />
-                        </div>
-
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] text-[var(--text-subtle)]">TP</span>
-                          <input
-                            type="number"
-                            step="any"
-                            defaultValue={displayTp}
-                            onBlur={(e) => {
-                              const v = Number(e.target.value);
-                              if (v > 0 && v !== displayTp) {
-                                upsertWatchlistSymbol(sig.symbol, { custom_tp_price: v });
-                                toast.success(`Saved custom TP for ${sig.symbol}`);
-                              }
-                            }}
-                            className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono text-emerald-600 dark:text-emerald-400"
-                          />
-                        </div>
-
-                        <select
-                          value={wl?.routing_mode || "approve"}
-                          onChange={(e) =>
-                            upsertWatchlistSymbol(sig.symbol, {
-                              routing_mode: e.target.value as WatchlistRow["routing_mode"],
-                            })
-                          }
-                          className="h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-2 text-[11px]"
-                        >
-                          <option value="approve">Ask First</option>
-                          <option value="auto">Auto-Trade</option>
-                          <option value="muted">Muted</option>
-                        </select>
-
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setEditingSignal({
-                              symbol: sig.symbol,
-                              side: sig.side === "SELL" ? "SELL" : "BUY",
-                              entry: sig.entry,
-                              sl: displaySl,
-                              tp: displayTp,
-                            })
-                          }
-                          className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                        >
-                          <Edit3 className="w-3 h-3" />
-                          Size &amp; Trade
-                        </button>
-
-                        {sig.side !== "NEUTRAL" && (
-                          <button
-                            type="button"
-                            onClick={() => queueSignalApproval(sig)}
-                            className="h-8 px-2.5 rounded-lg glass-pill text-xs font-semibold cursor-pointer"
-                          >
-                            Queue
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
+                      Reset All to Global
+                    </TactileButton>
+                  )}
+                </div>
               </div>
-            </section>
+
+              {/* Filter & Scan Bar */}
+              <section className="glass-panel rounded-2xl overflow-hidden">
+                <div className="p-4 border-b border-[var(--border)] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <SegmentedControl
+                      value={watchlistGroup}
+                      onChange={(g) => {
+                        setWatchlistGroup(g as "ALL" | AssetGroup);
+                        const pool = g === "ALL" ? MARKETS : MARKETS.filter((m) => m.group === g);
+                        runLiveScan(false, pool.slice(0, 20).map((m) => m.symbol));
+                      }}
+                      options={[
+                        { value: "ALL", label: `All (${MARKETS.length})` },
+                        { value: "Crypto Majors", label: "Crypto Majors" },
+                        { value: "Crypto Alts", label: "Crypto Alts" },
+                        { value: "Forex Majors & Crosses", label: "Forex" },
+                        { value: "Metals & Indices", label: "Metals & Indices" },
+                      ]}
+                      size="xs"
+                      className="flex-wrap"
+                    />
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[var(--text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={watchlistQuery}
+                          onChange={(e) => setWatchlistQuery(e.target.value)}
+                          placeholder="Filter pair or setup..."
+                          className="h-8 pl-8 pr-3 w-44 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] text-xs outline-none focus:border-blue-500/70"
+                        />
+                      </div>
+
+                      <PremiumSelect
+                        value={watchlistStrategyFilter}
+                        onChange={(val) => setWatchlistStrategyFilter(val)}
+                        options={strategySelectOptions}
+                        searchable
+                        searchPlaceholder="Filter strategy..."
+                        size="xs"
+                        menuWidth={300}
+                      />
+
+                      <SegmentedControl
+                        value={scanTf}
+                        onChange={(v) => setScanTf(v)}
+                        options={[
+                          { value: "5", label: "5m" },
+                          { value: "15", label: "15m" },
+                          { value: "60", label: "1h" },
+                          { value: "240", label: "4h" },
+                        ]}
+                        size="xs"
+                      />
+
+                      <SegmentedControl
+                        value={scanAiMode}
+                        onChange={(v) => setScanAiMode(v)}
+                        options={[
+                          { value: "a_plus", label: "Strict" },
+                          { value: "moderate", label: "Balanced" },
+                          { value: "raw", label: "All" },
+                        ]}
+                        size="xs"
+                      />
+
+                      <TactileButton
+                        onClick={() => runLiveScan(false)}
+                        disabled={scanning}
+                        className="h-8 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
+                        {scanning ? "Scanning..." : "Scan Now"}
+                      </TactileButton>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Live Rows */}
+                <div className="divide-y divide-[var(--border)]">
+                  {filteredWatchlistSignals.length === 0 ? (
+                    <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                      {scanning ? "Scanning live brokerage feeds across strategies..." : "No matching pairs. Click Scan Now."}
+                    </div>
+                  ) : (
+                    filteredWatchlistSignals.map((sig) => {
+                      const wl = watchlist[sig.symbol];
+                      const displaySl = wl?.custom_sl_price || sig.stopLoss;
+                      const displayTp = wl?.custom_tp_price || sig.takeProfit;
+                      const pinned = Boolean(wl);
+                      const rawMode: WatchlistRoutingMode = wl?.routing_mode || "inherit";
+                      const isInherited = rawMode === "inherit";
+                      const effectiveMode = isInherited ? settings.bot_submission_mode : rawMode;
+
+                      return (
+                        <div
+                          key={sig.symbol}
+                          className="p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3.5 hover:bg-black/[0.015] dark:hover:bg-white/[0.015] transition-colors"
+                        >
+                          <div className="space-y-1.5 min-w-0 flex-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  pinned
+                                    ? removeWatchlistSymbol(sig.symbol)
+                                    : upsertWatchlistSymbol(sig.symbol, { routing_mode: "inherit" })
+                                }
+                                className={`cursor-pointer transition active:scale-90 ${
+                                  pinned ? "text-amber-400" : "text-[var(--text-subtle)] hover:text-amber-400"
+                                }`}
+                                title={pinned ? "Pinned to Watchlist" : "Pin to Watchlist"}
+                              >
+                                <Star className="w-4 h-4" fill={pinned ? "currentColor" : "none"} />
+                              </button>
+
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const found = MARKETS.find((m) => m.symbol === sig.symbol);
+                                  if (found) setMarket(found);
+                                  selectNav("charts");
+                                }}
+                                className="font-mono font-bold text-sm hover:text-blue-500 cursor-pointer"
+                              >
+                                {sig.symbol}
+                              </button>
+
+                              <span className="font-mono text-xs text-[var(--text-muted)] tabular-nums">
+                                {sig.price.toFixed(sig.decimals)}
+                              </span>
+
+                              <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/[0.04] dark:bg-white/[0.06] text-[var(--text-subtle)]">
+                                {sig.source}
+                              </span>
+
+                              <span className="text-[11px] px-2 py-0.5 rounded-md bg-black/[0.04] dark:bg-white/[0.06]">
+                                {sig.regime}
+                              </span>
+
+                              {sig.side !== "NEUTRAL" && (
+                                <span
+                                  className={`inline-flex items-center gap-1 text-xs font-mono font-bold ${
+                                    sig.side === "BUY"
+                                      ? "text-emerald-600 dark:text-emerald-400"
+                                      : "text-rose-600 dark:text-rose-400"
+                                  }`}
+                                >
+                                  {sig.side === "BUY" ? (
+                                    <TrendingUp className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <TrendingDown className="w-3.5 h-3.5" />
+                                  )}
+                                  {sig.side} · {sig.setup} ({sig.aiConfidence}%)
+                                </span>
+                              )}
+                            </div>
+
+                            <p className="text-xs text-[var(--text-muted)]">{sig.reason}</p>
+                          </div>
+
+                          {/* Editable SL / TP + Inherited/Override Routing Selector + Actions */}
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] font-semibold text-[var(--text-subtle)]">SL</span>
+                              <input
+                                type="number"
+                                step="any"
+                                defaultValue={displaySl}
+                                key={`sl-${sig.symbol}-${displaySl}`}
+                                onBlur={(e) => {
+                                  const v = Number(e.target.value);
+                                  if (v > 0 && v !== displaySl) {
+                                    upsertWatchlistSymbol(sig.symbol, { custom_sl_price: v });
+                                    toast.success(`Saved custom SL for ${sig.symbol}`);
+                                  }
+                                }}
+                                className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] focus:border-rose-500/70 outline-none px-2 text-xs font-mono text-rose-600 dark:text-rose-400"
+                              />
+                            </div>
+
+                            <div className="flex items-center gap-1">
+                              <span className="text-[10px] font-semibold text-[var(--text-subtle)]">TP</span>
+                              <input
+                                type="number"
+                                step="any"
+                                defaultValue={displayTp}
+                                key={`tp-${sig.symbol}-${displayTp}`}
+                                onBlur={(e) => {
+                                  const v = Number(e.target.value);
+                                  if (v > 0 && v !== displayTp) {
+                                    upsertWatchlistSymbol(sig.symbol, { custom_tp_price: v });
+                                    toast.success(`Saved custom TP for ${sig.symbol}`);
+                                  }
+                                }}
+                                className="w-24 h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] focus:border-emerald-500/70 outline-none px-2 text-xs font-mono text-emerald-600 dark:text-emerald-400"
+                              />
+                            </div>
+
+                            <PremiumSelect
+                              value={rawMode}
+                              onChange={(val) => {
+                                upsertWatchlistSymbol(sig.symbol, {
+                                  routing_mode: val as WatchlistRoutingMode,
+                                });
+                                toast.success(
+                                  val === "inherit"
+                                    ? `${sig.symbol} synced to Global (${globalModeLabel})`
+                                    : `${sig.symbol} override set`
+                                );
+                              }}
+                              options={[
+                                {
+                                  value: "inherit",
+                                  label: `Global: ${globalModeLabel}`,
+                                  subtitle: "Updates automatically when Global Settings change",
+                                  badge: "GLOBAL",
+                                  badgeTone: effectiveMode === "auto" ? "emerald" : "blue",
+                                  dotColor:
+                                    effectiveMode === "auto"
+                                      ? "bg-emerald-500"
+                                      : effectiveMode === "notify_only"
+                                      ? "bg-slate-400"
+                                      : "bg-amber-400",
+                                },
+                                {
+                                  value: "auto",
+                                  label: "Auto-Trade",
+                                  subtitle: "Override: always execute automatically on this pair",
+                                  badge: "OVERRIDE",
+                                  badgeTone: "emerald",
+                                  dotColor: "bg-emerald-500",
+                                },
+                                {
+                                  value: "approve",
+                                  label: "Ask First",
+                                  subtitle: "Override: always require manual confirmation",
+                                  badge: "OVERRIDE",
+                                  badgeTone: "amber",
+                                  dotColor: "bg-amber-400",
+                                },
+                                {
+                                  value: "muted",
+                                  label: "Muted",
+                                  subtitle: "Ignore signals on this pair",
+                                  badge: "OFF",
+                                  badgeTone: "neutral",
+                                  dotColor: "bg-slate-400",
+                                },
+                              ]}
+                              searchable={false}
+                              size="xs"
+                              align="right"
+                              menuWidth={260}
+                            />
+
+                            <TactileButton
+                              onClick={() =>
+                                setEditingSignal({
+                                  symbol: sig.symbol,
+                                  side: sig.side === "SELL" ? "SELL" : "BUY",
+                                  entry: sig.entry,
+                                  sl: displaySl,
+                                  tp: displayTp,
+                                })
+                              }
+                              className="h-8 px-3 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer shadow-sm"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              Size &amp; Trade
+                            </TactileButton>
+
+                            {sig.side !== "NEUTRAL" && (
+                              <TactileButton
+                                onClick={() => queueSignalApproval(sig)}
+                                className="h-8 px-2.5 rounded-lg glass-pill text-xs font-semibold cursor-pointer"
+                              >
+                                Queue
+                              </TactileButton>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            </AnimatedSection>
           )}
 
-          {/* ================= 4. BOTS ================= */}
+          {/* ================= 4. BOTS & STRATEGIES (18 Built-in + Rule Builder) ================= */}
           {section === "bots" && (
-            <div className="space-y-5">
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                {bots.map((bot) => (
-                  <div
-                    key={bot.id}
-                    className="glass-panel rounded-2xl p-5 flex flex-col justify-between gap-4"
-                  >
-                    <div className="space-y-3">
-                      <div className="flex items-start justify-between gap-2">
-                        <div>
-                          <h3 className="text-sm font-bold">{bot.name}</h3>
-                          <p className="text-xs text-[var(--text-muted)] mt-1">{bot.subtitle}</p>
+            <AnimatedSection sectionKey="sec-bots" className="space-y-5">
+              {/* Sub-Navigation + Global Sync Indicator */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <SegmentedControl
+                  value={botsTab}
+                  onChange={(v) => setBotsTab(v as BotsSubTab)}
+                  options={[
+                    { value: "bots", label: "Active Bots", badge: `${activeBotsCount}` },
+                    { value: "library", label: "Strategy Library", badge: `${STRATEGY_CATALOG.length}` },
+                    { value: "builder", label: "Custom Strategy Rules", badge: `${customStrategies.length}` },
+                  ]}
+                  size="md"
+                />
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-[var(--text-muted)]">
+                    Global Default: <strong className="text-[var(--text-primary)]">{globalModeLabel}</strong>
+                  </span>
+                  {botOverrideCount > 0 && (
+                    <TactileButton
+                      onClick={resetAllOverridesToGlobal}
+                      className="h-8 px-3 rounded-xl glass-pill text-[11px] font-semibold cursor-pointer"
+                    >
+                      Sync Bots to Global
+                    </TactileButton>
+                  )}
+                </div>
+              </div>
+
+              {/* SUB-TAB A: ACTIVE BOTS (Tactile switches + Sliding pills + Glass selector) */}
+              {botsTab === "bots" && (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  {bots.map((bot) => {
+                    const effective =
+                      bot.dispatchMode === "inherit"
+                        ? settings.bot_submission_mode
+                        : bot.dispatchMode;
+                    return (
+                      <motion.div
+                        key={bot.id}
+                        whileHover={{ y: -2 }}
+                        transition={{ duration: 0.18 }}
+                        className="glass-panel rounded-2xl p-5 flex flex-col justify-between gap-4"
+                      >
+                        <div className="space-y-4">
+                          <div className="flex items-start justify-between gap-3">
+                            <div>
+                              <h3 className="text-sm font-bold">{bot.name}</h3>
+                              <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
+                                {bot.subtitle}
+                              </p>
+                            </div>
+                            <TactileSwitch
+                              checked={bot.state === "active"}
+                              onChange={(on) =>
+                                updateBotConfig(bot.id, { state: on ? "active" : "paused" })
+                              }
+                              size="sm"
+                              color="emerald"
+                            />
+                          </div>
+
+                          <div className="space-y-3">
+                            <div>
+                              <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
+                                Run State
+                              </label>
+                              <SegmentedControl
+                                value={bot.state}
+                                onChange={(st) => updateBotConfig(bot.id, { state: st as BotState })}
+                                options={[
+                                  { value: "active", label: "Active", dotColor: "bg-emerald-500" },
+                                  { value: "monitor", label: "Monitor", dotColor: "bg-amber-400" },
+                                  { value: "paused", label: "Paused", dotColor: "bg-slate-400" },
+                                ]}
+                                fullWidth
+                                size="xs"
+                              />
+                            </div>
+
+                            <div>
+                              <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
+                                Entry Mode
+                              </label>
+                              <PremiumSelect
+                                value={bot.dispatchMode}
+                                onChange={(val) =>
+                                  updateBotConfig(bot.id, {
+                                    dispatchMode: val as BotDispatchMode,
+                                  })
+                                }
+                                options={[
+                                  {
+                                    value: "inherit",
+                                    label: `Follow Global (${globalModeLabel})`,
+                                    subtitle: "Stays synced with Global Settings automatically",
+                                    badge: "GLOBAL",
+                                    badgeTone: effective === "auto" ? "emerald" : "blue",
+                                    dotColor:
+                                      effective === "auto"
+                                        ? "bg-emerald-500"
+                                        : effective === "notify_only"
+                                        ? "bg-slate-400"
+                                        : "bg-amber-400",
+                                  },
+                                  {
+                                    value: "auto",
+                                    label: "Auto-Trade",
+                                    subtitle: "Override: execute signals immediately",
+                                    badge: "OVERRIDE",
+                                    badgeTone: "emerald",
+                                    dotColor: "bg-emerald-500",
+                                  },
+                                  {
+                                    value: "approve",
+                                    label: "Ask Permission",
+                                    subtitle: "Override: queue for confirmation",
+                                    badge: "OVERRIDE",
+                                    badgeTone: "amber",
+                                    dotColor: "bg-amber-400",
+                                  },
+                                  {
+                                    value: "notify_only",
+                                    label: "Alerts Only",
+                                    subtitle: "Override: notify without ordering",
+                                    badge: "OVERRIDE",
+                                    badgeTone: "neutral",
+                                    dotColor: "bg-slate-400",
+                                  },
+                                ]}
+                                searchable={false}
+                                size="sm"
+                                className="w-full"
+                              />
+                            </div>
+                          </div>
                         </div>
-                        <span
-                          className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                            bot.state === "active"
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : bot.state === "monitor"
-                              ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                              : "bg-slate-500/15 text-[var(--text-muted)]"
+
+                        <div className="text-[11px] font-mono text-[var(--text-muted)] pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2">
+                          <span className="truncate">{bot.venue}</span>
+                          <span className="truncate">{bot.symbols.slice(0, 3).join(", ")}</span>
+                        </div>
+                      </motion.div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* SUB-TAB B: FULL 18-STRATEGY LIBRARY (All Visible & Switchable!) */}
+              {botsTab === "library" && (
+                <div className="space-y-4">
+                  <div className="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                    <SegmentedControl
+                      value={strategyCatFilter}
+                      onChange={setStrategyCatFilter}
+                      options={[
+                        { value: "ALL", label: `All (${STRATEGY_CATALOG.length})` },
+                        { value: "Smart Money", label: "Smart Money" },
+                        { value: "Breakout", label: "Breakout" },
+                        { value: "Trend", label: "Trend" },
+                        { value: "Mean Reversion", label: "Reversion" },
+                        { value: "Momentum", label: "Momentum" },
+                        { value: "Session", label: "Session" },
+                      ]}
+                      size="xs"
+                      className="flex-wrap"
+                    />
+
+                    <div className="flex items-center gap-2">
+                      <div className="relative">
+                        <Search className="w-3.5 h-3.5 text-[var(--text-subtle)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={strategySearch}
+                          onChange={(e) => setStrategySearch(e.target.value)}
+                          placeholder="Search strategies..."
+                          className="h-8 pl-8 pr-3 w-48 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] text-xs outline-none focus:border-blue-500/70"
+                        />
+                      </div>
+                      <TactileButton
+                        onClick={async () => {
+                          const allIds = STRATEGY_CATALOG.map((s) => s.id);
+                          setEnabledStrategies(allIds);
+                          await persistSettings(settings, buildBotStatesBlob(bots, feedSource, allIds));
+                          toast.success(`All ${allIds.length} strategies enabled`);
+                        }}
+                        className="h-8 px-3 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
+                      >
+                        Enable All
+                      </TactileButton>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {filteredStrategyCards.map((strat) => {
+                      const isOn = enabledStrategies.includes(strat.id);
+                      return (
+                        <motion.div
+                          key={strat.id}
+                          whileHover={{ y: -2 }}
+                          className={`glass-panel rounded-2xl p-4 flex flex-col justify-between gap-3 border transition ${
+                            isOn ? "border-blue-500/30" : "opacity-80"
                           }`}
                         >
-                          {bot.state}
-                        </span>
-                      </div>
+                          <div className="space-y-2">
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md bg-blue-600/12 text-blue-600 dark:text-sky-300">
+                                    {strat.category}
+                                  </span>
+                                  <span className="text-[10px] font-mono text-[var(--text-subtle)]">
+                                    {strat.timeframe} · {strat.defaultRR}R
+                                  </span>
+                                </div>
+                                <h4 className="text-sm font-bold mt-1.5">{strat.name}</h4>
+                              </div>
+                              <TactileSwitch
+                                checked={isOn}
+                                onChange={(next) => toggleStrategyActive(strat.id, next)}
+                                size="sm"
+                                color="emerald"
+                              />
+                            </div>
+                            <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                              {strat.summary}
+                            </p>
+                          </div>
 
-                      <div className="grid grid-cols-2 gap-2">
-                        <div>
-                          <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
-                            Bot State
-                          </label>
-                          <select
-                            value={bot.state}
-                            onChange={(e) =>
-                              updateBotConfig(bot.id, { state: e.target.value as BotState })
-                            }
-                            className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 text-xs"
-                          >
-                            <option value="active">Active</option>
-                            <option value="monitor">Monitor Exits Only</option>
-                            <option value="paused">Paused</option>
-                          </select>
-                        </div>
-                        <div>
-                          <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
-                            Entry Mode
-                          </label>
-                          <select
-                            value={bot.dispatchMode}
-                            onChange={(e) =>
-                              updateBotConfig(bot.id, {
-                                dispatchMode: e.target.value as DispatchMode,
-                              })
-                            }
-                            className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2.5 text-xs"
-                          >
-                            <option value="approve">Ask Permission</option>
-                            <option value="auto">Auto-Trade</option>
-                            <option value="notify_only">Alerts Only</option>
-                          </select>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-[11px] font-mono text-[var(--text-muted)] pt-2 border-t border-[var(--border)] flex justify-between">
-                      <span>{bot.venue}</span>
-                      <span>{bot.symbols.slice(0, 3).join(", ")}</span>
-                    </div>
+                          <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[11px]">
+                            <span className="text-[var(--text-subtle)] truncate">
+                              Best: {strat.bestFor}
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <TactileButton
+                                onClick={() => {
+                                  setBtStrategy(strat.id);
+                                  selectNav("backtest");
+                                  runBacktest(strat.id);
+                                }}
+                                className="px-2.5 py-1 rounded-lg glass-pill text-[11px] font-semibold hover:border-blue-500/40 cursor-pointer"
+                              >
+                                Backtest
+                              </TactileButton>
+                              <TactileButton
+                                onClick={() => {
+                                  setWatchlistStrategyFilter(strat.id);
+                                  selectNav("watchlist");
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-blue-600/12 text-blue-600 dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
+                              >
+                                Scan Live
+                              </TactileButton>
+                            </div>
+                          </div>
+                        </motion.div>
+                      );
+                    })}
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
 
-              {/* Create Custom Strategy */}
-              <section className="glass-panel rounded-2xl p-5 space-y-4">
-                <h3 className="text-sm font-bold flex items-center gap-2">
-                  <Plus className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                  New Strategy Rule
-                </h3>
-                <form onSubmit={createCustomStrategy} className="grid grid-cols-1 lg:grid-cols-12 gap-2.5">
-                  <input
-                    required
-                    value={csName}
-                    onChange={(e) => setCsName(e.target.value)}
-                    placeholder="Strategy name"
-                    className="lg:col-span-3 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs"
-                  />
-                  <input
-                    required
-                    value={csPrompt}
-                    onChange={(e) => setCsPrompt(e.target.value)}
-                    placeholder="Entry & filter conditions (e.g. London session sweep with 4h trend filter)"
-                    className="lg:col-span-5 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2 text-xs"
-                  />
-                  <select
-                    value={csTimeframe}
-                    onChange={(e) => setCsTimeframe(e.target.value)}
-                    className="lg:col-span-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 py-2 text-xs font-mono"
-                  >
-                    <option value="5m">5m</option>
-                    <option value="15m">15m</option>
-                    <option value="1h">1h</option>
-                    <option value="4h">4h</option>
-                  </select>
-                  <select
-                    value={csDispatch}
-                    onChange={(e) => setCsDispatch(e.target.value as DispatchMode)}
-                    className="lg:col-span-1 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 py-2 text-xs"
-                  >
-                    <option value="approve">Ask</option>
-                    <option value="auto">Auto</option>
-                  </select>
-                  <button
-                    type="submit"
-                    disabled={csSaving}
-                    className="lg:col-span-2 h-9 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer"
-                  >
-                    {csSaving ? "Saving..." : "Save Rule"}
-                  </button>
-                </form>
-
-                {customStrategies.length > 0 && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    {customStrategies.map((cs) => (
-                      <div
-                        key={cs.id}
-                        className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-3"
-                      >
-                        <div className="text-xs font-bold flex justify-between">
-                          <span>{cs.name}</span>
-                          <span className="font-mono text-[10px] text-blue-600 dark:text-sky-400">
-                            {cs.timeframe} · {cs.dispatch_mode}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-[var(--text-muted)] mt-1">
-                          {cs.rule_spec?.humanSummary || cs.description_prompt}
+              {/* SUB-TAB C: VISUAL STRATEGY RULE BUILDER (Clearly wired to AI Engine!) */}
+              {botsTab === "builder" && (
+                <div className="space-y-5">
+                  <section className="glass-panel rounded-2xl p-6 space-y-5">
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold flex items-center gap-2">
+                          <Plus className="w-4 h-4 text-blue-500" />
+                          Build a Custom Strategy Rule
+                        </h3>
+                        <p className="text-xs text-[var(--text-muted)] mt-1 max-w-2xl">
+                          <strong>How this connects to the AI Engine:</strong> When you save a rule below, it is stored in your account and evaluated live by the DashPredy AI Scanner on every candle close — right alongside the 18 built-in strategies. Matching setups appear in <strong>Watchlist &amp; Signals</strong> and follow your selected execution mode.
                         </p>
                       </div>
-                    ))}
-                  </div>
-                )}
-              </section>
-            </div>
+                    </div>
+
+                    <form onSubmit={createCustomStrategy} className="space-y-4">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                        <div>
+                          <label className="text-[11px] font-semibold block mb-1.5">1. Rule Name</label>
+                          <input
+                            required
+                            value={csName}
+                            onChange={(e) => setCsName(e.target.value)}
+                            placeholder="e.g. London Gold Sweep Sniper"
+                            className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] focus:border-blue-500/70 outline-none px-3 text-xs"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold block mb-1.5">
+                            2. Base Strategy Playbook
+                          </label>
+                          <PremiumSelect
+                            value={csBaseEngine}
+                            onChange={setCsBaseEngine}
+                            options={STRATEGY_CATALOG.map((s) => ({
+                              value: s.id,
+                              label: s.name,
+                              subtitle: s.summary,
+                              group: s.category,
+                              badge: s.timeframe,
+                            }))}
+                            searchable
+                            searchPlaceholder="Pick base strategy..."
+                            size="md"
+                            className="w-full"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold block mb-1.5">
+                            3. Execution Mode
+                          </label>
+                          <PremiumSelect
+                            value={csMode}
+                            onChange={(v) => setCsMode(v as BotDispatchMode)}
+                            options={[
+                              {
+                                value: "inherit",
+                                label: `Follow Global (${globalModeLabel})`,
+                                badge: "GLOBAL",
+                                badgeTone: "blue",
+                              },
+                              { value: "auto", label: "Auto-Trade", badge: "AUTO", badgeTone: "emerald" },
+                              { value: "approve", label: "Ask Permission", badge: "ASK", badgeTone: "amber" },
+                              { value: "notify_only", label: "Alerts Only", badge: "ALERT" },
+                            ]}
+                            searchable={false}
+                            size="md"
+                            className="w-full"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div>
+                          <label className="text-[11px] font-semibold block mb-1.5">4. Timeframe</label>
+                          <SegmentedControl
+                            value={csTf}
+                            onChange={setCsTf}
+                            options={[
+                              { value: "5m", label: "5m" },
+                              { value: "15m", label: "15m" },
+                              { value: "1h", label: "1h" },
+                              { value: "4h", label: "4h" },
+                            ]}
+                            fullWidth
+                            size="sm"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold block mb-1.5">5. Trend Filter</label>
+                          <PremiumSelect
+                            value={csTrendFilter}
+                            onChange={(v) => setCsTrendFilter(v as typeof csTrendFilter)}
+                            options={[
+                              { value: "ema_20_50", label: "EMA 20 / 50 Aligned" },
+                              { value: "htf_4h_bias", label: "4H Higher-TF Bias" },
+                              { value: "none", label: "Allow Counter-Trend" },
+                            ]}
+                            searchable={false}
+                            size="sm"
+                            className="w-full"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="text-[11px] font-semibold block mb-1.5">6. Session Window</label>
+                          <PremiumSelect
+                            value={csSessionFilter}
+                            onChange={(v) => setCsSessionFilter(v as typeof csSessionFilter)}
+                            options={[
+                              { value: "all", label: "All Sessions (24/7)" },
+                              { value: "london_ny", label: "London & NY Killzone" },
+                              { value: "asia_sweep", label: "Asia Sweep Window" },
+                            ]}
+                            searchable={false}
+                            size="sm"
+                            className="w-full"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-3 gap-2">
+                          <div>
+                            <label className="text-[10px] font-semibold text-[var(--text-subtle)] block mb-1.5">
+                              SL (×ATR)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={csSlAtr}
+                              onChange={(e) => setCsSlAtr(e.target.value)}
+                              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-semibold text-[var(--text-subtle)] block mb-1.5">
+                              TP (R:R)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.1"
+                              value={csRR}
+                              onChange={(e) => setCsRR(e.target.value)}
+                              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[10px] font-semibold text-[var(--text-subtle)] block mb-1.5">
+                              AI Min %
+                            </label>
+                            <input
+                              type="number"
+                              value={csMinConf}
+                              onChange={(e) => setCsMinConf(e.target.value)}
+                              className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs font-mono"
+                            />
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Target Markets Multi-Select Pills */}
+                      <div>
+                        <label className="text-[11px] font-semibold block mb-1.5">
+                          7. Target Pairs ({csSymbols.length} selected)
+                        </label>
+                        <div className="flex flex-wrap gap-1.5">
+                          {QUICK_FAVORITES.concat(["ADAUSDT", "AVAXUSDT", "LINKUSDT", "USDJPY", "US30"]).map((sym) => {
+                            const selected = csSymbols.includes(sym);
+                            return (
+                              <button
+                                key={sym}
+                                type="button"
+                                onClick={() =>
+                                  setCsSymbols((prev) =>
+                                    selected ? prev.filter((s) => s !== sym) : [...prev, sym]
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-mono font-semibold border transition active:scale-95 cursor-pointer ${
+                                  selected
+                                    ? "bg-blue-600 text-white border-blue-600"
+                                    : "bg-[var(--input-bg)] border-[var(--border)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                }`}
+                              >
+                                {selected && <Check className="w-3 h-3 inline mr-1" />}
+                                {sym}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[11px] font-semibold block mb-1.5">
+                          8. Extra Notes / Context (Optional)
+                        </label>
+                        <input
+                          value={csNotes}
+                          onChange={(e) => setCsNotes(e.target.value)}
+                          placeholder="Optional: e.g. Avoid entering right before CPI news or when RSI > 70"
+                          className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
+                        />
+                      </div>
+
+                      {/* Live Plain-English Engine Preview */}
+                      <div className="rounded-xl bg-blue-600/8 border border-blue-500/25 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="text-xs space-y-0.5">
+                          <div className="font-bold text-blue-600 dark:text-sky-400">
+                            Live AI Engine Preview
+                          </div>
+                          <div className="text-[var(--text-muted)]">
+                            On every <strong>{csTf}</strong> candle close across{" "}
+                            <strong>{csSymbols.length ? csSymbols.join(", ") : "all pairs"}</strong>, run{" "}
+                            <strong>{selectedPlaybook.name}</strong> ({csTrendFilter === "ema_20_50" ? "EMA 20/50 trend" : csTrendFilter === "htf_4h_bias" ? "4H bias" : "any direction"}), require AI confidence{" "}
+                            <strong>≥{csMinConf}%</strong>, set SL at <strong>{csSlAtr}×ATR</strong> and TP at{" "}
+                            <strong>{csRR}R</strong>, and route via{" "}
+                            <strong>
+                              {csMode === "inherit" ? `Follow Global (${globalModeLabel})` : csMode}
+                            </strong>
+                            .
+                          </div>
+                        </div>
+
+                        <TactileButton
+                          type="submit"
+                          disabled={compilingRule}
+                          className="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shrink-0 shadow-md shadow-blue-600/25"
+                        >
+                          {compilingRule ? "Activating..." : "Save & Activate Rule"}
+                        </TactileButton>
+                      </div>
+                    </form>
+                  </section>
+
+                  {/* Saved Custom Rules List */}
+                  <section className="glass-panel rounded-2xl overflow-hidden">
+                    <div className="px-5 py-3.5 border-b border-[var(--border)] flex items-center justify-between">
+                      <h3 className="text-sm font-bold">
+                        Your Saved Strategy Rules ({customStrategies.length})
+                      </h3>
+                      <span className="text-[11px] text-[var(--text-muted)]">
+                        Active rules run automatically inside Watchlist &amp; Signals
+                      </span>
+                    </div>
+                    {customStrategies.length === 0 ? (
+                      <div className="p-6 text-xs text-[var(--text-muted)]">
+                        No custom rules created yet. Build one above to add your own rule directly into the AI Scanner.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-[var(--border)]">
+                        {customStrategies.map((cs) => (
+                          <div
+                            key={cs.id}
+                            className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-bold text-sm">{cs.name}</span>
+                                <span className="text-[11px] font-mono px-2 py-0.5 rounded bg-black/[0.05] dark:bg-white/[0.06]">
+                                  {cs.timeframe}
+                                </span>
+                                <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                                  {(cs.symbols || []).join(", ")}
+                                </span>
+                              </div>
+                              <p className="text-xs text-[var(--text-muted)]">
+                                {cs.rule_spec?.humanSummary || cs.description_prompt}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                              <PremiumSelect
+                                value={cs.dispatch_mode || "inherit"}
+                                onChange={(val) =>
+                                  updateCustomStrategyMode(cs.id, val as BotDispatchMode)
+                                }
+                                options={[
+                                  { value: "inherit", label: `Global (${globalModeLabel})`, badge: "GLOBAL", badgeTone: "blue" },
+                                  { value: "auto", label: "Auto-Trade", badge: "AUTO", badgeTone: "emerald" },
+                                  { value: "approve", label: "Ask Permission", badge: "ASK", badgeTone: "amber" },
+                                  { value: "notify_only", label: "Alerts Only" },
+                                ]}
+                                searchable={false}
+                                size="xs"
+                                align="right"
+                              />
+                              <TactileSwitch
+                                checked={cs.is_active}
+                                onChange={(next) => toggleCustomStrategy(cs.id, next)}
+                                label={cs.is_active ? "Active" : "Paused"}
+                                size="sm"
+                                color="emerald"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => deleteCustomStrategy(cs.id)}
+                                className="p-1.5 rounded-lg text-[var(--text-subtle)] hover:text-rose-500 hover:bg-rose-500/10 transition cursor-pointer"
+                                title="Delete rule"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </AnimatedSection>
           )}
 
           {/* ================= 5. BACKTEST ================= */}
           {section === "backtest" && (
-            <div className="space-y-5">
+            <AnimatedSection sectionKey="sec-backtest" className="space-y-5">
               <section className="glass-panel rounded-2xl p-5 space-y-4">
-                <h2 className="text-base font-bold">Strategy Backtest</h2>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
-                  <select
-                    value={btSymbol}
-                    onChange={(e) => setBtSymbol(e.target.value)}
-                    className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs font-mono"
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                  <div className="lg:col-span-2">
+                    <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
+                      Market Pair (44 Instruments)
+                    </label>
+                    <PremiumSelect
+                      value={btSymbol}
+                      onChange={setBtSymbol}
+                      options={marketSelectOptions}
+                      searchable
+                      searchPlaceholder="Search crypto, FX, metals..."
+                      size="sm"
+                      className="w-full"
+                    />
+                  </div>
+
+                  <div className="lg:col-span-2">
+                    <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
+                      Strategy (All 18 Built-In)
+                    </label>
+                    <PremiumSelect
+                      value={btStrategy}
+                      onChange={setBtStrategy}
+                      options={strategySelectOptions}
+                      searchable
+                      searchPlaceholder="Search strategies..."
+                      size="sm"
+                      className="w-full"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
+                      Timeframe
+                    </label>
+                    <SegmentedControl
+                      value={btTf}
+                      onChange={setBtTf}
+                      options={[
+                        { value: "15", label: "15m" },
+                        { value: "60", label: "1h" },
+                        { value: "240", label: "4h" },
+                      ]}
+                      fullWidth
+                      size="sm"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
+                      Target R:R
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      value={btRR}
+                      onChange={(e) => setBtRR(e.target.value)}
+                      className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[var(--border)]">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span className="text-xs text-[var(--text-muted)]">Quality Filter:</span>
+                    <SegmentedControl
+                      value={btAiMode}
+                      onChange={setBtAiMode}
+                      options={[
+                        { value: "a_plus", label: "Strict (76%+)" },
+                        { value: "moderate", label: "Balanced (68%+)" },
+                        { value: "raw", label: "All Signals" },
+                      ]}
+                      size="xs"
+                    />
+                  </div>
+
+                  <TactileButton
+                    onClick={() => runBacktest()}
+                    disabled={btRunning}
+                    className="h-9 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-md shadow-blue-600/25"
                   >
-                    {MARKETS.map((m) => (
-                      <option key={m.symbol} value={m.symbol}>
-                        {m.symbol} — {m.label}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={btStrategy}
-                    onChange={(e) => setBtStrategy(e.target.value)}
-                    className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs"
-                  >
-                    <option value="all">Combined Strategies</option>
-                    <option value="vol_squeeze_breakout">Volatility Breakout</option>
-                    <option value="trend_pullback">Trend Pullback</option>
-                    <option value="smc_sweep">Liquidity Sweep</option>
-                  </select>
-                  <select
-                    value={btAiMode}
-                    onChange={(e) => setBtAiMode(e.target.value)}
-                    className="w-full rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 py-2.5 text-xs"
-                  >
-                    <option value="a_plus">High Conviction Filter</option>
-                    <option value="moderate">Balanced Filter</option>
-                    <option value="off">Unfiltered</option>
-                  </select>
-                  <button
-                    type="button"
-                    onClick={runBacktest}
-                    disabled={btLoading}
-                    className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs cursor-pointer disabled:opacity-50"
-                  >
-                    {btLoading ? "Simulating..." : "Run Backtest"}
-                  </button>
+                    <Play className="w-3.5 h-3.5" />
+                    {btRunning ? "Running Backtest..." : "Run Historical Backtest"}
+                  </TactileButton>
                 </div>
               </section>
 
               {btResult && (
-                <section className="glass-panel rounded-2xl p-5 space-y-4">
-                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 font-mono">
-                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
-                      <div className="text-[11px] font-sans text-[var(--text-muted)]">Net Return</div>
-                      <div className="text-xl font-bold mt-1">{btResult.returnPct}%</div>
-                    </div>
-                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
-                      <div className="text-[11px] font-sans text-[var(--text-muted)]">Profit Factor</div>
-                      <div className="text-xl font-bold mt-1">{btResult.profitFactor}</div>
-                    </div>
-                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
-                      <div className="text-[11px] font-sans text-[var(--text-muted)]">Max Drawdown</div>
-                      <div className="text-xl font-bold mt-1">{btResult.maxDdPct}%</div>
-                    </div>
-                    <div className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4">
-                      <div className="text-[11px] font-sans text-[var(--text-muted)]">Status</div>
-                      <div className="text-xs font-bold mt-2 text-emerald-600 dark:text-emerald-400">
-                        {btResult.propStatus}
+                <>
+                  <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                    <div className="glass-panel rounded-2xl p-4">
+                      <div className="text-xs text-[var(--text-muted)]">Net Return</div>
+                      <div
+                        className={`text-xl font-mono font-bold mt-1 ${
+                          btResult.returnPct >= 0 ? "text-emerald-500" : "text-rose-500"
+                        }`}
+                      >
+                        {btResult.returnPct >= 0 ? "+" : ""}
+                        {btResult.returnPct}%
+                      </div>
+                      <div className="text-[11px] font-mono text-[var(--text-subtle)]">
+                        {btResult.provider} · {btResult.barsAnalyzed} bars
                       </div>
                     </div>
+                    <div className="glass-panel rounded-2xl p-4">
+                      <div className="text-xs text-[var(--text-muted)]">Win Rate</div>
+                      <div className="text-xl font-mono font-bold mt-1">{btResult.winRatePct}%</div>
+                    </div>
+                    <div className="glass-panel rounded-2xl p-4">
+                      <div className="text-xs text-[var(--text-muted)]">Profit Factor</div>
+                      <div className="text-xl font-mono font-bold mt-1">{btResult.profitFactor}</div>
+                    </div>
+                    <div className="glass-panel rounded-2xl p-4">
+                      <div className="text-xs text-[var(--text-muted)]">Max Drawdown</div>
+                      <div className="text-xl font-mono font-bold mt-1 text-rose-500">
+                        -{btResult.maxDdPct}%
+                      </div>
+                    </div>
+                    <div className="glass-panel rounded-2xl p-4">
+                      <div className="text-xs text-[var(--text-muted)]">Trades Taken</div>
+                      <div className="text-xl font-mono font-bold mt-1">{btResult.tradesTaken}</div>
+                    </div>
                   </div>
-                  <EquityChart
-                    equityCurve={btResult.equityCurve}
-                    drawdownCurve={btResult.drawdownCurve}
-                    initialBalance={btResult.initialBalance}
-                  />
-                </section>
+
+                  <div className="glass-panel rounded-2xl p-5">
+                    <EquityChart
+                      equityCurve={btResult.equityCurve}
+                      drawdownCurve={btResult.drawdownCurve || []}
+                      initialBalance={btResult.initialBalance || 100000}
+                    />
+                  </div>
+                </>
               )}
-            </div>
+            </AnimatedSection>
           )}
 
-          {/* ================= 6. BROKERS & PERMISSIONS ================= */}
+          {/* ================= 6. BROKERS (Multi-Broker Directory + Permissions) ================= */}
           {section === "brokers" && (
-            <div className="space-y-5">
-              <section className="glass-panel rounded-2xl p-6 space-y-4">
-                <div>
-                  <h2 className="text-base font-bold">Connect Your Brokerage Account</h2>
-                  <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                    Your API keys are encrypted exclusively under your user account and controlled by the permission toggles below.
-                  </p>
+            <AnimatedSection sectionKey="sec-brokers" className="space-y-6">
+              {/* Supported Broker Directory */}
+              <section className="glass-panel rounded-2xl p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-bold">Supported Brokerages &amp; Market Feeds</h2>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Select any brokerage to connect your own encrypted keys and route signals directly through its feed.
+                    </p>
+                  </div>
+                  <SegmentedControl
+                    value={brokerCatFilter}
+                    onChange={setBrokerCatFilter}
+                    options={[
+                      { value: "ALL", label: `All (${SUPPORTED_BROKERS.length})` },
+                      { value: "Crypto Exchanges", label: "Crypto" },
+                      { value: "Forex, CFD & Prop Firms", label: "Forex & Prop" },
+                      { value: "Local Docker / Webhook Bridge", label: "Docker Bridge" },
+                    ]}
+                    size="xs"
+                  />
                 </div>
 
-                <form
-                  onSubmit={connectBrokerAccount}
-                  className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3"
-                >
-                  <select
-                    value={newBrokerType}
-                    onChange={(e) => setNewBrokerType(e.target.value)}
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-semibold"
-                  >
-                    {SUPPORTED_BROKERS.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.name}
-                      </option>
-                    ))}
-                  </select>
-                  <select
-                    value={newBrokerEnv}
-                    onChange={(e) => setNewBrokerEnv(e.target.value)}
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                  >
-                    <option value="DEMO">Demo / Testnet</option>
-                    <option value="LIVE">Live Account</option>
-                  </select>
-                  <input
-                    value={newBrokerLabel}
-                    onChange={(e) => setNewBrokerLabel(e.target.value)}
-                    placeholder="Account nickname"
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-                  />
-                  <input
-                    required
-                    value={newApiKey}
-                    onChange={(e) => setNewApiKey(e.target.value)}
-                    placeholder="API Key"
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                  />
-                  <input
-                    type="password"
-                    value={newApiSecret}
-                    onChange={(e) => setNewApiSecret(e.target.value)}
-                    placeholder="API Secret"
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                  />
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={newMaxLot}
-                    onChange={(e) => setNewMaxLot(e.target.value)}
-                    placeholder="Max Lot Cap"
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                  />
-                  <input
-                    type="number"
-                    step="50"
-                    value={newMaxRiskUsd}
-                    onChange={(e) => setNewMaxRiskUsd(e.target.value)}
-                    placeholder="Max Risk $ Cap"
-                    className="h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                  />
-                  <button
-                    type="submit"
-                    disabled={savingBroker}
-                    className="h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs cursor-pointer"
-                  >
-                    {savingBroker ? "Connecting..." : "Connect Account"}
-                  </button>
-                </form>
-
-                {/* Saved Accounts with Granular Permission Switches */}
-                {savedAccounts.length > 0 && (
-                  <div className="space-y-3 pt-2">
-                    {savedAccounts.map((acc) => (
-                      <div
-                        key={acc.id}
-                        className="rounded-xl bg-[var(--input-bg)] border border-[var(--border)] p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4"
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                  {SUPPORTED_BROKERS.filter(
+                    (b) => brokerCatFilter === "ALL" || b.category === brokerCatFilter
+                  ).map((b) => {
+                    const selected = newBrokerType === b.id;
+                    return (
+                      <motion.button
+                        key={b.id}
+                        type="button"
+                        whileTap={{ scale: 0.98 }}
+                        onClick={() => {
+                          setNewBrokerType(b.id);
+                          setNewBrokerLabel(`${b.name.split(" ")[0]} ${newBrokerEnv}`);
+                        }}
+                        className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
+                          selected
+                            ? "border-blue-500 bg-blue-600/10 shadow-sm"
+                            : "border-[var(--border)] bg-black/[0.015] dark:bg-white/[0.02] hover:border-[var(--border-strong)]"
+                        }`}
                       >
-                        <div>
-                          <div className="text-sm font-bold flex items-center gap-2">
-                            <span>{acc.label}</span>
-                            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-blue-600/10 text-blue-700 dark:text-sky-300">
-                              {acc.environment}
-                            </span>
-                          </div>
-                          <div className="text-[11px] font-mono text-[var(--text-muted)] mt-0.5">
-                            {acc.api_key_preview || "Bridge"} · Max {acc.max_lot_cap} lots · Max $
-                            {acc.max_risk_usd_cap} risk
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-3 text-xs">
-                          {[
-                            { field: "permReadBalance", val: acc.perm_read_balance, label: "Read" },
-                            { field: "permManualTrade", val: acc.perm_manual_trade, label: "Manual Trade" },
-                            { field: "permBotAutoTrade", val: acc.perm_bot_auto_trade, label: "Bot Auto-Trade" },
-                            { field: "permAutoFlatten", val: acc.perm_auto_flatten, label: "Risk Flatten" },
-                          ].map((perm) => (
-                            <label key={perm.field} className="flex items-center gap-1.5 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={perm.val}
-                                onChange={(e) =>
-                                  toggleBrokerPermission(
-                                    acc.id,
-                                    perm.field as "permReadBalance",
-                                    e.target.checked
-                                  )
-                                }
-                                className="w-3.5 h-3.5 accent-blue-600"
-                              />
-                              {perm.label}
-                            </label>
-                          ))}
-
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await fetch(`/api/accounts?id=${encodeURIComponent(acc.id)}`, {
-                                method: "DELETE",
-                              });
-                              toast.info("Broker removed");
-                              loadWorkspaceState();
-                              syncBroker(true);
-                            }}
-                            className="p-1.5 text-[var(--text-muted)] hover:text-rose-600 cursor-pointer"
-                            title="Disconnect"
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold truncate">{b.name}</span>
+                          <span
+                            className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded uppercase shrink-0 ${
+                              b.status === "Local Docker Only"
+                                ? "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                : b.status === "Live Feed + Execution"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : "bg-blue-500/15 text-blue-600 dark:text-sky-300"
+                            }`}
                           >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                            {b.status === "Local Docker Only"
+                              ? "Docker"
+                              : b.status === "EA Bridge Ready"
+                              ? "MT4/MT5"
+                              : "API"}
+                          </span>
                         </div>
-                      </div>
-                    ))}
+                        <div className="text-[11px] text-[var(--text-muted)] mt-1 truncate">
+                          {b.mode}
+                        </div>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </section>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                {/* Connect Form */}
+                <section className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4">
+                  <div>
+                    <h2 className="text-sm font-bold">Connect {selectedBrokerMeta.name}</h2>
+                    <p className="text-xs text-[var(--text-muted)] mt-1">
+                      Credentials are AES-256-GCM encrypted per user account. Use trade-only permissions with withdrawals disabled.
+                    </p>
                   </div>
+
+                  {selectedBrokerMeta.note && (
+                    <div className="rounded-xl bg-amber-500/10 border border-amber-500/30 p-3 text-[11px] text-amber-800 dark:text-amber-200 flex items-start gap-2">
+                      <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>{selectedBrokerMeta.note}</span>
+                    </div>
+                  )}
+
+                  <form onSubmit={connectBrokerAccount} className="space-y-3">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
+                          Brokerage
+                        </label>
+                        <PremiumSelect
+                          value={newBrokerType}
+                          onChange={setNewBrokerType}
+                          options={brokerSelectOptions}
+                          searchable
+                          searchPlaceholder="Search broker..."
+                          size="sm"
+                          className="w-full"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
+                          Environment
+                        </label>
+                        <SegmentedControl
+                          value={newBrokerEnv}
+                          onChange={setNewBrokerEnv}
+                          options={[
+                            { value: "DEMO", label: "Demo" },
+                            { value: "LIVE", label: "Live" },
+                            { value: "PAPER", label: "Paper" },
+                          ]}
+                          fullWidth
+                          size="sm"
+                        />
+                      </div>
+                    </div>
+
+                    <input
+                      value={newBrokerLabel}
+                      onChange={(e) => setNewBrokerLabel(e.target.value)}
+                      placeholder="Account label (e.g. My Funded Account)"
+                      className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
+                    />
+                    <input
+                      required
+                      value={newApiKey}
+                      onChange={(e) => setNewApiKey(e.target.value)}
+                      placeholder={
+                        selectedBrokerMeta.connectionType === "mt5_ea"
+                          ? "MT5 Account Number / Bridge Token"
+                          : selectedBrokerMeta.connectionType === "docker_bridge"
+                          ? "Local Docker Bridge Token / Webhook Key"
+                          : "API Key / Access Token"
+                      }
+                      className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                    />
+                    <input
+                      required
+                      type="password"
+                      value={newApiSecret}
+                      onChange={(e) => setNewApiSecret(e.target.value)}
+                      placeholder="API Secret / Passphrase"
+                      className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
+                          Max Lot Cap
+                        </label>
+                        <input
+                          type="number"
+                          step="0.1"
+                          value={newMaxLot}
+                          onChange={(e) => setNewMaxLot(e.target.value)}
+                          className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
+                          Max Risk / Trade ($)
+                        </label>
+                        <input
+                          type="number"
+                          step="50"
+                          value={newMaxRiskUsd}
+                          onChange={(e) => setNewMaxRiskUsd(e.target.value)}
+                          className="w-full h-9 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                        />
+                      </div>
+                    </div>
+
+                    <TactileButton
+                      type="submit"
+                      disabled={savingBroker}
+                      className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold cursor-pointer shadow-md shadow-blue-600/25"
+                    >
+                      {savingBroker ? "Encrypting & Verifying..." : "Save & Connect Brokerage"}
+                    </TactileButton>
+                  </form>
+
+                  <div className="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs text-[var(--text-muted)]">MetaTrader 5 Prop-Firm Bridge</span>
+                    <a
+                      href="/api/ea/download"
+                      className="h-8 px-3 rounded-lg glass-pill text-xs font-semibold inline-flex items-center gap-1.5 hover:border-blue-500/40"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Download MT5 EA (.mq5)
+                    </a>
+                  </div>
+                </section>
+
+                {/* Connected Accounts + Tactile Permission Switches */}
+                <section className="lg:col-span-7 glass-panel rounded-2xl p-6 space-y-4">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold">
+                      Connected Accounts &amp; Permissions ({accounts.length})
+                    </h2>
+                    {isConnected && (
+                      <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Active: {broker?.accountLabel}
+                      </span>
+                    )}
+                  </div>
+
+                  {accounts.length === 0 ? (
+                    <div className="text-xs text-[var(--text-muted)] py-4">
+                      {isSuperAdmin
+                        ? "Your Founder workspace connection is active. Add any additional brokerage accounts on the left to manage multiple accounts."
+                        : "No brokerage connected yet. Connect your API key on the left to unlock manual and automated execution."}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {accounts.map((acc) => (
+                        <div
+                          key={acc.id}
+                          className="rounded-xl border border-[var(--border)] p-4 space-y-3.5"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <div className="font-bold text-sm flex items-center gap-2">
+                                {acc.label}
+                                <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded-md bg-blue-600/12 text-blue-600 dark:text-sky-300">
+                                  {acc.broker_type} · {acc.environment}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-mono text-[var(--text-subtle)] mt-0.5">
+                                {acc.api_key_masked || "Encrypted"} · Max {acc.max_lot_cap ?? 10} lots · Max $
+                                {acc.max_risk_usd_cap ?? 2500}/trade
+                              </div>
+                            </div>
+
+                            {acc.webhook_token && (
+                              <TactileButton
+                                onClick={() => {
+                                  navigator.clipboard.writeText(
+                                    `${window.location.origin}/api/webhooks/tradingview/${acc.webhook_token}`
+                                  );
+                                  toast.success("Copied personal webhook URL");
+                                }}
+                                className="h-7 px-2.5 rounded-lg glass-pill text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Copy className="w-3 h-3" />
+                                Webhook URL
+                              </TactileButton>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-2.5 border-t border-[var(--border)]">
+                            {(
+                              [
+                                ["permReadBalance", acc.perm_read_balance ?? true, "Read"],
+                                ["permManualTrade", acc.perm_manual_trade ?? true, "Manual"],
+                                ["permBotAutoTrade", acc.perm_bot_auto_trade ?? true, "Auto-Bot"],
+                                ["permAutoFlatten", acc.perm_auto_flatten ?? true, "Flatten"],
+                              ] as const
+                            ).map(([field, val, label]) => (
+                              <TactileSwitch
+                                key={field}
+                                checked={Boolean(val)}
+                                onChange={(next) => toggleBrokerPermission(acc.id, field, next)}
+                                label={label}
+                                size="sm"
+                                color="emerald"
+                              />
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </section>
+              </div>
+            </AnimatedSection>
+          )}
+
+          {/* ================= 7. COMMUNITY & PAYWALL GATE ================= */}
+          {section === "community" && (
+            <AnimatedSection sectionKey="sec-community" className="space-y-5">
+              {/* Access & Payment Gate Card */}
+              <section className="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+                <div className="space-y-1">
+                  <h2 className="text-sm font-bold flex items-center gap-2">
+                    <Lock className="w-4 h-4 text-blue-500" />
+                    Member Access &amp; Payment Gate
+                  </h2>
+                  <p className="text-xs text-[var(--text-muted)] max-w-2xl">
+                    Your Founder account (<strong>{initialEmail}</strong>) always has unrestricted access. External members connect their own broker API keys and can be gated behind subscription checkout before activating live bots.
+                  </p>
+                </div>
+                {isAdmin && (
+                  <TactileSwitch
+                    checked={paywallEnabled}
+                    onChange={async (next) => {
+                      setPaywallEnabled(next);
+                      await persistSettings(
+                        settings,
+                        buildBotStatesBlob(bots, feedSource, enabledStrategies, next)
+                      );
+                      toast.success(
+                        next
+                          ? "Payment gate armed for new external sign-ups"
+                          : "Open community preview enabled"
+                      );
+                    }}
+                    label={paywallEnabled ? "Payment Gate Armed" : "Open Invite Mode"}
+                    size="md"
+                    color="blue"
+                  />
                 )}
               </section>
 
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <section className="glass-panel rounded-2xl p-6 space-y-3">
-                  <h3 className="text-sm font-bold">MetaTrader 5 Expert Advisor</h3>
-                  <p className="text-xs text-[var(--text-muted)]">
-                    Attach to a single chart in MetaTrader 5 and allow WebRequest to{" "}
-                    <code className="font-mono">https://dashpredy-app.vercel.app</code>.
-                  </p>
-                  <a
-                    href="/api/ea/download?token=dashpredy-mt5-bridge"
-                    className="h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-2"
-                  >
-                    <Download className="w-4 h-4" />
-                    Download DashPredyBridge.mq5
-                  </a>
-                </section>
-
-                <section className="glass-panel rounded-2xl p-6 space-y-3">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
-                    <Webhook className="w-4 h-4 text-blue-600 dark:text-sky-400" />
-                    Personal Signal Endpoint
-                  </h3>
-                  <div className="flex gap-2">
-                    <input
-                      readOnly
-                      value={`${origin}/api/webhooks/tradingview/${webhookToken}`}
-                      className="flex-1 h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => {
-                        navigator.clipboard.writeText(
-                          `${origin}/api/webhooks/tradingview/${webhookToken}`
-                        );
-                        toast.success("Copied");
-                      }}
-                      className="h-10 px-3 rounded-xl glass-pill text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
-                    >
-                      <Copy className="w-3.5 h-3.5" /> Copy
-                    </button>
-                  </div>
-                </section>
-              </div>
-            </div>
-          )}
-
-          {/* ================= 7. COMMUNITY & MEMBER PERMISSIONS ================= */}
-          {section === "community" && (
-            <section className="glass-panel rounded-2xl overflow-hidden">
-              <div className="p-6 border-b border-[var(--border)]">
-                <h2 className="text-base font-bold">Community Access &amp; Permissions</h2>
-                <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                  {isAdmin
-                    ? "Manage member permissions. Community traders execute strictly through their own connected broker API keys."
-                    : "Your workspace runs shared strategies strictly through your own connected brokerage credentials."}
-                </p>
-              </div>
-
-              {!isAdmin ? (
-                <div className="p-6 text-xs space-y-2">
+              <section className="glass-panel rounded-2xl overflow-hidden">
+                <div className="p-5 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
                   <div>
-                    Signed in as: <strong className="font-mono">{initialEmail}</strong>
+                    <h2 className="text-sm font-bold">Community Members &amp; Permissions</h2>
+                    <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                      Each member executes strictly on their own encrypted brokerage connection — zero shared API keys.
+                    </p>
                   </div>
-                  <div>
-                    Execution Clearance:{" "}
-                    <strong className="uppercase">{canTrade ? "Trader" : "Viewer"}</strong>
-                  </div>
+                  <span className="text-xs font-mono px-2.5 py-1 rounded-lg glass-pill">
+                    Your role: {initialRole} · Plan: {initialTier}
+                  </span>
                 </div>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs">
-                    <thead className="text-[10px] uppercase text-[var(--text-subtle)] border-b border-[var(--border)]">
-                      <tr>
-                        <th className="text-left px-6 py-3.5">Member Email</th>
-                        <th className="text-left px-4 py-3.5">Connected Brokers</th>
-                        <th className="text-left px-4 py-3.5">Trading Permission</th>
-                        {isSuperAdmin && <th className="text-left px-4 py-3.5">Admin Role</th>}
-                        <th className="text-right px-6 py-3.5">Joined</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[var(--border)]">
-                      {members.map((m) => (
-                        <tr key={m.id}>
-                          <td className="px-6 py-3.5 font-medium">{m.email}</td>
-                          <td className="px-4 py-3.5 font-mono">{m.connectedBrokersCount}</td>
-                          <td className="px-4 py-3.5">
-                            {m.role === "super_admin" ? (
-                              <span className="font-semibold text-blue-600 dark:text-sky-400">
-                                Founder
-                              </span>
-                            ) : (
-                              <select
-                                value={m.community_access || "trader"}
-                                onChange={(e) =>
-                                  updateCommunityMember(m.id, {
-                                    communityAccess: e.target.value,
-                                  })
-                                }
-                                className="h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs"
-                              >
-                                <option value="trader">Trader (Own Broker Key)</option>
-                                <option value="viewer">Viewer Only</option>
-                                <option value="suspended">Suspended</option>
-                              </select>
-                            )}
-                          </td>
-                          {isSuperAdmin && (
+
+                {!isAdmin ? (
+                  <div className="p-6 text-xs text-[var(--text-muted)] space-y-2">
+                    <p>
+                      You are signed in as <strong>{initialEmail}</strong> with{" "}
+                      <strong>{canTrade ? "Trader" : "View-Only"}</strong> permissions.
+                    </p>
+                    <p>
+                      Connect your personal brokerage under <strong>Brokers</strong> to run shared strategies on your own account.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-xs">
+                      <thead className="text-[10px] uppercase text-[var(--text-subtle)] border-b border-[var(--border)]">
+                        <tr>
+                          <th className="text-left px-5 py-3">Member Email</th>
+                          <th className="text-left px-4 py-3">Connected Brokers</th>
+                          <th className="text-left px-4 py-3">Trading Permission</th>
+                          <th className="text-left px-4 py-3">Admin Role</th>
+                          <th className="text-right px-5 py-3">Joined</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[var(--border)]">
+                        {members.map((m) => (
+                          <tr key={m.id}>
+                            <td className="px-5 py-3.5 font-medium">{m.email}</td>
+                            <td className="px-4 py-3.5 font-mono">{m.broker_count}</td>
                             <td className="px-4 py-3.5">
                               {m.role === "super_admin" ? (
-                                <span className="font-mono text-[11px]">super_admin</span>
+                                <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                                  Founder (Full Access)
+                                </span>
                               ) : (
-                                <select
-                                  value={m.role}
-                                  onChange={(e) =>
-                                    updateCommunityMember(m.id, { role: e.target.value })
+                                <PremiumSelect
+                                  value={m.community_access}
+                                  onChange={(val) =>
+                                    updateMemberAccess(m.id, { communityAccess: val })
                                   }
-                                  className="h-8 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-2 text-xs"
-                                >
-                                  <option value="user">Member</option>
-                                  <option value="admin">Admin</option>
-                                </select>
+                                  options={[
+                                    { value: "trader", label: "Trader (Own Broker)", dotColor: "bg-emerald-500" },
+                                    { value: "viewer", label: "View Only", dotColor: "bg-amber-400" },
+                                    { value: "suspended", label: "Suspended", dotColor: "bg-rose-500" },
+                                  ]}
+                                  searchable={false}
+                                  size="xs"
+                                />
                               )}
                             </td>
-                          )}
-                          <td className="px-6 py-3.5 text-right text-[var(--text-muted)]">
-                            {new Date(m.created_at).toLocaleDateString()}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
+                            <td className="px-4 py-3.5 font-mono uppercase text-[11px]">{m.role}</td>
+                            <td className="px-5 py-3.5 text-right text-[var(--text-muted)]">
+                              {new Date(m.created_at).toLocaleDateString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </section>
+            </AnimatedSection>
           )}
 
-          {/* ================= 8. SETTINGS ================= */}
+          {/* ================= 8. GLOBAL SETTINGS ================= */}
           {section === "settings" && (
             <SettingsControlPanel
               settings={settings}
+              feedSource={feedSource}
+              onFeedSourceChange={handleFeedSourceChange}
               onChange={setSettings}
               onSave={(next) => persistSettings(next)}
+              onResetOverridesToGlobal={resetAllOverridesToGlobal}
               onEmergencyFlatten={emergencyFlatten}
               shieldLocked={shieldLocked}
               onUnlockShield={() => {
@@ -2095,97 +3328,63 @@ export default function BotControlCenter({
         </main>
       </div>
 
-      {/* MODAL 1: INLINE SIZE & TRADE FROM WATCHLIST / SIGNAL */}
-      {editingSignal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm">
-          <div className="glass-panel rounded-3xl p-6 w-full max-w-md space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">
-                Stage Order · {editingSignal.symbol} ({editingSignal.side})
-              </h3>
-              <button
-                type="button"
-                onClick={() => setEditingSignal(null)}
-                className="p-1 rounded-lg text-[var(--text-muted)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <OrderCalculatorTicket
-              compact
-              equity={equityVal}
-              livePrice={editingSignal.entry}
-              connected={isConnected}
-              canTrade={canTrade}
-              defaults={{
-                symbol: editingSignal.symbol,
-                side: editingSignal.side,
-                sizingMode: settings.sizing_mode,
-                riskPct: settings.default_risk_pct,
-                riskUsd: settings.default_risk_usd,
-                fixedLot: settings.default_fixed_lot,
-                lockSize: settings.lock_size,
-                leverage: settings.default_leverage,
-                initialEntry: editingSignal.entry,
-                initialSl: editingSignal.sl,
-                initialTp: editingSignal.tp,
-              }}
-              onExecuted={() => {
-                setEditingSignal(null);
-                setTimeout(() => syncBroker(true), 700);
-              }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* MODAL 2: EDIT LIVE POSITION SL / TP */}
-      {editingPos && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-sm">
-          <div className="glass-panel rounded-3xl p-6 w-full max-w-sm space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-bold">Edit Stops · {editingPos.symbol}</h3>
-              <button
-                type="button"
-                onClick={() => setEditingPos(null)}
-                className="p-1 rounded-lg text-[var(--text-muted)] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs font-semibold block mb-1">Stop Loss Price</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={editingPos.sl}
-                  onChange={(e) => setEditingPos({ ...editingPos, sl: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono text-rose-600 dark:text-rose-400"
-                />
+      {/* INLINE EDIT & EXECUTE MODAL FROM WATCHLIST / SIGNALS */}
+      <AnimatePresence>
+        {editingSignal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/55 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 8 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 8 }}
+              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+              className="glass-panel rounded-2xl w-full max-w-md p-5 space-y-4 bg-[var(--surface-solid)] shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h3 className="text-sm font-bold">
+                    Size &amp; Edit Setup — {editingSignal.symbol}
+                  </h3>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    Modify lot size, Risk $, Stop Loss, and Take Profit before sending.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingSignal(null)}
+                  className="p-1.5 rounded-lg hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1">Take Profit Price</label>
-                <input
-                  type="number"
-                  step="any"
-                  value={editingPos.tp}
-                  onChange={(e) => setEditingPos({ ...editingPos, tp: e.target.value })}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono text-emerald-600 dark:text-emerald-400"
-                />
-              </div>
-              <button
-                type="button"
-                onClick={savePositionStops}
-                className="w-full h-10 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-xs cursor-pointer"
-              >
-                Update Stops on Exchange
-              </button>
-            </div>
+              <OrderCalculatorTicket
+                compact
+                equity={equityVal}
+                livePrice={editingSignal.entry}
+                connected={isConnected}
+                canTrade={canTrade}
+                defaults={{
+                  symbol: editingSignal.symbol,
+                  side: editingSignal.side,
+                  sizingMode: settings.sizing_mode,
+                  riskPct: settings.default_risk_pct,
+                  riskUsd: settings.default_risk_usd,
+                  fixedLot: settings.default_fixed_lot,
+                  lockSize: settings.lock_size,
+                  leverage: settings.default_leverage,
+                  rr: settings.default_rr,
+                  initialEntry: editingSignal.entry,
+                  initialSl: editingSignal.sl,
+                  initialTp: editingSignal.tp,
+                }}
+                onExecuted={() => {
+                  setEditingSignal(null);
+                  setTimeout(() => syncBroker(true), 600);
+                }}
+              />
+            </motion.div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
     </div>
   );
 }

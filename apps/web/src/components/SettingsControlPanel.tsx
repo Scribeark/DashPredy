@@ -1,10 +1,19 @@
 "use client";
 
 import { useState } from "react";
-import { Bell, Save, Server, Shield, Sliders, Terminal } from "lucide-react";
+import { Bell, CheckCircle2, Save, Server, Shield, Sliders, Terminal as CliIcon } from "lucide-react";
 import { toast } from "sonner";
 import { useTheme } from "./ThemeProvider";
 import HoldKillSwitch from "./HoldKillSwitch";
+import { DATA_FEED_SOURCES } from "@/lib/markets";
+import { RequestedFeedSource } from "@/lib/marketFeeds";
+import {
+  AnimatedSection,
+  PremiumSelect,
+  SegmentedControl,
+  TactileButton,
+  TactileSwitch,
+} from "@/components/ui/Controls";
 
 export interface UserSettingsState {
   default_view: string;
@@ -48,25 +57,53 @@ export interface UserSettingsState {
 
 interface Props {
   settings: UserSettingsState;
+  feedSource: RequestedFeedSource;
+  onFeedSourceChange: (next: RequestedFeedSource) => void;
   onChange: (next: UserSettingsState) => void;
   onSave: (next: UserSettingsState) => Promise<void>;
+  onResetOverridesToGlobal: () => Promise<void>;
   onEmergencyFlatten: () => Promise<void>;
   shieldLocked: boolean;
   onUnlockShield: () => void;
 }
 
-type SettingsTab = "general" | "sizing" | "risk" | "automation" | "alerts";
+type SettingsTab = "automation" | "sizing" | "risk" | "general" | "alerts";
+
+const LEVERAGE_OPTS = [1, 2, 3, 5, 10, 15, 20, 25, 50].map((v) => ({
+  value: String(v),
+  label: `${v}x`,
+  badge: v <= 5 ? "Conservative" : v >= 20 ? "High" : undefined,
+  badgeTone: (v <= 5 ? "emerald" : "amber") as "emerald" | "amber",
+}));
+
+const LANDING_VIEWS = [
+  { value: "overview", label: "Overview", subtitle: "Equity, approvals, and open positions" },
+  { value: "charts", label: "Charts", subtitle: "Live market charts and order calculator" },
+  { value: "watchlist", label: "Watchlist & Signals", subtitle: "Live strategy scanner across 44 pairs" },
+  { value: "bots", label: "Bots & Strategies", subtitle: "Active bots, 18 strategies, and custom rules" },
+];
+
+const TIMEZONES = [
+  { value: "Europe/Prague", label: "CET / Europe (Prague)", subtitle: "FTMO & European prop rollover" },
+  { value: "America/New_York", label: "EST / New York", subtitle: "US equity & NY session close" },
+  { value: "UTC", label: "UTC (00:00)", subtitle: "Crypto perpetuals daily reset" },
+  { value: "Africa/Lagos", label: "WAT / Lagos (UTC+1)", subtitle: "West Africa local time" },
+  { value: "Europe/London", label: "GMT / London", subtitle: "London session baseline" },
+];
 
 export default function SettingsControlPanel({
   settings,
+  feedSource,
+  onFeedSourceChange,
   onChange,
   onSave,
+  onResetOverridesToGlobal,
   onEmergencyFlatten,
   shieldLocked,
   onUnlockShield,
 }: Props) {
   const { theme, setTheme } = useTheme();
-  const [tab, setTab] = useState<SettingsTab>("sizing");
+  const [tab, setTab] = useState<SettingsTab>("automation");
   const [saving, setSaving] = useState(false);
 
   const update = <K extends keyof UserSettingsState>(key: K, val: UserSettingsState[K]) => {
@@ -97,11 +134,18 @@ export default function SettingsControlPanel({
     setSaving(true);
     try {
       await onSave(settings);
-      toast.success("Settings saved to your account");
+      toast.success("Global settings saved and synced across workspace");
     } finally {
       setSaving(false);
     }
   };
+
+  const modeLabel =
+    settings.bot_submission_mode === "auto"
+      ? "Auto-Trade"
+      : settings.bot_submission_mode === "notify_only"
+      ? "Alerts Only"
+      : "Ask Permission";
 
   return (
     <div className="space-y-6 max-w-5xl">
@@ -109,330 +153,92 @@ export default function SettingsControlPanel({
         <div>
           <h2 className="text-lg font-bold">Global Settings</h2>
           <p className="text-xs text-[var(--text-muted)]">
-            All sizing defaults, risk caps, and bot execution rules persist to your account across devices.
+            Single source of truth for execution mode, sizing defaults, risk caps, and broker market feeds.
           </p>
         </div>
-        <button
-          type="button"
+        <TactileButton
           onClick={handleSave}
           disabled={saving}
-          className="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer shadow-sm disabled:opacity-50"
+          className="h-10 px-5 rounded-xl bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-2 cursor-pointer shadow-md shadow-blue-600/25 disabled:opacity-50"
         >
           <Save className="w-4 h-4" />
-          {saving ? "Saving..." : "Save Changes"}
-        </button>
+          {saving ? "Saving..." : "Save Global Settings"}
+        </TactileButton>
       </div>
 
-      {/* Category Tabs */}
-      <div className="flex flex-wrap gap-1.5 p-1.5 rounded-2xl glass-panel">
-        {[
-          { id: "sizing", label: "Order & Sizing Defaults", icon: Sliders },
-          { id: "risk", label: "Risk Guardrails", icon: Shield },
-          { id: "automation", label: "Bot & Signal Rules", icon: Server },
-          { id: "general", label: "Display & Workspace", icon: Sliders },
-          { id: "alerts", label: "Alerts & Local Engine", icon: Bell },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id as SettingsTab)}
-            className={`px-3.5 py-2 rounded-xl text-xs font-semibold cursor-pointer transition ${
-              tab === t.id ? "bg-blue-600 text-white" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {/* Animated Category Tabs */}
+      <SegmentedControl
+        value={tab}
+        onChange={(v) => setTab(v as SettingsTab)}
+        options={[
+          { value: "automation", label: "Bot & Signal Rules", dotColor: "bg-blue-500" },
+          { value: "sizing", label: "Order & Sizing" },
+          { value: "risk", label: "Risk Guardrails" },
+          { value: "general", label: "Workspace & Feeds" },
+          { value: "alerts", label: "Alerts & Docker" },
+        ]}
+        size="md"
+        className="flex-wrap"
+      />
 
-      {/* TAB 1: ORDER & SIZING DEFAULTS */}
-      {tab === "sizing" && (
-        <section className="glass-panel rounded-2xl p-6 space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Sizing Mode</label>
-              <select
-                value={settings.sizing_mode}
-                onChange={(e) => update("sizing_mode", e.target.value as UserSettingsState["sizing_mode"])}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-              >
-                <option value="risk_pct">Risk % of Equity</option>
-                <option value="risk_usd">Fixed Dollar Risk ($)</option>
-                <option value="fixed_lot">Fixed Lot / Quantity</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Risk (%)</label>
-              <input
-                type="number"
-                step="0.05"
-                value={settings.default_risk_pct}
-                onChange={(e) => update("default_risk_pct", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Dollar Risk ($)</label>
-              <input
-                type="number"
-                step="10"
-                value={settings.default_risk_usd}
-                onChange={(e) => update("default_risk_usd", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Fixed Lot / Qty</label>
-              <input
-                type="number"
-                step="0.01"
-                value={settings.default_fixed_lot}
-                onChange={(e) => update("default_fixed_lot", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Leverage</label>
-              <select
-                value={settings.default_leverage}
-                onChange={(e) => update("default_leverage", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              >
-                {[1, 2, 3, 5, 10, 15, 20, 25, 50].map((lv) => (
-                  <option key={lv} value={lv}>
-                    {lv}x
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Target R:R</label>
-              <input
-                type="number"
-                step="0.1"
-                value={settings.default_rr}
-                onChange={(e) => update("default_rr", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Order Type</label>
-              <select
-                value={settings.default_order_type}
-                onChange={(e) => update("default_order_type", e.target.value as "Market" | "Limit")}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-              >
-                <option value="Market">Market</option>
-                <option value="Limit">Limit</option>
-              </select>
-            </div>
-
-            <label className="flex items-center gap-2.5 text-xs font-medium pt-6 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.lock_size}
-                onChange={(e) => update("lock_size", e.target.checked)}
-                className="w-4 h-4 accent-blue-600"
-              />
-              Lock Quantity by default when dragging Stop Loss
-            </label>
-
-            <label className="flex items-center gap-2.5 text-xs font-medium pt-6 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={settings.reduce_only_default}
-                onChange={(e) => update("reduce_only_default", e.target.checked)}
-                className="w-4 h-4 accent-blue-600"
-              />
-              Attach Reduce-Only on all protective exit legs
-            </label>
-          </div>
-        </section>
-      )}
-
-      {/* TAB 2: RISK GUARDRAILS */}
-      {tab === "risk" && (
-        <div className="space-y-5">
-          <section className="glass-panel rounded-2xl p-6 space-y-5">
-            <div className="flex flex-wrap gap-2">
-              {["FTMO", "FundedNext", "The5ers", "Custom"].map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => applyPropPreset(p)}
-                  className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold border cursor-pointer ${
-                    settings.prop_preset === p
-                      ? "bg-blue-600 text-white border-blue-600"
-                      : "bg-[var(--input-bg)] border-[var(--border)]"
-                  }`}
-                >
-                  {p} Preset
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Daily Loss Halt (%)</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={settings.daily_loss_limit_pct}
-                  onChange={(e) => update("daily_loss_limit_pct", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Daily Loss Halt ($)</label>
-                <input
-                  type="number"
-                  step="50"
-                  value={settings.daily_loss_limit_usd}
-                  onChange={(e) => update("daily_loss_limit_usd", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Max Total Drawdown (%)</label>
-                <input
-                  type="number"
-                  step="0.5"
-                  value={settings.max_drawdown_pct}
-                  onChange={(e) => update("max_drawdown_pct", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Max Lot / Qty Cap</label>
-                <input
-                  type="number"
-                  step="0.1"
-                  value={settings.max_lot_size}
-                  onChange={(e) => update("max_lot_size", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Max Open Positions</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={settings.max_open_positions}
-                  onChange={(e) => update("max_open_positions", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Max Daily Trades</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={settings.max_daily_trades}
-                  onChange={(e) => update("max_daily_trades", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">Loss-Streak Pause</label>
-                <input
-                  type="number"
-                  min="1"
-                  value={settings.consecutive_loss_pause}
-                  onChange={(e) => update("consecutive_loss_pause", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                />
-              </div>
-              <div>
-                <label className="text-xs font-semibold block mb-1.5">News Pause Window</label>
-                <select
-                  value={settings.news_window_mins}
-                  onChange={(e) => update("news_window_mins", Number(e.target.value))}
-                  className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-                >
-                  <option value={0}>Disabled</option>
-                  <option value={15}>±15 min</option>
-                  <option value={30}>±30 min</option>
-                  <option value={60}>±60 min</option>
-                </select>
-              </div>
-            </div>
-          </section>
-
-          <section className="glass-panel rounded-2xl p-5 border-rose-500/35 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-            <div>
-              <div className="text-sm font-bold text-rose-600 dark:text-rose-400">
-                Emergency Flatten All Positions
-              </div>
-              <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                Closes all open positions on your connected account and locks bot execution until unlocked.
-              </p>
-            </div>
-            <div className="w-full sm:w-60 shrink-0">
-              {shieldLocked ? (
-                <button
-                  type="button"
-                  onClick={onUnlockShield}
-                  className="w-full h-10 rounded-xl bg-blue-600 text-white font-bold text-xs uppercase cursor-pointer"
-                >
-                  Unlock Trading
-                </button>
-              ) : (
-                <HoldKillSwitch onConfirm={onEmergencyFlatten} />
-              )}
-            </div>
-          </section>
-        </div>
-      )}
-
-      {/* TAB 3: BOT & SIGNAL AUTOMATION */}
+      {/* TAB 1: BOT & SIGNAL RULES (Global Cascade Control) */}
       {tab === "automation" && (
-        <section className="glass-panel rounded-2xl p-6 space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Default Bot Submission</label>
-              <select
-                value={settings.bot_submission_mode}
-                onChange={(e) =>
-                  update("bot_submission_mode", e.target.value as UserSettingsState["bot_submission_mode"])
-                }
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
+        <AnimatedSection sectionKey="tab-auto" className="glass-panel rounded-2xl p-6 space-y-6">
+          <div className="rounded-2xl bg-blue-600/8 border border-blue-500/20 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-2">
+                  <Server className="w-4 h-4 text-blue-500" />
+                  Global Execution Mode
+                </h3>
+                <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                  Every Watchlist pair and Bot set to <strong>Follow Global</strong> automatically runs in{" "}
+                  <strong className="text-blue-600 dark:text-sky-400">{modeLabel}</strong> mode.
+                </p>
+              </div>
+              <TactileButton
+                onClick={onResetOverridesToGlobal}
+                className="h-8 px-3 rounded-xl glass-pill text-[11px] font-semibold hover:border-blue-500/50 cursor-pointer inline-flex items-center gap-1.5"
               >
-                <option value="approve">Ask Permission Before Entry</option>
-                <option value="auto">Auto-Trade Immediately</option>
-                <option value="notify_only">Alert Notification Only</option>
-              </select>
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+                Sync All Pairs &amp; Bots to Global
+              </TactileButton>
             </div>
 
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Auto-Breakeven Trigger (R)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={settings.auto_be_trigger_r}
-                onChange={(e) => update("auto_be_trigger_r", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
+            <SegmentedControl
+              value={settings.bot_submission_mode}
+              onChange={(v) => {
+                const next = { ...settings, bot_submission_mode: v };
+                onChange(next);
+                onSave(next);
+                toast.success(
+                  `Global execution switched to ${
+                    v === "auto" ? "Auto-Trade" : v === "notify_only" ? "Alerts Only" : "Ask Permission"
+                  }`
+                );
+              }}
+              options={[
+                { value: "approve", label: "Ask Permission First", dotColor: "bg-amber-400" },
+                { value: "auto", label: "Auto-Trade", dotColor: "bg-emerald-500" },
+                { value: "notify_only", label: "Alerts Only", dotColor: "bg-slate-400" },
+              ]}
+              fullWidth
+              size="md"
+            />
+          </div>
 
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
             <div>
-              <label className="text-xs font-semibold block mb-1.5">Max Signal Age (sec)</label>
+              <label className="text-xs font-semibold block mb-1.5">Max Signal Lag (sec)</label>
               <input
                 type="number"
-                step="10"
                 value={settings.max_signal_lag_sec}
                 onChange={(e) => update("max_signal_lag_sec", Number(e.target.value))}
                 className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
               />
             </div>
-
             <div>
-              <label className="text-xs font-semibold block mb-1.5">Max Entry Slippage (%)</label>
+              <label className="text-xs font-semibold block mb-1.5">Max Slippage (%)</label>
               <input
                 type="number"
                 step="0.05"
@@ -441,9 +247,18 @@ export default function SettingsControlPanel({
                 className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
               />
             </div>
-
             <div>
-              <label className="text-xs font-semibold block mb-1.5">Trailing Stop Distance (%)</label>
+              <label className="text-xs font-semibold block mb-1.5">Auto-Breakeven (+R)</label>
+              <input
+                type="number"
+                step="0.1"
+                value={settings.auto_be_trigger_r}
+                onChange={(e) => update("auto_be_trigger_r", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Trailing SL Distance (%)</label>
               <input
                 type="number"
                 step="0.1"
@@ -454,136 +269,418 @@ export default function SettingsControlPanel({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-[var(--border)] grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-            {[
-              { k: "allow_override_entry", label: "Allow Signal Entry Override" },
-              { k: "allow_override_sl", label: "Allow Signal Stop-Loss Override" },
-              { k: "allow_override_tp", label: "Allow Signal Take-Profit Override" },
-              { k: "allow_override_qty", label: "Allow Signal Quantity Override" },
-              { k: "auto_be_include_fees", label: "Include Fees in Breakeven Offset" },
-              { k: "trailing_sl_enabled", label: "Enable Trailing Stop After +1R" },
-            ].map((item) => (
-              <label key={item.k} className="flex items-center gap-2.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(settings[item.k as keyof UserSettingsState])}
-                  onChange={(e) =>
-                    update(item.k as keyof UserSettingsState, e.target.checked as never)
-                  }
-                  className="w-4 h-4 accent-blue-600"
-                />
-                {item.label}
-              </label>
-            ))}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 border-t border-[var(--border)]">
+            <TactileSwitch
+              checked={settings.allow_override_sl}
+              onChange={(v) => update("allow_override_sl", v)}
+              label="Allow inline Stop Loss edits"
+              description="Edit stops directly on Watchlist rows, signals, and open positions"
+              color="emerald"
+            />
+            <TactileSwitch
+              checked={settings.allow_override_tp}
+              onChange={(v) => update("allow_override_tp", v)}
+              label="Allow inline Take Profit edits"
+              description="Adjust targets before approving or executing any setup"
+              color="emerald"
+            />
+            <TactileSwitch
+              checked={settings.allow_override_qty}
+              onChange={(v) => update("allow_override_qty", v)}
+              label="Allow custom Lot / Risk overrides"
+              description="Override default position sizing on individual setups"
+              color="blue"
+            />
+            <TactileSwitch
+              checked={settings.auto_be_include_fees}
+              onChange={(v) => update("auto_be_include_fees", v)}
+              label="Include broker fees in Breakeven"
+              description="Offsets breakeven slightly in profit to cover round-trip fees"
+              color="blue"
+            />
+            <TactileSwitch
+              checked={settings.trailing_sl_enabled}
+              onChange={(v) => update("trailing_sl_enabled", v)}
+              label="Enable Trailing Stop Loss"
+              description="Automatically trail stops once a trade moves in profit"
+              color="amber"
+            />
           </div>
-        </section>
+        </AnimatedSection>
       )}
 
-      {/* TAB 4: DISPLAY & WORKSPACE */}
-      {tab === "general" && (
-        <section className="glass-panel rounded-2xl p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <div>
-            <label className="text-xs font-semibold block mb-1.5">Appearance</label>
-            <select
-              value={theme}
-              onChange={(e) => setTheme(e.target.value as "light" | "dark")}
-              className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-            >
-              <option value="light">Light Mode</option>
-              <option value="dark">Dark Mode</option>
-            </select>
+      {/* TAB 2: ORDER & SIZING DEFAULTS */}
+      {tab === "sizing" && (
+        <AnimatedSection sectionKey="tab-sizing" className="glass-panel rounded-2xl p-6 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Sizing Mode</label>
+              <SegmentedControl
+                value={settings.sizing_mode}
+                onChange={(v) => update("sizing_mode", v)}
+                options={[
+                  { value: "risk_pct", label: "Risk %" },
+                  { value: "risk_usd", label: "Risk $" },
+                  { value: "fixed_lot", label: "Fixed Lot" },
+                ]}
+                fullWidth
+                size="md"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Order Type</label>
+              <SegmentedControl
+                value={settings.default_order_type}
+                onChange={(v) => update("default_order_type", v)}
+                options={[
+                  { value: "Market", label: "Market Order" },
+                  { value: "Limit", label: "Limit Order" },
+                ]}
+                fullWidth
+                size="md"
+              />
+            </div>
           </div>
 
-          <div>
-            <label className="text-xs font-semibold block mb-1.5">Default Startup View</label>
-            <select
-              value={settings.default_view}
-              onChange={(e) => update("default_view", e.target.value)}
-              className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-            >
-              <option value="overview">Overview</option>
-              <option value="terminal">Terminal</option>
-              <option value="watchlist">Watchlist &amp; Signals</option>
-              <option value="bots">Bots</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Risk (%)</label>
+              <input
+                type="number"
+                step="0.05"
+                value={settings.default_risk_pct}
+                onChange={(e) => update("default_risk_pct", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Dollar Risk ($)</label>
+              <input
+                type="number"
+                step="10"
+                value={settings.default_risk_usd}
+                onChange={(e) => update("default_risk_usd", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Fixed Lot / Qty</label>
+              <input
+                type="number"
+                step="0.01"
+                value={settings.default_fixed_lot}
+                onChange={(e) => update("default_fixed_lot", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Leverage</label>
+              <PremiumSelect
+                value={String(settings.default_leverage)}
+                onChange={(v) => update("default_leverage", Number(v))}
+                options={LEVERAGE_OPTS}
+                searchable={false}
+                size="md"
+                className="w-full"
+              />
+            </div>
           </div>
 
-          <div>
-            <label className="text-xs font-semibold block mb-1.5">Daily Drawdown Reset Clock</label>
-            <select
-              value={settings.rollover_tz}
-              onChange={(e) => update("rollover_tz", e.target.value)}
-              className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs"
-            >
-              <option value="Europe/Prague">Prague CE(S)T — FTMO</option>
-              <option value="UTC">UTC 00:00</option>
-              <option value="America/New_York">New York 17:00 Close</option>
-              <option value="Africa/Lagos">Lagos WAT (UTC+1)</option>
-            </select>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[var(--border)] items-center">
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Target Reward-to-Risk (R:R)</label>
+              <input
+                type="number"
+                step="0.1"
+                value={settings.default_rr}
+                onChange={(e) => update("default_rr", Number(e.target.value))}
+                className="w-full max-w-xs h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-3">
+              <TactileSwitch
+                checked={settings.lock_size}
+                onChange={(v) => update("lock_size", v)}
+                label="Lock Quantity by default"
+                description="Editing Stop Loss recalculates Risk $ instead of changing lot size"
+                color="amber"
+              />
+              <TactileSwitch
+                checked={settings.reduce_only_default}
+                onChange={(v) => update("reduce_only_default", v)}
+                label="Reduce-Only on Take Profit orders"
+                description="Prevents TP orders from accidentally flipping into reverse positions"
+                color="emerald"
+              />
+            </div>
           </div>
+        </AnimatedSection>
+      )}
 
-          <label className="flex items-center gap-2.5 text-xs font-medium pt-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={settings.hide_balances}
-              onChange={(e) => update("hide_balances", e.target.checked)}
-              className="w-4 h-4 accent-blue-600"
+      {/* TAB 3: RISK GUARDRAILS */}
+      {tab === "risk" && (
+        <AnimatedSection sectionKey="tab-risk" className="glass-panel rounded-2xl p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold flex items-center gap-2">
+                <Shield className="w-4 h-4 text-blue-500" />
+                Account &amp; Prop-Firm Safety Limits
+              </h3>
+              <p className="text-xs text-[var(--text-muted)]">
+                Hard limits enforced before any manual or automated order is routed.
+              </p>
+            </div>
+            <SegmentedControl
+              value={settings.prop_preset}
+              onChange={(p) => applyPropPreset(p)}
+              options={[
+                { value: "FTMO", label: "FTMO" },
+                { value: "The5ers", label: "The5ers" },
+                { value: "FundedNext", label: "FundedNext" },
+                { value: "Personal", label: "Personal" },
+              ]}
+              size="sm"
             />
-            Mask dollar balances when sharing screen
-          </label>
-        </section>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Max Daily Loss (%)</label>
+              <input
+                type="number"
+                step="0.1"
+                value={settings.daily_loss_limit_pct}
+                onChange={(e) => update("daily_loss_limit_pct", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Max Daily Loss ($)</label>
+              <input
+                type="number"
+                step="50"
+                value={settings.daily_loss_limit_usd}
+                onChange={(e) => update("daily_loss_limit_usd", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Max Total Drawdown (%)</label>
+              <input
+                type="number"
+                step="0.5"
+                value={settings.max_drawdown_pct}
+                onChange={(e) => update("max_drawdown_pct", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Max Lot / Quantity Cap</label>
+              <input
+                type="number"
+                step="0.1"
+                value={settings.max_lot_size}
+                onChange={(e) => update("max_lot_size", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Max Open Positions</label>
+              <input
+                type="number"
+                value={settings.max_open_positions}
+                onChange={(e) => update("max_open_positions", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Max Daily Trades</label>
+              <input
+                type="number"
+                value={settings.max_daily_trades}
+                onChange={(e) => update("max_daily_trades", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Pause After Consecutive Losses</label>
+              <input
+                type="number"
+                value={settings.consecutive_loss_pause}
+                onChange={(e) => update("consecutive_loss_pause", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">News Cooldown (mins)</label>
+              <input
+                type="number"
+                value={settings.news_window_mins}
+                onChange={(e) => update("news_window_mins", Number(e.target.value))}
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-rose-600 dark:text-rose-400">
+                Emergency Flatten &amp; Bot Kill-Switch
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                Closes all open positions on your connected broker and pauses every active bot.
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              {shieldLocked && (
+                <TactileButton
+                  onClick={onUnlockShield}
+                  className="h-9 px-3 rounded-xl glass-pill text-xs font-semibold cursor-pointer"
+                >
+                  Unlock Trading
+                </TactileButton>
+              )}
+              <HoldKillSwitch onConfirm={onEmergencyFlatten} />
+            </div>
+          </div>
+        </AnimatedSection>
+      )}
+
+      {/* TAB 4: WORKSPACE & BROKER DATA FEEDS */}
+      {tab === "general" && (
+        <AnimatedSection sectionKey="tab-general" className="glass-panel rounded-2xl p-6 space-y-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Default Landing View</label>
+              <PremiumSelect
+                value={settings.default_view === "terminal" ? "charts" : settings.default_view}
+                onChange={(v) => update("default_view", v)}
+                options={LANDING_VIEWS}
+                searchable={false}
+                size="md"
+                className="w-full"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Preferred Market Data Feed</label>
+              <PremiumSelect
+                value={feedSource}
+                onChange={(v) => onFeedSourceChange(v as RequestedFeedSource)}
+                options={DATA_FEED_SOURCES.map((f) => ({
+                  value: f.id,
+                  label: f.label,
+                  subtitle: f.subtitle,
+                }))}
+                searchable={false}
+                size="md"
+                className="w-full"
+              />
+            </div>
+
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Daily Rollover Timezone</label>
+              <PremiumSelect
+                value={settings.rollover_tz}
+                onChange={(v) => update("rollover_tz", v)}
+                options={TIMEZONES}
+                searchable={false}
+                size="md"
+                className="w-full"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-[var(--border)] items-center">
+            <div>
+              <label className="text-xs font-semibold block mb-1.5">Appearance</label>
+              <SegmentedControl
+                value={theme}
+                onChange={(v) => setTheme(v as "light" | "dark")}
+                options={[
+                  { value: "light", label: "Light Mode" },
+                  { value: "dark", label: "Dark Mode" },
+                ]}
+                size="md"
+              />
+            </div>
+            <TactileSwitch
+              checked={settings.hide_balances}
+              onChange={(v) => update("hide_balances", v)}
+              label="Hide Account Balances (Privacy Mode)"
+              description="Masks equity and P&L figures across the workspace"
+              color="blue"
+            />
+          </div>
+        </AnimatedSection>
       )}
 
       {/* TAB 5: ALERTS & LOCAL DOCKER ENGINE */}
       {tab === "alerts" && (
-        <div className="space-y-5">
+        <AnimatedSection sectionKey="tab-alerts" className="space-y-4">
           <section className="glass-panel rounded-2xl p-6 space-y-4">
-            <div>
+            <h3 className="text-sm font-bold flex items-center gap-2">
+              <Bell className="w-4 h-4 text-blue-500" />
+              Notifications
+            </h3>
+            <div className="max-w-md">
               <label className="text-xs font-semibold block mb-1.5">Telegram Chat ID</label>
               <input
                 type="text"
-                placeholder="e.g. 612940281"
+                placeholder="e.g. 123456789"
                 value={settings.telegram_chat_id || ""}
                 onChange={(e) => update("telegram_chat_id", e.target.value)}
-                className="w-full max-w-md h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
               />
             </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs pt-2">
-              {[
-                { k: "notify_pending_approval", label: "Pending Approval Requests" },
-                { k: "notify_fills", label: "Order Entry Fills" },
-                { k: "notify_sl_tp", label: "Stop-Loss & Take-Profit Triggers" },
-                { k: "notify_risk_warnings", label: "Daily Drawdown Warnings" },
-              ].map((item) => (
-                <label key={item.k} className="flex items-center gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(settings[item.k as keyof UserSettingsState])}
-                    onChange={(e) =>
-                      update(item.k as keyof UserSettingsState, e.target.checked as never)
-                    }
-                    className="w-4 h-4 accent-blue-600"
-                  />
-                  {item.label}
-                </label>
-              ))}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+              <TactileSwitch
+                checked={settings.notify_pending_approval}
+                onChange={(v) => update("notify_pending_approval", v)}
+                label="Pending approval alerts"
+                color="blue"
+              />
+              <TactileSwitch
+                checked={settings.notify_fills}
+                onChange={(v) => update("notify_fills", v)}
+                label="Order fills & executions"
+                color="emerald"
+              />
+              <TactileSwitch
+                checked={settings.notify_sl_tp}
+                onChange={(v) => update("notify_sl_tp", v)}
+                label="Stop Loss & Take Profit hits"
+                color="amber"
+              />
+              <TactileSwitch
+                checked={settings.notify_risk_warnings}
+                onChange={(v) => update("notify_risk_warnings", v)}
+                label="Daily loss & risk cap warnings"
+                color="rose"
+              />
             </div>
           </section>
 
           <section className="glass-panel rounded-2xl p-6 space-y-3">
-            <div className="text-sm font-bold flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-blue-600 dark:text-sky-400" />
+            <h3 className="text-sm font-bold flex items-center gap-2">
+              <CliIcon className="w-4 h-4 text-blue-500" />
               Local Background Engine (macOS Docker)
-            </div>
+            </h3>
             <p className="text-xs text-[var(--text-muted)]">
-              Works from any folder in Terminal (including <code className="font-mono">~</code>):
+              Run this command from any macOS Terminal window (or double-click{" "}
+              <code className="font-mono">Start DashPredy Engine.command</code> in Finder) to run your local 24/7 execution worker connected to your Supabase &amp; broker credentials.
             </p>
-            <div className="rounded-xl bg-slate-900 text-slate-100 p-4 font-mono text-xs space-y-1.5 select-all">
-              <div>~/Documents/DASHPREDY/scripts/start_docker_engine.sh</div>
+            <div className="rounded-xl bg-slate-950 text-slate-100 p-4 font-mono text-xs space-y-1.5 overflow-x-auto">
+              <div className="text-sky-400 select-all">
+                ~/Documents/DASHPREDY/scripts/start_docker_engine.sh
+              </div>
+              <div className="text-slate-400 text-[11px] select-all">
+                docker logs -f dashpredy-engine
+              </div>
             </div>
           </section>
-        </div>
+        </AnimatedSection>
       )}
     </div>
   );
