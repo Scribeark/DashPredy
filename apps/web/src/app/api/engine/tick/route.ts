@@ -477,6 +477,140 @@ async function runTickForUser(
   return report;
 }
 
+async function runUnattendedFounderFallback(): Promise<UserTickReport> {
+  const report: UserTickReport = {
+    email: "mabinuoridare@gmail.com",
+    brokerLabel: "Bybit Demo",
+    mode: "auto",
+    scanned: 0,
+    managedPositions: [],
+    executed: [],
+    queued: [],
+    skipped: [],
+  };
+  const apiKey = (process.env.BYBIT_DEMO_API_KEY || "").trim();
+  const apiSecret = (process.env.BYBIT_DEMO_API_SECRET || "").trim();
+  if (!apiKey || !apiSecret) {
+    report.skipped.push("Missing BYBIT_DEMO_API_KEY / SECRET on server.");
+    return report;
+  }
+  const creds: BybitCreds = { apiKey, apiSecret, environment: "DEMO" };
+  const snapshot = await syncBybitAccount(creds);
+  const equity = snapshot.usdtBalance > 0 ? snapshot.usdtBalance : snapshot.totalEquity;
+  const openPositions = snapshot.positions || [];
+  const openSymbols = new Set(openPositions.map((p) => p.symbol.toUpperCase()));
+
+  // 1. Auto-Breakeven management (+1.5R) on all open positions
+  for (const pos of openPositions) {
+    try {
+      const isLong = pos.side === "BUY";
+      const stopDist = pos.stopLoss > 0 ? Math.abs(pos.entryPrice - pos.stopLoss) : pos.entryPrice * 0.008;
+      const favorable = isLong ? pos.markPrice - pos.entryPrice : pos.entryPrice - pos.markPrice;
+      if (stopDist > 0 && favorable >= stopDist * 1.5) {
+        const targetBe = isLong ? pos.entryPrice * 1.0008 : pos.entryPrice * 0.9992;
+        const needsBe = pos.stopLoss === 0 || (isLong ? pos.stopLoss < targetBe : pos.stopLoss > targetBe);
+        if (needsBe) {
+          const spec = await getBybitInstrumentSpec(pos.symbol, "DEMO");
+          const slStr = roundPriceToTick(targetBe, spec.tickSize);
+          await bybitPost(
+            "/v5/position/trading-stop",
+            { category: "linear", symbol: pos.symbol, stopLoss: slStr, positionIdx: 0 },
+            creds
+          );
+          report.managedPositions.push(`${pos.symbol}: moved SL to Breakeven (${slStr})`);
+        }
+      }
+    } catch {}
+  }
+
+  // 2. Daily risk cap (3.5%) & max open positions (4)
+  const floatingLossUsd = snapshot.unrealisedPnl < 0 ? Math.abs(snapshot.unrealisedPnl) : 0;
+  const floatingLossPct = equity > 0 ? (floatingLossUsd / equity) * 100 : 0;
+  if (floatingLossPct >= 3.5 || floatingLossUsd >= 3500) {
+    report.skipped.push(`Daily loss cap reached (-${floatingLossPct.toFixed(2)}%).`);
+    return report;
+  }
+  if (openPositions.length >= 4) {
+    report.skipped.push("Max open positions (4) active.");
+    return report;
+  }
+
+  // 3. Scan 16 liquid crypto pairs across all default active strategies
+  const enabledStrategies = STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id);
+  const scanResults = await Promise.all(
+    CLOUD_SCAN_UNIVERSE.map(async (sym) => {
+      try {
+        const { bars, source } = await fetchBrokerCandles(sym, "15", 130, "bybit");
+        if (bars.length < 35) return null;
+        return analyzeMarketWithStrategies(sym, source, bars, {
+          aiMode: "a_plus",
+          targetRR: 2.5,
+          enabledStrategyIds: enabledStrategies,
+        });
+      } catch {
+        return null;
+      }
+    })
+  );
+  const valid = scanResults
+    .filter((s): s is NonNullable<typeof s> => s !== null)
+    .sort((a, b) => b.aiConfidence - a.aiConfidence);
+  report.scanned = valid.length;
+
+  let currentOpen = openPositions.length;
+  for (const sig of valid) {
+    if (sig.verdict !== "APPROVED" || sig.side === "NEUTRAL" || sig.aiConfidence < 80) continue;
+    if (openSymbols.has(sig.symbol)) continue;
+    if (currentOpen >= 4 || report.executed.length >= 1) break;
+    try {
+      const spec = await getBybitInstrumentSpec(sig.symbol, "DEMO");
+      const rawStopDist = Math.max(Math.abs(sig.entry - sig.stopLoss), spec.lastPrice * 0.005);
+      const safeSl = sig.side === "BUY" ? spec.lastPrice - rawStopDist : spec.lastPrice + rawStopDist;
+      const safeTp = sig.side === "BUY" ? spec.lastPrice + rawStopDist * 2.5 : spec.lastPrice - rawStopDist * 2.5;
+      const riskUsd = Math.min(equity * 0.005, 2500);
+      const qty = roundToStep(
+        Math.min(5, spec.maxOrderQty, Math.max(spec.minOrderQty, riskUsd / rawStopDist)),
+        spec.qtyStep
+      );
+      const slStr = roundPriceToTick(safeSl, spec.tickSize);
+      const tpStr = roundPriceToTick(safeTp, spec.tickSize);
+      const { data } = await bybitPost(
+        "/v5/order/create",
+        {
+          category: "linear",
+          symbol: sig.symbol,
+          side: sig.side === "BUY" ? "Buy" : "Sell",
+          orderType: "Market",
+          qty,
+          timeInForce: "IOC",
+          tpslMode: "Full",
+          stopLoss: slStr,
+          takeProfit: tpStr,
+          slOrderType: "Market",
+          tpOrderType: "Market",
+        },
+        creds
+      );
+      if (data.retCode === 0) {
+        currentOpen++;
+        openSymbols.add(sig.symbol);
+        report.executed.push({
+          symbol: sig.symbol,
+          side: sig.side,
+          qty,
+          setup: sig.setup,
+          confidence: sig.aiConfidence,
+        });
+      } else {
+        report.skipped.push(`${sig.symbol}: ${data.retMsg}`);
+      }
+    } catch (err) {
+      report.skipped.push(`${sig.symbol}: ${err instanceof Error ? err.message : "err"}`);
+    }
+  }
+  return report;
+}
+
 async function handleTick(req: NextRequest) {
   const started = Date.now();
   const adminSb = getAdminSupabase();
@@ -484,10 +618,15 @@ async function handleTick(req: NextRequest) {
   // Path 1: 24/7 Cloud Cron (runs for all active auto-trading users even when laptops are off)
   if (isAuthorizedCron(req)) {
     if (!adminSb) {
-      return NextResponse.json(
-        { ok: false, error: "SUPABASE_SERVICE_ROLE_KEY is required on Vercel for unattended cloud cron." },
-        { status: 500 }
-      );
+      const founderReport = await runUnattendedFounderFallback();
+      return NextResponse.json({
+        ok: true,
+        trigger: "cloud_cron_founder",
+        ranAt: new Date().toISOString(),
+        latencyMs: Date.now() - started,
+        usersProcessed: 1,
+        reports: [founderReport],
+      });
     }
     const { data: profiles } = await adminSb
       .from("profiles")
