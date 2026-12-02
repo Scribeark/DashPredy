@@ -306,7 +306,7 @@ async function runTickForUser(
 
   // 2. Sync live broker account & manage existing open positions (30% Peak Profit Capture, Auto-BE & Trailing SL)
   const snapshot = await syncBybitAccount(creds);
-  const equity = snapshot.usdtBalance > 0 ? snapshot.usdtBalance : snapshot.totalEquity;
+  const equity = snapshot.totalEquity > 0 ? snapshot.totalEquity : snapshot.usdtBalance;
   const openPositions = snapshot.positions || [];
   const remainingOpenPositions: MonitoredPosition[] = [];
   const openSymbols = new Set<string>();
@@ -757,7 +757,7 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
   }
   const creds: BybitCreds = { apiKey, apiSecret, environment: "DEMO" };
   const snapshot = await syncBybitAccount(creds);
-  const equity = snapshot.usdtBalance > 0 ? snapshot.usdtBalance : snapshot.totalEquity;
+  const equity = snapshot.totalEquity > 0 ? snapshot.totalEquity : snapshot.usdtBalance;
   const openPositions = snapshot.positions || [];
   const portfolioSplit = DEFAULT_PORTFOLIO_SPLIT_CONFIG;
   const remainingOpenPositions: MonitoredPosition[] = [];

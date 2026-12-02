@@ -2462,7 +2462,8 @@ export default function BotControlCenter({
                   {/* Shared Portfolio Risk & Early Profit Capture Toggle Card */}
                   {(() => {
                     const openPositions = broker?.positions || [];
-                    const totalPoolUsd = equityVal * (portfolioSplit.totalRiskPct / 100);
+                    const accountSizeUsd = broker?.totalEquity || equityVal;
+                    const totalPoolUsd = accountSizeUsd * (portfolioSplit.totalRiskPct / 100);
                     const usedRiskUsd = computeOpenPositionsRiskUsd(openPositions);
                     const usedRiskPct = totalPoolUsd > 0 ? Math.min(100, (usedRiskUsd / totalPoolUsd) * 100) : 0;
                     const posEvals = openPositions.map((p) =>
