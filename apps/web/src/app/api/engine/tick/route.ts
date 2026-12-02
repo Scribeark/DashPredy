@@ -388,10 +388,14 @@ async function runTickForUser(
           rawQty = riskUsd / stopDist;
         }
 
+        // For sub-$50 coins (XRP, ADA, DOGE, APT), cap by notional value rather than raw 5-coin lot cap
+        const notionalCapQty = spec.lastPrice > 0 ? (equity * 0.25) / spec.lastPrice : maxLotCap;
+        const effectiveQtyCap = spec.lastPrice < 50 ? Math.max(maxLotCap, notionalCapQty) : maxLotCap;
+        const minNotionalQty = spec.lastPrice > 0 ? 10 / spec.lastPrice : spec.minOrderQty;
         const boundedQty = Math.min(
-          maxLotCap,
+          effectiveQtyCap,
           spec.maxOrderQty,
-          Math.max(spec.minOrderQty, rawQty)
+          Math.max(spec.minOrderQty, minNotionalQty, rawQty)
         );
         const qty = roundToStep(boundedQty, spec.qtyStep);
         const slStr = roundPriceToTick(safeSlPrice, spec.tickSize);
@@ -568,8 +572,11 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
       const safeSl = sig.side === "BUY" ? spec.lastPrice - rawStopDist : spec.lastPrice + rawStopDist;
       const safeTp = sig.side === "BUY" ? spec.lastPrice + rawStopDist * 2.5 : spec.lastPrice - rawStopDist * 2.5;
       const riskUsd = Math.min(equity * 0.005, 2500);
+      const notionalCapQty = spec.lastPrice > 0 ? (equity * 0.25) / spec.lastPrice : 5;
+      const effectiveQtyCap = spec.lastPrice < 50 ? Math.max(5, notionalCapQty) : 5;
+      const minNotionalQty = spec.lastPrice > 0 ? 10 / spec.lastPrice : spec.minOrderQty;
       const qty = roundToStep(
-        Math.min(5, spec.maxOrderQty, Math.max(spec.minOrderQty, riskUsd / rawStopDist)),
+        Math.min(effectiveQtyCap, spec.maxOrderQty, Math.max(spec.minOrderQty, minNotionalQty, riskUsd / rawStopDist)),
         spec.qtyStep
       );
       const slStr = roundPriceToTick(safeSl, spec.tickSize);
