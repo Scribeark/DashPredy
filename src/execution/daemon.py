@@ -211,8 +211,7 @@ def compute_fast_causal_features(df: pd.DataFrame) -> pd.DataFrame:
     out["ret_24h"] = close.pct_change(96).fillna(0)
     out["vol_change_24h"] = out["volume"].pct_change(24).replace([float("inf"), float("-inf")], 0).fillna(0)
 
-    micro = MicrostructureFeatureEngine()
-    out = micro.add_all_features(out)
+    out = MicrostructureFeatureEngine.compute_all(out)
     if "log_close_fracdiff_0.40" not in out.columns:
         out["log_close_fracdiff_0.40"] = close.pct_change().fillna(0)
     return out
