@@ -448,6 +448,70 @@ export function getMarket(symbol: string): MarketInstrument {
   );
 }
 
+const IQ_OPTION_CRYPTO_SYMBOLS = new Set([
+  "BTCUSDT",
+  "ETHUSDT",
+  "SOLUSDT",
+  "BNBUSDT",
+  "XRPUSDT",
+  "ADAUSDT",
+  "DOGEUSDT",
+  "AVAXUSDT",
+  "LINKUSDT",
+  "LTCUSDT",
+  "DOTUSDT",
+  "NEARUSDT",
+  "ATOMUSDT",
+  "UNIUSDT",
+]);
+
+const CRYPTO_ONLY_BROKERS = new Set([
+  "BINANCE",
+  "OKX",
+  "KRAKEN",
+  "BITGET",
+  "KUCOIN",
+  "COINBASE",
+  "GATEIO",
+  "MEXC",
+]);
+
+const TRADFI_ONLY_BROKERS = new Set(["OANDA"]);
+
+/**
+ * Filters DashPredy's instrument catalog down to ONLY the markets accessible
+ * on the user's currently active connected brokerage.
+ */
+export function getMarketsForBroker(brokerType?: string | null): MarketInstrument[] {
+  const type = String(brokerType || "").toUpperCase();
+  if (!type || type === "PAPER") return MARKETS;
+
+  if (type === "BYBIT") {
+    // Bybit linear perpetuals + Bybit Tether Gold perp (no TradFi FX/indices)
+    return MARKETS.filter((m) => m.provider === "bybit");
+  }
+
+  if (type === "IQ_OPTION") {
+    // IQ Option MCP: Forex majors/crosses, Metals & Indices, and major Crypto CFDs
+    return MARKETS.filter(
+      (m) =>
+        (m.assetClass === "TRADFI" && m.symbol !== "XAUTUSDT") ||
+        IQ_OPTION_CRYPTO_SYMBOLS.has(m.symbol)
+    );
+  }
+
+  if (CRYPTO_ONLY_BROKERS.has(type)) {
+    return MARKETS.filter((m) => m.assetClass === "CRYPTO");
+  }
+
+  if (TRADFI_ONLY_BROKERS.has(type)) {
+    return MARKETS.filter((m) => m.assetClass === "TRADFI" && m.symbol !== "XAUTUSDT");
+  }
+
+  // MT5 / MT4 / Deriv / cTrader / TradeLocker support FX, Metals, Indices & Crypto CFDs
+  return MARKETS.filter((m) => m.symbol !== "XAUTUSDT");
+}
+
 export interface CandleBar {
   time: number;
   open: number;

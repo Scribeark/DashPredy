@@ -45,6 +45,7 @@ import { createClient } from "@/lib/supabase/client";
 import {
   AssetGroup,
   DATA_FEED_SOURCES,
+  getMarketsForBroker,
   MARKETS,
   MarketInstrument,
   STRATEGY_CATALOG,
@@ -75,6 +76,7 @@ import {
   TactileButton,
   TactileSwitch,
 } from "@/components/ui/Controls";
+import GlobalHoverTooltip from "@/components/ui/GlobalHoverTooltip";
 
 type NavSection =
   | "overview"
@@ -116,12 +118,14 @@ interface BybitPosition {
 interface BrokerSnapshot {
   ok: boolean;
   connected: boolean;
+  brokerType?: string;
   accountLabel?: string;
   totalEquity?: number;
   walletBalance?: number;
   availableBalance?: number;
   usdtBalance?: number;
   unrealisedPnl?: number;
+  dailyRealizedPnl?: number;
   latencyMs?: number;
   positions?: BybitPosition[];
   message?: string;
@@ -358,7 +362,9 @@ export default function BotControlCenter({
 
   // Broker & Account telemetry
   const [broker, setBroker] = useState<BrokerSnapshot | null>(null);
+  const [brokerInstruments, setBrokerInstruments] = useState<MarketInstrument[] | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const drawdownHaltRef = useRef<boolean>(false);
   const [accounts, setAccounts] = useState<BrokerAccountRow[]>([]);
   const [approvals, setApprovals] = useState<TradeApprovalRow[]>([]);
   const [customStrategies, setCustomStrategies] = useState<CustomStrategyRow[]>([]);
@@ -448,10 +454,55 @@ export default function BotControlCenter({
     setMobileMenuOpen(false);
   };
 
-  // Market dropdown options (44 pairs grouped cleanly)
+  // Active broker's accessible currency pairs / instruments (strictly scoped to active brokerage)
+  const brokerMarkets = useMemo<MarketInstrument[]>(() => {
+    if (brokerInstruments && brokerInstruments.length > 0) {
+      return brokerInstruments;
+    }
+    return getMarketsForBroker(broker?.connected ? broker.brokerType : null);
+  }, [brokerInstruments, broker?.connected, broker?.brokerType]);
+
+  // Fetch live broker-verified tradable instruments whenever active broker changes
+  useEffect(() => {
+    let cancelled = false;
+    const loadInstruments = async () => {
+      try {
+        const res = await fetch("/api/brokers/instruments", { cache: "no-store" });
+        const data = await res.json();
+        if (!cancelled && data.ok && Array.isArray(data.instruments) && data.instruments.length > 0) {
+          setBrokerInstruments(data.instruments);
+        }
+      } catch {
+        if (!cancelled) setBrokerInstruments(null);
+      }
+    };
+    loadInstruments();
+    return () => {
+      cancelled = true;
+    };
+  }, [broker?.connected, broker?.brokerType, broker?.accountLabel]);
+
+  // Keep selected chart pair & backtest pair valid when switching brokers
+  useEffect(() => {
+    if (!brokerMarkets.length) return;
+    if (!brokerMarkets.some((m) => m.symbol === market.symbol)) {
+      setMarket(brokerMarkets[0]);
+    }
+    if (!brokerMarkets.some((m) => m.symbol === btSymbol)) {
+      setBtSymbol(brokerMarkets[0].symbol);
+    }
+    if (
+      watchlistGroup !== "ALL" &&
+      !brokerMarkets.some((m) => m.group === watchlistGroup)
+    ) {
+      setWatchlistGroup("ALL");
+    }
+  }, [brokerMarkets, market.symbol, btSymbol, watchlistGroup]);
+
+  // Market dropdown options (strictly scoped to connected brokerage's accessible pairs)
   const marketSelectOptions = useMemo(
     () =>
-      MARKETS.map((m) => ({
+      brokerMarkets.map((m) => ({
         value: m.symbol,
         label: m.symbol,
         subtitle: m.label,
@@ -459,7 +510,7 @@ export default function BotControlCenter({
         badge: m.assetClass === "CRYPTO" ? "CRYPTO" : "FX/CFD",
         badgeTone: (m.assetClass === "CRYPTO" ? "blue" : "amber") as "blue" | "amber",
       })),
-    []
+    [brokerMarkets]
   );
 
   const strategySelectOptions = useMemo(
@@ -586,10 +637,10 @@ export default function BotControlCenter({
   const activeScanSymbols = useMemo(() => {
     const pool =
       watchlistGroup === "ALL"
-        ? MARKETS
-        : MARKETS.filter((m) => m.group === watchlistGroup);
+        ? brokerMarkets
+        : brokerMarkets.filter((m) => m.group === watchlistGroup);
     return pool.slice(0, 20).map((m) => m.symbol);
-  }, [watchlistGroup]);
+  }, [watchlistGroup, brokerMarkets]);
 
   const runLiveScan = useCallback(
     async (silent = false, overrideSymbols?: string[]) => {
@@ -673,7 +724,9 @@ export default function BotControlCenter({
             parts.push(`Managed ${mgdCount} open position(s)`);
           }
           const summary =
-            parts.length > 0
+            r.haltedByDailyDrawdown
+              ? "Daily drawdown limit hit — all trading bots stopped"
+              : parts.length > 0
               ? parts.join(" · ")
               : `Scanned ${r.scanned || 0} pairs · Monitoring live`;
           setLastBotTick({
@@ -683,7 +736,12 @@ export default function BotControlCenter({
             managed: mgdCount,
             summary,
           });
-          if (execCount > 0 || mgdCount > 0 || capCount > 0) {
+          if (r.haltedByDailyDrawdown) {
+            setShieldLocked(true);
+            setBots((prev) => prev.map((b) => ({ ...b, state: "paused" })));
+            toast.error(summary);
+            loadWorkspaceState();
+          } else if (execCount > 0 || mgdCount > 0 || capCount > 0) {
             toast.success(summary);
             syncBroker(true);
             loadWorkspaceState();
@@ -709,15 +767,15 @@ export default function BotControlCenter({
     return () => clearInterval(id);
   }, [syncBroker, loadWorkspaceState]);
 
-  // Real-time cloud auto-trading heartbeat every 60s while Auto-Trade is active
+  // Real-time cloud auto-trading heartbeat every 60s while Auto-Trade is active & drawdown is safe
   const brokerOnline = Boolean(broker?.connected);
   useEffect(() => {
-    if (settings.bot_submission_mode !== "auto" || !brokerOnline) return;
+    if (settings.bot_submission_mode !== "auto" || !brokerOnline || shieldLocked) return;
     const id = setInterval(() => {
       runCloudBotTick(true);
     }, 60000);
     return () => clearInterval(id);
-  }, [settings.bot_submission_mode, brokerOnline, runCloudBotTick]);
+  }, [settings.bot_submission_mode, brokerOnline, shieldLocked, runCloudBotTick]);
 
   const setBrokerActive = async (id: string, isActive: boolean) => {
     const res = await fetch("/api/accounts", {
@@ -732,6 +790,7 @@ export default function BotControlCenter({
           ? "Broker activated — all other brokerages are now silent"
           : "Broker set to silent standby"
       );
+      setBrokerInstruments(null);
       await loadWorkspaceState();
       syncBroker(true);
     } else {
@@ -1142,14 +1201,45 @@ export default function BotControlCenter({
   const activeBotsCount = bots.filter((b) => b.state === "active").length;
   const globalModeLabel = formatGlobalMode(settings.bot_submission_mode);
 
+  const netDailyPnl = (broker?.dailyRealizedPnl || 0) + (broker?.unrealisedPnl || 0);
+  const dailyLossUsd = isConnected && netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
+  const dailyBaseEquity = broker?.totalEquity || broker?.walletBalance || 0;
   const dailyLossPct =
-    isConnected && (broker?.totalEquity || 0) > 0 && (broker?.unrealisedPnl || 0) < 0
-      ? (Math.abs(broker?.unrealisedPnl || 0) / (broker?.totalEquity || 1)) * 100
-      : 0;
+    isConnected && dailyBaseEquity > 0 ? (dailyLossUsd / dailyBaseEquity) * 100 : 0;
+  const dailyDrawdownHit =
+    isConnected &&
+    (dailyLossPct >= Math.max(0.1, settings.daily_loss_limit_pct) ||
+      dailyLossUsd >= Math.max(1, settings.daily_loss_limit_usd));
   const dailySafePct = Math.max(
     0,
-    100 - Math.min(100, (dailyLossPct / Math.max(0.1, settings.daily_loss_limit_pct)) * 100)
+    100 -
+      Math.min(
+        100,
+        Math.max(
+          (dailyLossPct / Math.max(0.1, settings.daily_loss_limit_pct)) * 100,
+          (dailyLossUsd / Math.max(1, settings.daily_loss_limit_usd)) * 100
+        )
+      )
   );
+
+  // Automatic Daily Drawdown Circuit Breaker: stop ALL trading bots immediately when daily cap is hit
+  useEffect(() => {
+    if (!dailyDrawdownHit) {
+      drawdownHaltRef.current = false;
+      return;
+    }
+    setShieldLocked(true);
+    const anyBotRunning = bots.some((b) => b.state === "active");
+    if (anyBotRunning && !drawdownHaltRef.current) {
+      drawdownHaltRef.current = true;
+      const stoppedBots = bots.map((b) => ({ ...b, state: "paused" as BotState }));
+      setBots(stoppedBots);
+      persistSettings(settings, buildBotStatesBlob(stoppedBots));
+      toast.error(
+        `Daily drawdown limit hit (-${dailyLossPct.toFixed(2)}% / -$${dailyLossUsd.toFixed(0)}). All trading bots have been stopped automatically.`
+      );
+    }
+  }, [dailyDrawdownHit, dailyLossPct, dailyLossUsd, bots]);
 
   const chartPositions: ChartPositionOverlay[] = (broker?.positions || [])
     .filter((p) => p.symbol === market.symbol)
@@ -1167,15 +1257,20 @@ export default function BotControlCenter({
   ).length;
   const botOverrideCount = bots.filter((b) => b.dispatchMode !== "inherit").length;
 
+  // Also keep Watchlist & Signals filtered cleanly to the active broker's instruments
   const filteredWatchlistSignals = useMemo(() => {
+    const allowedSet = new Set(brokerMarkets.map((m) => m.symbol.toUpperCase()));
     const q = watchlistQuery.trim().toLowerCase();
     return scanSignals.filter((s) => {
+      if (isConnected && allowedSet.size > 0 && !allowedSet.has(s.symbol.toUpperCase())) {
+        return false;
+      }
       if (q && !s.symbol.toLowerCase().includes(q) && !s.label.toLowerCase().includes(q) && !s.setup.toLowerCase().includes(q)) {
         return false;
       }
       return true;
     });
-  }, [scanSignals, watchlistQuery]);
+  }, [scanSignals, watchlistQuery, brokerMarkets, isConnected]);
 
   const filteredStrategyCards = useMemo(() => {
     const q = strategySearch.trim().toLowerCase();
@@ -1196,6 +1291,7 @@ export default function BotControlCenter({
     items: {
       id: NavSection;
       label: string;
+      tip: string;
       icon: React.ComponentType<{ className?: string }>;
       badge?: string;
     }[];
@@ -1206,17 +1302,29 @@ export default function BotControlCenter({
         {
           id: "overview",
           label: "Overview",
+          tip: "Account Balance, Total Equity, Open Positions & Daily Drawdown dashboard",
           icon: LayoutDashboard,
           badge: pendingApprovals.length ? String(pendingApprovals.length) : undefined,
         },
         {
           id: "charts",
           label: "Charts",
+          tip: "Live interactive candlestick charts and order calculator for your active broker",
           icon: CandlestickChart,
           badge: openCount ? String(openCount) : undefined,
         },
-        { id: "watchlist", label: "Watchlist & Signals", icon: ListFilter },
-        { id: "history", label: "Trade History", icon: History },
+        {
+          id: "watchlist",
+          label: "Watchlist & Signals",
+          tip: "Live market scanner with trade assurance % and quick entry controls",
+          icon: ListFilter,
+        },
+        {
+          id: "history",
+          label: "Trade History",
+          tip: "Full log of opened & closed trades showing Manual, Trading Bot, or AI origin",
+          icon: History,
+        },
       ],
     },
     {
@@ -1225,23 +1333,40 @@ export default function BotControlCenter({
         {
           id: "bots",
           label: "Bots & Strategies",
+          tip: "Control autonomous bots, Shared 3% Split & 30% Profit Capture, and strategy rules",
           icon: Bot,
           badge: `${enabledStrategies.length}`,
         },
-        { id: "backtest", label: "Backtest", icon: FlaskConical },
+        {
+          id: "backtest",
+          label: "Backtest",
+          tip: "Test trading strategies against historical broker market data",
+          icon: FlaskConical,
+        },
       ],
     },
     {
       group: "Management",
       items: [
-        { id: "brokers", label: "Brokers", icon: Link2 },
+        {
+          id: "brokers",
+          label: "Brokers",
+          tip: "Connect or switch your active brokerage account (one active broker at a time)",
+          icon: Link2,
+        },
         {
           id: "community",
           label: "Community",
+          tip: "Manage community member access and permissions",
           icon: Users,
           badge: isAdmin && members.length ? String(members.length) : undefined,
         },
-        { id: "settings", label: "Settings", icon: Settings },
+        {
+          id: "settings",
+          label: "Settings",
+          tip: "Global risk limits, daily drawdown cap, execution mode & notifications",
+          icon: Settings,
+        },
       ],
     },
   ];
@@ -1437,6 +1562,7 @@ export default function BotControlCenter({
                   <motion.button
                     key={item.id}
                     type="button"
+                    data-tip={item.tip}
                     whileTap={{ scale: 0.98 }}
                     onClick={() => selectNav(item.id)}
                     className={`relative w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] font-medium transition cursor-pointer ${
@@ -1475,10 +1601,11 @@ export default function BotControlCenter({
         ))}
       </nav>
 
-      {/* Active Broker Context Card (Dynamic — no hardcoded broker branding) */}
+      {/* Active Broker Context Card (Dynamic — shows both Account Balance & Total Equity) */}
       <div className="p-3 border-t border-[var(--border)] shrink-0">
         <TactileButton
           onClick={() => selectNav("brokers")}
+          data-tip="Active connected broker — click to manage or switch your broker"
           className="w-full rounded-xl glass-pill p-3 text-left hover:border-blue-500/40 transition cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
@@ -1496,8 +1623,21 @@ export default function BotControlCenter({
               </span>
             )}
           </div>
-          <div className="text-sm font-mono font-bold mt-1 tabular-nums">
-            {isConnected ? fmtUsd(broker?.totalEquity) : "Connect under Brokers"}
+          <div className="mt-1.5 space-y-0.5">
+            <div className="flex items-baseline justify-between gap-2">
+              <span className="text-[10px] text-[var(--text-subtle)]">Balance</span>
+              <span className="text-sm font-mono font-bold tabular-nums">
+                {isConnected ? fmtUsd(broker?.walletBalance) : "Connect under Brokers"}
+              </span>
+            </div>
+            {isConnected && (
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[10px] text-[var(--text-subtle)]">Equity</span>
+                <span className="text-[11px] font-mono font-medium text-[var(--text-muted)] tabular-nums">
+                  {fmtUsd(broker?.totalEquity)}
+                </span>
+              </div>
+            )}
           </div>
         </TactileButton>
       </div>
@@ -1517,6 +1657,7 @@ export default function BotControlCenter({
 
   return (
     <div className="min-h-dvh bg-[var(--canvas)] text-[var(--text-primary)] flex">
+      <GlobalHoverTooltip />
       {/* DESKTOP SIDEBAR */}
       <aside className="hidden lg:flex w-60 shrink-0 flex-col border-r glass-nav sticky top-0 h-dvh">
         {renderSidebar()}
@@ -1600,18 +1741,29 @@ export default function BotControlCenter({
 
             <TactileButton
               onClick={() => selectNav("settings")}
-              className="hidden md:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl glass-pill text-xs font-medium cursor-pointer"
-              title="Daily Risk Cap"
+              className={`hidden md:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl glass-pill text-xs font-medium cursor-pointer ${
+                dailyDrawdownHit
+                  ? "border-rose-500/45 bg-rose-500/12 text-rose-600 dark:text-rose-300"
+                  : ""
+              }`}
+              data-tip={
+                dailyDrawdownHit
+                  ? "Daily drawdown limit reached — all trading bots stopped automatically"
+                  : `Daily drawdown limit (${settings.daily_loss_limit_pct}% / $${settings.daily_loss_limit_usd}). Stops all trading bots if hit.`
+              }
             >
-              <Shield className="w-3.5 h-3.5 text-blue-500" />
+              <Shield className={`w-3.5 h-3.5 ${dailyDrawdownHit ? "text-rose-500" : "text-blue-500"}`} />
               <span className="font-mono">
-                Daily Cap · {settings.daily_loss_limit_pct}%
+                {dailyDrawdownHit
+                  ? "Drawdown Hit · Bots Stopped"
+                  : `Daily Cap · ${settings.daily_loss_limit_pct}%`}
               </span>
             </TactileButton>
 
             <TactileButton
               onClick={() => syncBroker(false)}
               disabled={syncing}
+              data-tip="Refresh live balance, equity, and open positions from your connected broker"
               className="h-9 px-3 rounded-xl glass-pill text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
@@ -1664,18 +1816,37 @@ export default function BotControlCenter({
           {/* ================= 1. OVERVIEW ================= */}
           {section === "overview" && (
             <AnimatedSection sectionKey="sec-overview" className="space-y-6">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-                <div className="glass-panel rounded-2xl p-5">
-                  <div className="text-xs text-[var(--text-muted)]">Total Equity</div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
+                <div
+                  className="glass-panel rounded-2xl p-5"
+                  data-tip="Account Balance — Current settled cash in your connected broker wallet, before open floating P&L"
+                >
+                  <div className="text-xs text-[var(--text-muted)]">Account Balance</div>
                   <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
-                    {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
+                    {isConnected ? fmtUsd(broker?.walletBalance) : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono">
                     Available: {isConnected ? fmtUsd(broker?.availableBalance) : "—"}
                   </div>
                 </div>
 
-                <div className="glass-panel rounded-2xl p-5">
+                <div
+                  className="glass-panel rounded-2xl p-5"
+                  data-tip="Total Equity — Account Balance plus live unrealised P&L from open positions"
+                >
+                  <div className="text-xs text-[var(--text-muted)]">Total Equity</div>
+                  <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
+                    {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
+                  </div>
+                  <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
+                    {isConnected ? broker?.accountLabel || "Connected Broker" : "No broker active"}
+                  </div>
+                </div>
+
+                <div
+                  className="glass-panel rounded-2xl p-5"
+                  data-tip="Floating P&L — Live unrealised profit or loss across your open positions"
+                >
                   <div className="text-xs text-[var(--text-muted)]">Floating P&amp;L</div>
                   <div
                     className={`text-2xl font-mono font-bold mt-1.5 tabular-nums ${
@@ -1697,7 +1868,10 @@ export default function BotControlCenter({
                   </div>
                 </div>
 
-                <div className="glass-panel rounded-2xl p-5">
+                <div
+                  className="glass-panel rounded-2xl p-5"
+                  data-tip="Active Automation — Running bots and active strategy rules"
+                >
                   <div className="text-xs text-[var(--text-muted)]">Active Automation</div>
                   <div className="text-2xl font-mono font-bold mt-1.5">
                     {activeBotsCount}{" "}
@@ -1710,19 +1884,38 @@ export default function BotControlCenter({
                   </div>
                 </div>
 
-                <div className="glass-panel rounded-2xl p-5">
+                <div
+                  className={`glass-panel rounded-2xl p-5 ${
+                    dailyDrawdownHit ? "border border-rose-500/40" : ""
+                  }`}
+                  data-tip="Daily Loss Headroom — Automatically stops all trading bots if your daily drawdown limit is reached"
+                >
                   <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                    <span>Daily Loss Headroom</span>
-                    <span className="font-mono">{dailySafePct.toFixed(0)}%</span>
+                    <span>{dailyDrawdownHit ? "Drawdown Hit" : "Daily Loss Headroom"}</span>
+                    <span
+                      className={`font-mono ${
+                        dailyDrawdownHit ? "text-rose-600 dark:text-rose-400 font-bold" : ""
+                      }`}
+                    >
+                      {dailyDrawdownHit ? "STOPPED" : `${dailySafePct.toFixed(0)}%`}
+                    </span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-black/10 dark:bg-white/10 mt-3 overflow-hidden">
                     <div
-                      className="h-full bg-emerald-500 rounded-full transition-all duration-500"
+                      className={`h-full rounded-full transition-all duration-500 ${
+                        dailyDrawdownHit
+                          ? "bg-rose-500"
+                          : dailySafePct < 35
+                          ? "bg-amber-500"
+                          : "bg-emerald-500"
+                      }`}
                       style={{ width: `${dailySafePct}%` }}
                     />
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono">
-                    Cap: {settings.daily_loss_limit_pct}% / ${settings.daily_loss_limit_usd}
+                    {dailyDrawdownHit
+                      ? `All bots paused (-$${dailyLossUsd.toFixed(0)})`
+                      : `Cap: ${settings.daily_loss_limit_pct}% / $${settings.daily_loss_limit_usd}`}
                   </div>
                 </div>
               </div>
@@ -2080,23 +2273,44 @@ export default function BotControlCenter({
               <section className="glass-panel rounded-2xl overflow-hidden">
                 <div className="p-4 border-b border-[var(--border)] space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-3">
-                    <SegmentedControl
-                      value={watchlistGroup}
-                      onChange={(g) => {
-                        setWatchlistGroup(g as "ALL" | AssetGroup);
-                        const pool = g === "ALL" ? MARKETS : MARKETS.filter((m) => m.group === g);
-                        runLiveScan(false, pool.slice(0, 20).map((m) => m.symbol));
-                      }}
-                      options={[
-                        { value: "ALL", label: `All (${MARKETS.length})` },
-                        { value: "Crypto Majors", label: "Crypto Majors" },
-                        { value: "Crypto Alts", label: "Crypto Alts" },
-                        { value: "Forex Majors & Crosses", label: "Forex" },
-                        { value: "Metals & Indices", label: "Metals & Indices" },
-                      ]}
-                      size="xs"
-                      className="flex-wrap"
-                    />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <SegmentedControl
+                        value={watchlistGroup}
+                        onChange={(g) => {
+                          setWatchlistGroup(g as "ALL" | AssetGroup);
+                          const pool =
+                            g === "ALL"
+                              ? brokerMarkets
+                              : brokerMarkets.filter((m) => m.group === g);
+                          runLiveScan(false, pool.slice(0, 20).map((m) => m.symbol));
+                        }}
+                        options={[
+                          { value: "ALL", label: `All (${brokerMarkets.length})` },
+                          ...(brokerMarkets.some((m) => m.group === "Crypto Majors")
+                            ? [{ value: "Crypto Majors", label: "Crypto Majors" }]
+                            : []),
+                          ...(brokerMarkets.some((m) => m.group === "Crypto Alts")
+                            ? [{ value: "Crypto Alts", label: "Crypto Alts" }]
+                            : []),
+                          ...(brokerMarkets.some((m) => m.group === "Forex Majors & Crosses")
+                            ? [{ value: "Forex Majors & Crosses", label: "Forex" }]
+                            : []),
+                          ...(brokerMarkets.some((m) => m.group === "Metals & Indices")
+                            ? [{ value: "Metals & Indices", label: "Metals & Indices" }]
+                            : []),
+                        ]}
+                        size="xs"
+                        className="flex-wrap"
+                      />
+                      {isConnected && (
+                        <span
+                          className="text-[11px] font-medium px-2 py-0.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-sky-300"
+                          data-tip={`Showing only currency pairs & markets accessible on ${broker?.accountLabel || "your active broker"}`}
+                        >
+                          {broker?.accountLabel || broker?.brokerType} pairs
+                        </span>
+                      )}
+                    </div>
 
                     <div className="flex flex-wrap items-center gap-2">
                       <div className="relative">

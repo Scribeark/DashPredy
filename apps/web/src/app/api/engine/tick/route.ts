@@ -89,6 +89,9 @@ interface UserTickReport {
   brokerLabel: string;
   mode: string;
   scanned: number;
+  haltedByDailyDrawdown?: boolean;
+  dailyLossUsd?: number;
+  dailyLossPct?: number;
   managedPositions: string[];
   capturedProfits: { symbol: string; side: string; pnlUsd: number; peakProgressPct: number }[];
   executed: { symbol: string; side: string; qty: string; setup: string; confidence: number; riskUsd?: number }[];
@@ -417,18 +420,52 @@ async function runTickForUser(
     }
   }
 
-  // 3. Enforce account daily loss cap & max open positions before taking new trades
+  // 3. Enforce account daily drawdown circuit breaker (realized today + floating P&L) -> STOP ALL BOTS
   const maxDailyLossPct = Number(settings?.daily_loss_limit_pct ?? 3.5);
   const maxDailyLossUsd = Number(settings?.daily_loss_limit_usd ?? 3500);
   const maxOpenPos = Number(settings?.max_open_positions ?? 4);
   const effectiveMaxOpenPos = portfolioSplit.enabled
     ? Math.max(maxOpenPos, portfolioSplit.maxConcurrentSplits)
     : maxOpenPos;
-  const floatingLossUsd = snapshot.unrealisedPnl < 0 ? Math.abs(snapshot.unrealisedPnl) : 0;
-  const floatingLossPct = equity > 0 ? (floatingLossUsd / equity) * 100 : 0;
+  const netDailyPnl = (snapshot.dailyRealizedPnl || 0) + snapshot.unrealisedPnl;
+  const dailyLossUsd = netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
+  const dailyLossPct = equity > 0 ? (dailyLossUsd / equity) * 100 : 0;
+  report.dailyLossUsd = Number(dailyLossUsd.toFixed(2));
+  report.dailyLossPct = Number(dailyLossPct.toFixed(2));
 
-  if (floatingLossPct >= maxDailyLossPct || floatingLossUsd >= maxDailyLossUsd) {
-    report.skipped.push(`Daily loss guardrail reached (-$${floatingLossUsd.toFixed(0)} / -${floatingLossPct.toFixed(2)}%).`);
+  if (dailyLossPct >= maxDailyLossPct || dailyLossUsd >= maxDailyLossUsd) {
+    report.haltedByDailyDrawdown = true;
+    const haltReason = `Daily drawdown limit hit (-$${dailyLossUsd.toFixed(2)} / -${dailyLossPct.toFixed(2)}%). All trading bots stopped automatically.`;
+    report.skipped.push(haltReason);
+
+    // Immediately stop/pause all trading bots in user_settings so they stay halted
+    try {
+      const nextBotStates: Record<string, unknown> = {
+        ...botStates,
+        crypto_momentum: {
+          ...((botStates.crypto_momentum as Record<string, unknown>) || {}),
+          state: "paused",
+        },
+        gold_fx_smc: {
+          ...((botStates.gold_fx_smc as Record<string, unknown>) || {}),
+          state: "paused",
+        },
+        mean_reversion_guard: {
+          ...((botStates.mean_reversion_guard as Record<string, unknown>) || {}),
+          state: "paused",
+        },
+        _dailyDrawdownHalted: true,
+        _dailyDrawdownHaltedAt: new Date().toISOString(),
+        _dailyDrawdownReason: haltReason,
+      };
+      await adminSb
+        .from("user_settings")
+        .update({
+          bot_states: nextBotStates,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("user_id", userId);
+    } catch {}
     return report;
   }
 
@@ -823,11 +860,17 @@ async function runUnattendedFounderFallback(): Promise<UserTickReport> {
     }
   }
 
-  // 2. Daily risk cap (3.5%) & Shared 3% multi-instrument cap
-  const floatingLossUsd = snapshot.unrealisedPnl < 0 ? Math.abs(snapshot.unrealisedPnl) : 0;
-  const floatingLossPct = equity > 0 ? (floatingLossUsd / equity) * 100 : 0;
-  if (floatingLossPct >= 3.5 || floatingLossUsd >= 3500) {
-    report.skipped.push(`Daily loss cap reached (-${floatingLossPct.toFixed(2)}%).`);
+  // 2. Daily drawdown circuit breaker (today realized + floating P&L) -> STOP all entries
+  const netDailyPnl = (snapshot.dailyRealizedPnl || 0) + snapshot.unrealisedPnl;
+  const dailyLossUsd = netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
+  const dailyLossPct = equity > 0 ? (dailyLossUsd / equity) * 100 : 0;
+  report.dailyLossUsd = Number(dailyLossUsd.toFixed(2));
+  report.dailyLossPct = Number(dailyLossPct.toFixed(2));
+  if (dailyLossPct >= 3.5 || dailyLossUsd >= 3500) {
+    report.haltedByDailyDrawdown = true;
+    report.skipped.push(
+      `Daily drawdown limit hit (-$${dailyLossUsd.toFixed(2)} / -${dailyLossPct.toFixed(2)}%). All trading bots stopped.`
+    );
     return report;
   }
 

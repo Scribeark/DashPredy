@@ -150,9 +150,21 @@ export interface LiveBybitPosition {
 }
 
 export async function syncBybitAccount(creds: BybitCreds) {
-  const [balRes, posRes] = await Promise.all([
+  const now = new Date();
+  const startOfUtcDayMs = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate()
+  );
+
+  const [balRes, posRes, closedTodayRes] = await Promise.all([
     bybitGet("/v5/account/wallet-balance", { accountType: "UNIFIED" }, creds),
     bybitGet("/v5/position/list", { category: "linear", settleCoin: "USDT", limit: "50" }, creds),
+    bybitGet(
+      "/v5/position/closed-pnl",
+      { category: "linear", startTime: String(startOfUtcDayMs), limit: "100" },
+      creds
+    ).catch(() => ({ data: { retCode: -1, result: { list: [] } }, latencyMs: 0 })),
   ]);
 
   if (balRes.data.retCode !== 0) {
@@ -180,6 +192,11 @@ export async function syncBybitAccount(creds: BybitCreds) {
     }));
 
   const totalUnrealisedPnl = positions.reduce((acc, p) => acc + p.unrealisedPnl, 0);
+  const closedTodayList: Record<string, string>[] = closedTodayRes?.data?.result?.list || [];
+  const dailyRealizedPnl = closedTodayList.reduce(
+    (acc, row) => acc + Number(row.closedPnl || 0),
+    0
+  );
 
   return {
     ok: true,
@@ -190,6 +207,7 @@ export async function syncBybitAccount(creds: BybitCreds) {
     availableBalance: Number(acct.totalAvailableBalance || 0),
     usdtBalance: Number(usdtCoin?.walletBalance || acct.totalWalletBalance || 0),
     unrealisedPnl: Number(totalUnrealisedPnl.toFixed(2)),
+    dailyRealizedPnl: Number(dailyRealizedPnl.toFixed(2)),
     positions,
     syncedAt: new Date().toISOString(),
   };
