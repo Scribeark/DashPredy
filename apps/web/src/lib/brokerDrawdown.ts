@@ -39,6 +39,7 @@ export interface EvaluatedBrokerDrawdown {
   effectiveCapUsd: number;
   dailyLossUsd: number;
   dailyLossPct: number;
+  usedPctOfCap: number; // 0% = fresh / no drawdown used; 100% = daily drawdown limit hit
   headroomPct: number;
   isLockedToday: boolean;
   hitNow: boolean;
@@ -188,7 +189,10 @@ export function evaluateBrokerDailyDrawdown(params: {
       : pctCapUsd;
 
   const netDailyPnl = (dailyRealizedPnl || 0) + (unrealisedPnl || 0);
-  const dailyLossUsd = netDailyPnl < 0 ? Number(Math.abs(netDailyPnl).toFixed(2)) : 0;
+  const netDailyLossUsd = netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
+  const openDrawdownUsd = (unrealisedPnl || 0) < 0 ? Math.abs(unrealisedPnl) : 0;
+  // Reflect true live account drawdown (worst of net daily loss or active open floating drawdown)
+  const dailyLossUsd = Number(Math.max(netDailyLossUsd, openDrawdownUsd).toFixed(2));
   const dailyLossPct =
     baseEquity > 0 ? Number(((dailyLossUsd / baseEquity) * 100).toFixed(2)) : 0;
 
@@ -200,6 +204,7 @@ export function evaluateBrokerDailyDrawdown(params: {
       effectiveCapUsd,
       dailyLossUsd,
       dailyLossPct,
+      usedPctOfCap: 0,
       headroomPct: 100,
       isLockedToday: false,
       hitNow: false,
@@ -228,9 +233,10 @@ export function evaluateBrokerDailyDrawdown(params: {
 
   const pctUsed = profile.limitPct > 0 ? (dailyLossPct / profile.limitPct) * 100 : 0;
   const usdUsed = effectiveCapUsd > 0 ? (dailyLossUsd / effectiveCapUsd) * 100 : 0;
-  const headroomPct = isLockedToday
-    ? 0
-    : Math.max(0, Number((100 - Math.min(100, Math.max(pctUsed, usdUsed))).toFixed(1)));
+  const usedPctOfCap = isLockedToday
+    ? 100
+    : Math.min(100, Math.max(0, Number(Math.max(pctUsed, usdUsed).toFixed(1))));
+  const headroomPct = Number(Math.max(0, 100 - usedPctOfCap).toFixed(1));
 
   return {
     configured: true,
@@ -239,6 +245,7 @@ export function evaluateBrokerDailyDrawdown(params: {
     effectiveCapUsd,
     dailyLossUsd,
     dailyLossPct,
+    usedPctOfCap,
     headroomPct,
     isLockedToday,
     hitNow,

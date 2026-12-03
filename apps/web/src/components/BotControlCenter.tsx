@@ -1339,7 +1339,6 @@ export default function BotControlCenter({
   const dailyLossPct = brokerDrawdownEval.dailyLossPct;
   const effectiveDailyCapUsd = brokerDrawdownEval.effectiveCapUsd;
   const dailyDrawdownHit = isConnected && brokerDrawdownEval.enabled && brokerDrawdownEval.isLockedToday;
-  const dailySafePct = brokerDrawdownEval.headroomPct;
 
   // Per-Brokerage Daily Drawdown Lock + Automatic Next-Day Release
   useEffect(() => {
@@ -2062,27 +2061,23 @@ export default function BotControlCenter({
                   data-tip={
                     dailyDrawdownHit
                       ? `Daily drawdown limit hit on ${broker?.accountLabel || "this account"} — auto-releases in ${brokerDrawdownEval.resetsInLabel}`
-                      : brokerDrawdownEval.enabled
-                      ? `Account-specific daily drawdown headroom for ${broker?.accountLabel || "active broker"} — resets daily at 00:00`
-                      : `No daily drawdown cap set for ${broker?.accountLabel || "this account"} — click to configure under Settings → Risk Guardrails`
+                      : `Daily drawdown used today on ${broker?.accountLabel || "active broker"} (${dailyLossPct.toFixed(2)}% of ${brokerDrawdownEval.limitPct}% max). Resets automatically at 00:00.`
                   }
                 >
                   <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-                    <span>{dailyDrawdownHit ? "Drawdown Hit" : "Daily Loss Headroom"}</span>
+                    <span>{dailyDrawdownHit ? "Daily Drawdown Hit" : "Daily Drawdown"}</span>
                     <span
                       className={`font-mono ${
                         dailyDrawdownHit
                           ? "text-rose-600 dark:text-rose-400 font-bold"
-                          : !brokerDrawdownEval.enabled
-                          ? "text-[var(--text-subtle)]"
-                          : ""
+                          : brokerDrawdownEval.usedPctOfCap >= 65
+                          ? "text-amber-600 dark:text-amber-400 font-semibold"
+                          : "text-emerald-600 dark:text-emerald-400 font-semibold"
                       }`}
                     >
                       {dailyDrawdownHit
                         ? "STOPPED"
-                        : brokerDrawdownEval.enabled
-                        ? `${dailySafePct.toFixed(0)}%`
-                        : "Off"}
+                        : `${dailyLossPct.toFixed(2)}% / ${brokerDrawdownEval.limitPct}%`}
                     </span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-black/10 dark:bg-white/10 mt-3 overflow-hidden">
@@ -2090,21 +2085,21 @@ export default function BotControlCenter({
                       className={`h-full rounded-full transition-all duration-500 ${
                         dailyDrawdownHit
                           ? "bg-rose-500"
-                          : !brokerDrawdownEval.enabled
-                          ? "bg-slate-400/40"
-                          : dailySafePct < 35
+                          : brokerDrawdownEval.usedPctOfCap >= 75
+                          ? "bg-rose-500"
+                          : brokerDrawdownEval.usedPctOfCap >= 40
                           ? "bg-amber-500"
                           : "bg-emerald-500"
                       }`}
                       style={{
-                        width: brokerDrawdownEval.enabled ? `${dailySafePct}%` : "0%",
+                        width: `${brokerDrawdownEval.usedPctOfCap}%`,
                       }}
                     />
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono truncate">
                     {dailyDrawdownHit
                       ? `Resets in ${brokerDrawdownEval.resetsInLabel} (-$${dailyLossUsd.toFixed(0)})`
-                      : `Cap: ${brokerDrawdownEval.limitPct}% / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} · Resets 00:00`}
+                      : `${dailyLossUsd > 0 ? `-$${dailyLossUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "$0"} / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} · Resets 00:00`}
                   </div>
                 </button>
               </div>
