@@ -133,6 +133,9 @@ export default function SettingsControlPanel({
         daily_loss_limit_pct: 2.0,
         max_drawdown_pct: 5.0,
       });
+      if (activeBrokerConnected && onUpdateBrokerDrawdown) {
+        onUpdateBrokerDrawdown({ limitPct: 2.0 });
+      }
     } else if (preset === "Balanced") {
       onChange({
         ...settings,
@@ -140,6 +143,9 @@ export default function SettingsControlPanel({
         daily_loss_limit_pct: 3.5,
         max_drawdown_pct: 8.0,
       });
+      if (activeBrokerConnected && onUpdateBrokerDrawdown) {
+        onUpdateBrokerDrawdown({ limitPct: 3.5 });
+      }
     } else if (preset === "Aggressive") {
       onChange({
         ...settings,
@@ -147,6 +153,9 @@ export default function SettingsControlPanel({
         daily_loss_limit_pct: 5.0,
         max_drawdown_pct: 10.0,
       });
+      if (activeBrokerConnected && onUpdateBrokerDrawdown) {
+        onUpdateBrokerDrawdown({ limitPct: 5.0 });
+      }
     } else {
       onChange({ ...settings, prop_preset: preset });
     }
@@ -470,7 +479,7 @@ export default function SettingsControlPanel({
             />
           </div>
 
-          {/* Per-Brokerage Daily Drawdown Control (strictly tied to active connected broker, auto-releases next day) */}
+          {/* Per-Brokerage Mandatory Daily Drawdown Control (strictly tied to active connected broker, auto-releases next day) */}
           <div className="rounded-xl p-4 border border-[var(--border)] bg-black/[0.015] dark:bg-white/[0.02] space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
@@ -485,39 +494,24 @@ export default function SettingsControlPanel({
                     className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
                       activeBrokerDrawdownEval?.isLockedToday
                         ? "bg-rose-500/15 border-rose-500/35 text-rose-600 dark:text-rose-300"
-                        : activeBrokerDrawdown.enabled
-                        ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
-                        : "bg-slate-500/10 border-slate-500/20 text-[var(--text-muted)]"
+                        : "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
                     }`}
                   >
                     {activeBrokerDrawdownEval?.isLockedToday
                       ? `Locked Today · Auto-releases in ${activeBrokerDrawdownEval.resetsInLabel}`
-                      : activeBrokerDrawdown.enabled
-                      ? `Active · Resets 00:00 (${settings.rollover_tz})`
-                      : "Off for this account"}
+                      : `Mandatory · Resets 00:00 (${settings.rollover_tz})`}
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                  Tied strictly to this brokerage account. If hit, only this account&apos;s bots stop for the day and automatically release when the next trading day begins.
+                  Required on every connected brokerage account. If hit, only this account&apos;s bots stop for the day and automatically release when the next trading day begins.
                 </p>
               </div>
-              {activeBrokerConnected && onUpdateBrokerDrawdown && (
-                <TactileSwitch
-                  checked={activeBrokerDrawdown.enabled}
-                  onChange={(on) =>
-                    onUpdateBrokerDrawdown({
-                      enabled: on,
-                      ...(on ? {} : { lockedTradingDay: null, lockedAt: null, lockedLossUsd: null, lockedLossPct: null }),
-                    })
-                  }
-                  label={activeBrokerDrawdown.enabled ? "Enabled" : "Off"}
-                  size="sm"
-                  color="emerald"
-                />
-              )}
+              <span className="text-[10px] font-mono font-semibold uppercase px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                Always Active
+              </span>
             </div>
 
-            {activeBrokerConnected && activeBrokerDrawdown.enabled && onUpdateBrokerDrawdown && (
+            {activeBrokerConnected && onUpdateBrokerDrawdown && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                 <div>
                   <label className="text-xs font-semibold block mb-1.5">
@@ -526,8 +520,8 @@ export default function SettingsControlPanel({
                   <input
                     type="number"
                     step="0.1"
-                    min="0.1"
-                    max="50"
+                    min="0.5"
+                    max="25"
                     value={activeBrokerDrawdown.limitPct}
                     onChange={(e) =>
                       onUpdateBrokerDrawdown({
@@ -539,7 +533,7 @@ export default function SettingsControlPanel({
                 </div>
                 <div>
                   <label className="text-xs font-semibold block mb-1.5">
-                    Optional Hard $ Cap (0 = auto from %)
+                    Optional Hard $ Cap (0 = auto from % of balance)
                   </label>
                   <input
                     type="number"

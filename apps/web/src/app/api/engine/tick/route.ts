@@ -245,10 +245,58 @@ async function runTickForUser(
     }
   }
 
-  // If IQ Option is the active broker, monitor open IQ positions for 30% peak profit capture
+  // If IQ Option is the active broker, enforce IQ Option's own daily drawdown & monitor 30% peak profit capture
   if (!creds && iqToken) {
     try {
       const iqSnap = await syncIqOptionAccount(iqToken, iqEnv);
+      const iqRolloverTz = String(settings?.rollover_tz || "UTC");
+      const iqDdProfile = extractBrokerDrawdown(activeBroker?.symbol_map);
+      const iqDdEval = evaluateBrokerDailyDrawdown({
+        profile: iqDdProfile,
+        equity: iqSnap.totalEquity,
+        walletBalance: iqSnap.walletBalance,
+        dailyRealizedPnl: iqSnap.dailyRealizedPnl || 0,
+        unrealisedPnl: iqSnap.unrealisedPnl || 0,
+        rolloverTz: iqRolloverTz,
+      });
+      report.dailyLossUsd = iqDdEval.dailyLossUsd;
+      report.dailyLossPct = iqDdEval.dailyLossPct;
+
+      if (iqDdEval.autoReleased && activeBroker?.id) {
+        const releasedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+          lockedTradingDay: null,
+          lockedAt: null,
+          lockedLossUsd: null,
+          lockedLossPct: null,
+        });
+        await adminSb
+          .from("broker_accounts")
+          .update({ symbol_map: releasedMap, updated_at: new Date().toISOString() })
+          .eq("id", activeBroker.id)
+          .eq("user_id", userId);
+      }
+
+      if (iqDdEval.isLockedToday) {
+        report.haltedByDailyDrawdown = true;
+        report.skipped.push(
+          `${activeBroker?.label || "IQ Option"} daily drawdown limit hit (-$${iqDdEval.dailyLossUsd.toFixed(2)} / -${iqDdEval.dailyLossPct.toFixed(2)}%). Halted until next trading day (${iqDdEval.resetsInLabel}).`
+        );
+        if (activeBroker?.id && iqDdProfile.lockedTradingDay !== iqDdEval.todayKey) {
+          const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+            lockedTradingDay: iqDdEval.todayKey,
+            lockedAt: new Date().toISOString(),
+            lockedLossUsd: iqDdEval.dailyLossUsd,
+            lockedLossPct: iqDdEval.dailyLossPct,
+          });
+          await adminSb
+            .from("broker_accounts")
+            .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
+            .eq("id", activeBroker.id)
+            .eq("user_id", userId);
+        }
+        return report;
+      }
+
       if (portfolioSplit.enabled) {
         for (const p of iqSnap.positions || []) {
           const evalRes = evaluatePeakProfitCapture(

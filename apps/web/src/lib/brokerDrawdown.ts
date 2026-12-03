@@ -1,11 +1,11 @@
 /**
- * Per-Brokerage-Account Daily Drawdown & Automatic Next-Day Release
+ * Per-Brokerage-Account Mandatory Daily Drawdown & Automatic Next-Day Release
  *
- * Every connected brokerage account (`broker_accounts.id`) owns its own
- * independent daily drawdown configuration and daily lock state stored inside
+ * EVERY connected brokerage account (`broker_accounts.id`) ALWAYS has active
+ * daily drawdown protection stored independently inside
  * `broker_accounts.symbol_map.__dailyDrawdown`:
- *  - Brand-new / untouched broker accounts start with `enabled: false` (never
- *    inheriting another brokerage's drawdown cap or lock).
+ *  - Every brokerage starts automatically armed at 3.5% of THAT account's own
+ *    balance (customizable per broker account; cannot be turned off).
  *  - When a specific broker account hits its daily drawdown limit on trading
  *    day `YYYY-MM-DD`, ONLY that account is locked for the rest of that day.
  *  - As soon as the trading day rolls over (`todayKey !== lockedTradingDay`),
@@ -13,9 +13,9 @@
  */
 
 export interface BrokerDailyDrawdownProfile {
-  enabled: boolean;
+  enabled: boolean; // Always true — mandatory protection on every brokerage
   limitPct: number;
-  limitUsd: number; // 0 means auto-derive purely from limitPct of account balance
+  limitUsd: number; // 0 means auto-derive purely from limitPct of this account's balance
   lockedTradingDay: string | null; // YYYY-MM-DD in rolloverTz
   lockedAt: string | null;
   lockedLossUsd: number | null;
@@ -23,7 +23,7 @@ export interface BrokerDailyDrawdownProfile {
 }
 
 export const DEFAULT_BROKER_DRAWDOWN: BrokerDailyDrawdownProfile = {
-  enabled: false,
+  enabled: true,
   limitPct: 3.5,
   limitUsd: 0,
   lockedTradingDay: null,
@@ -111,8 +111,8 @@ export function extractBrokerDrawdown(
   }
   const obj = raw as Record<string, unknown>;
   return {
-    enabled: Boolean(obj.enabled),
-    limitPct: Math.min(50, Math.max(0.1, Number(obj.limitPct ?? 3.5) || 3.5)),
+    enabled: true, // Mandatory on every brokerage account
+    limitPct: Math.min(25, Math.max(0.5, Number(obj.limitPct ?? 3.5) || 3.5)),
     limitUsd: Math.max(0, Number(obj.limitUsd ?? 0) || 0),
     lockedTradingDay:
       typeof obj.lockedTradingDay === "string" && obj.lockedTradingDay.trim()
@@ -142,9 +142,10 @@ export function mergeBrokerDrawdownIntoSymbolMap(
   const next: BrokerDailyDrawdownProfile = {
     ...current,
     ...patch,
+    enabled: true, // Mandatory on every brokerage account
     limitPct: Math.min(
-      50,
-      Math.max(0.1, Number(patch.limitPct ?? current.limitPct) || 3.5)
+      25,
+      Math.max(0.5, Number(patch.limitPct ?? current.limitPct) || 3.5)
     ),
     limitUsd: Math.max(0, Number(patch.limitUsd ?? current.limitUsd) || 0),
   };

@@ -2104,9 +2104,7 @@ export default function BotControlCenter({
                   <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono truncate">
                     {dailyDrawdownHit
                       ? `Resets in ${brokerDrawdownEval.resetsInLabel} (-$${dailyLossUsd.toFixed(0)})`
-                      : brokerDrawdownEval.enabled
-                      ? `Cap: ${brokerDrawdownEval.limitPct}% / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}`
-                      : `Not set for ${broker?.accountLabel || "this account"}`}
+                      : `Cap: ${brokerDrawdownEval.limitPct}% / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} · Resets 00:00`}
                   </div>
                 </button>
               </div>

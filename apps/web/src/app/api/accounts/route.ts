@@ -96,6 +96,14 @@ export async function POST(req: NextRequest) {
         perm_auto_flatten: body.permAutoFlatten !== false,
         max_lot_cap: Number(body.maxLotCap || 10),
         max_risk_usd_cap: Number(body.maxRiskUsdCap || 2500),
+        symbol_map: mergeBrokerDrawdownIntoSymbolMap(
+          {},
+          {
+            enabled: true,
+            limitPct: Number(body.dailyLossLimitPct || 3.5),
+            limitUsd: Number(body.dailyLossLimitUsd || 0),
+          }
+        ),
       })
       .select(SELECT_COLS)
       .single();
