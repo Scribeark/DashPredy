@@ -2,6 +2,10 @@ import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { BybitCreds, BybitEnv } from "@/lib/bybit";
 import { decryptCredentials } from "@/lib/crypto";
 import { isFounderEmail } from "@/lib/auth";
+import {
+  BrokerDailyDrawdownProfile,
+  extractBrokerDrawdown,
+} from "@/lib/brokerDrawdown";
 
 export type BrokerPermission = "read" | "manual" | "bot" | "flatten";
 
@@ -17,6 +21,7 @@ export interface ResolvedUserBybit {
   environment?: string;
   savedBalance?: number;
   savedEquity?: number;
+  dailyDrawdown?: BrokerDailyDrawdownProfile;
   creds?: BybitCreds;
   iqOptionToken?: string;
   iqOptionEnv?: "DEMO" | "LIVE";
@@ -124,6 +129,7 @@ export async function resolveUserBybit(
     ).toUpperCase();
     const savedBalance = Number(activeRow.balance || 0);
     const savedEquity = Number(activeRow.equity || activeRow.balance || 0);
+    const dailyDrawdown = extractBrokerDrawdown(activeRow.symbol_map);
 
     // If active broker is BYBIT -> use its encrypted keys (or Founder env Demo keys if this is Founder's built-in Bybit Demo row)
     if (activeRow.broker_type === "BYBIT") {
@@ -143,6 +149,7 @@ export async function resolveUserBybit(
             environment: env,
             savedBalance,
             savedEquity,
+            dailyDrawdown,
             creds: {
               apiKey: decrypted.apiKey,
               apiSecret: decrypted.apiSecret,
@@ -169,6 +176,7 @@ export async function resolveUserBybit(
             environment: "DEMO",
             savedBalance,
             savedEquity,
+            dailyDrawdown,
             creds: { apiKey, apiSecret, environment: "DEMO" },
             maxLotCap: Number(activeRow.max_lot_cap || 50),
             maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 25000),
@@ -202,6 +210,7 @@ export async function resolveUserBybit(
           environment: iqEnv,
           savedBalance,
           savedEquity,
+          dailyDrawdown,
           iqOptionToken: token,
           iqOptionEnv: iqEnv,
           maxLotCap: Number(activeRow.max_lot_cap || 10),
@@ -224,6 +233,7 @@ export async function resolveUserBybit(
       environment: activeRow.environment || "DEMO",
       savedBalance,
       savedEquity,
+      dailyDrawdown,
       maxLotCap: Number(activeRow.max_lot_cap || 10),
       maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
       permissions: perms,

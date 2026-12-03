@@ -62,6 +62,12 @@ import {
   normalizePortfolioSplitConfig,
   PortfolioSplitConfig,
 } from "@/lib/portfolioRiskManager";
+import {
+  BrokerDailyDrawdownProfile,
+  DEFAULT_BROKER_DRAWDOWN,
+  evaluateBrokerDailyDrawdown,
+  extractBrokerDrawdown,
+} from "@/lib/brokerDrawdown";
 import LiveChart, { ChartPositionOverlay } from "./LiveChart";
 import EquityChart from "./EquityChart";
 import { ThemeToggle } from "./ThemeProvider";
@@ -123,6 +129,7 @@ interface BrokerSnapshot {
   brokerType?: string;
   providerTag?: string;
   accountLabel?: string;
+  dailyDrawdown?: BrokerDailyDrawdownProfile;
   totalEquity?: number;
   walletBalance?: number;
   availableBalance?: number;
@@ -148,6 +155,7 @@ interface BrokerAccountRow {
   perm_auto_flatten?: boolean;
   max_lot_cap?: number;
   max_risk_usd_cap?: number;
+  symbol_map?: Record<string, unknown> | null;
 }
 
 interface TradeApprovalRow {
@@ -781,8 +789,8 @@ export default function BotControlCenter({
           });
           if (r.haltedByDailyDrawdown) {
             setShieldLocked(true);
-            setBots((prev) => prev.map((b) => ({ ...b, state: "paused" })));
             toast.error(summary);
+            syncBroker(true);
             loadWorkspaceState();
           } else if (execCount > 0 || mgdCount > 0 || capCount > 0) {
             toast.success(summary);
@@ -1253,55 +1261,137 @@ export default function BotControlCenter({
   const activeBotsCount = bots.filter((b) => b.state === "active").length;
   const globalModeLabel = formatGlobalMode(settings.bot_submission_mode);
 
-  const netDailyPnl = (broker?.dailyRealizedPnl || 0) + (broker?.unrealisedPnl || 0);
-  const dailyLossUsd = isConnected && netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
-  const dailyBaseEquity = broker?.totalEquity || broker?.walletBalance || 0;
-  // Scope the daily dollar cap dynamically to the currently active broker's balance (never leak a previous broker's $ cap)
-  const pctScaledDailyCapUsd =
-    dailyBaseEquity > 0
-      ? Number((dailyBaseEquity * (Math.max(0.1, settings.daily_loss_limit_pct) / 100)).toFixed(2))
-      : settings.daily_loss_limit_usd;
-  const effectiveDailyCapUsd =
-    dailyBaseEquity > 0
-      ? Math.min(Math.max(1, settings.daily_loss_limit_usd), Math.max(1, pctScaledDailyCapUsd))
-      : settings.daily_loss_limit_usd;
-  const dailyLossPct =
-    isConnected && dailyBaseEquity > 0 ? (dailyLossUsd / dailyBaseEquity) * 100 : 0;
-  const dailyDrawdownHit =
-    isConnected &&
-    dailyBaseEquity > 0 &&
-    (dailyLossPct >= Math.max(0.1, settings.daily_loss_limit_pct) ||
-      dailyLossUsd >= Math.max(1, effectiveDailyCapUsd));
-  const dailySafePct = Math.max(
-    0,
-    100 -
-      Math.min(
-        100,
-        Math.max(
-          (dailyLossPct / Math.max(0.1, settings.daily_loss_limit_pct)) * 100,
-          (dailyLossUsd / Math.max(1, effectiveDailyCapUsd)) * 100
-        )
-      )
+  // Per-brokerage-account daily drawdown profile (strictly isolated per broker_accounts.id!)
+  const activeAccountRow = useMemo(
+    () => accounts.find((a) => a.is_active) || accounts.find((a) => a.id === broker?.accountId) || null,
+    [accounts, broker?.accountId]
+  );
+  const activeBrokerDrawdown: BrokerDailyDrawdownProfile = useMemo(() => {
+    if (broker?.dailyDrawdown) return broker.dailyDrawdown;
+    if (activeAccountRow?.symbol_map) return extractBrokerDrawdown(activeAccountRow.symbol_map);
+    return { ...DEFAULT_BROKER_DRAWDOWN };
+  }, [broker?.dailyDrawdown, activeAccountRow?.symbol_map]);
+
+  const updateActiveBrokerDrawdown = useCallback(
+    async (patch: Partial<BrokerDailyDrawdownProfile>, silent = false) => {
+      const targetId = broker?.accountId || activeAccountRow?.id;
+      if (!targetId) {
+        if (!silent) toast.error("Activate a broker account first under Brokers.");
+        return;
+      }
+      const merged: BrokerDailyDrawdownProfile = {
+        ...activeBrokerDrawdown,
+        ...patch,
+      };
+      setBroker((prev) => (prev ? { ...prev, dailyDrawdown: merged } : prev));
+      const res = await fetch("/api/accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: targetId, dailyDrawdown: patch }),
+      });
+      const data = await res.json();
+      if (data.ok && data.account) {
+        setAccounts((prev) =>
+          prev.map((a) => (a.id === targetId ? { ...a, symbol_map: data.account.symbol_map } : a))
+        );
+        if (!silent) {
+          toast.success(
+            "enabled" in patch
+              ? merged.enabled
+                ? `Daily drawdown enabled for ${broker?.accountLabel || "active broker"}`
+                : `Daily drawdown turned off for ${broker?.accountLabel || "active broker"}`
+              : `Updated daily drawdown cap for ${broker?.accountLabel || "active broker"}`
+          );
+        }
+      } else if (!silent) {
+        toast.error(data.error || "Could not update broker daily drawdown");
+      }
+    },
+    [broker?.accountId, broker?.accountLabel, activeAccountRow?.id, activeBrokerDrawdown]
   );
 
-  // Automatic Daily Drawdown Circuit Breaker: stop ALL trading bots immediately when daily cap is hit
+  const brokerDrawdownEval = useMemo(
+    () =>
+      evaluateBrokerDailyDrawdown({
+        profile: activeBrokerDrawdown,
+        equity: broker?.totalEquity || 0,
+        walletBalance: broker?.walletBalance || 0,
+        dailyRealizedPnl: broker?.dailyRealizedPnl || 0,
+        unrealisedPnl: broker?.unrealisedPnl || 0,
+        rolloverTz: settings.rollover_tz || "UTC",
+      }),
+    [
+      activeBrokerDrawdown,
+      broker?.totalEquity,
+      broker?.walletBalance,
+      broker?.dailyRealizedPnl,
+      broker?.unrealisedPnl,
+      settings.rollover_tz,
+    ]
+  );
+
+  const dailyLossUsd = brokerDrawdownEval.dailyLossUsd;
+  const dailyLossPct = brokerDrawdownEval.dailyLossPct;
+  const effectiveDailyCapUsd = brokerDrawdownEval.effectiveCapUsd;
+  const dailyDrawdownHit = isConnected && brokerDrawdownEval.enabled && brokerDrawdownEval.isLockedToday;
+  const dailySafePct = brokerDrawdownEval.headroomPct;
+
+  // Per-Brokerage Daily Drawdown Lock + Automatic Next-Day Release
   useEffect(() => {
-    if (!dailyDrawdownHit) {
+    if (!isConnected || !(broker?.accountId || activeAccountRow?.id)) return;
+
+    // 1. If a prior trading day's lock has now expired, automatically release it!
+    if (brokerDrawdownEval.autoReleased && activeBrokerDrawdown.lockedTradingDay) {
       drawdownHaltRef.current = false;
+      setShieldLocked(false);
+      updateActiveBrokerDrawdown(
+        { lockedTradingDay: null, lockedAt: null, lockedLossUsd: null, lockedLossPct: null },
+        true
+      );
+      toast.success(
+        `New trading day started — daily drawdown lock released for ${broker?.accountLabel || "active broker"}.`
+      );
       return;
     }
-    setShieldLocked(true);
-    const anyBotRunning = bots.some((b) => b.state === "active");
-    if (anyBotRunning && !drawdownHaltRef.current) {
-      drawdownHaltRef.current = true;
-      const stoppedBots = bots.map((b) => ({ ...b, state: "paused" as BotState }));
-      setBots(stoppedBots);
-      persistSettings(settings, buildBotStatesBlob(stoppedBots));
-      toast.error(
-        `Daily drawdown limit hit (-${dailyLossPct.toFixed(2)}% / -$${dailyLossUsd.toFixed(0)}). All trading bots have been stopped automatically.`
-      );
+
+    // 2. If this broker has drawdown enabled & breached today, persist lock ONLY on this broker account!
+    if (dailyDrawdownHit) {
+      setShieldLocked(true);
+      if (
+        activeBrokerDrawdown.lockedTradingDay !== brokerDrawdownEval.todayKey &&
+        !drawdownHaltRef.current
+      ) {
+        drawdownHaltRef.current = true;
+        updateActiveBrokerDrawdown(
+          {
+            lockedTradingDay: brokerDrawdownEval.todayKey,
+            lockedAt: new Date().toISOString(),
+            lockedLossUsd: dailyLossUsd,
+            lockedLossPct: dailyLossPct,
+          },
+          true
+        );
+        toast.error(
+          `Daily drawdown limit hit on ${broker?.accountLabel || "active broker"} (-${dailyLossPct.toFixed(2)}% / -$${dailyLossUsd.toFixed(0)}). Bots stopped for this account until next day (${brokerDrawdownEval.resetsInLabel}).`
+        );
+      }
+    } else {
+      drawdownHaltRef.current = false;
     }
-  }, [dailyDrawdownHit, dailyLossPct, dailyLossUsd, bots]);
+  }, [
+    isConnected,
+    broker?.accountId,
+    broker?.accountLabel,
+    activeAccountRow?.id,
+    brokerDrawdownEval.autoReleased,
+    brokerDrawdownEval.todayKey,
+    brokerDrawdownEval.resetsInLabel,
+    activeBrokerDrawdown.lockedTradingDay,
+    dailyDrawdownHit,
+    dailyLossPct,
+    dailyLossUsd,
+    updateActiveBrokerDrawdown,
+  ]);
 
   const chartPositions: ChartPositionOverlay[] = (broker?.positions || [])
     .filter((p) => p.symbol === market.symbol)
@@ -1810,15 +1900,27 @@ export default function BotControlCenter({
               }`}
               data-tip={
                 dailyDrawdownHit
-                  ? "Daily drawdown limit reached — all trading bots stopped automatically"
-                  : `Daily drawdown limit (${settings.daily_loss_limit_pct}% / $${effectiveDailyCapUsd.toLocaleString("en-US")}) for ${broker?.accountLabel || "active broker"}. Stops all trading bots if hit.`
+                  ? `Daily drawdown limit hit on ${broker?.accountLabel || "this account"} — bots halted until next day (${brokerDrawdownEval.resetsInLabel})`
+                  : brokerDrawdownEval.enabled
+                  ? `Daily drawdown cap (${brokerDrawdownEval.limitPct}% / $${effectiveDailyCapUsd.toLocaleString("en-US")}) for ${broker?.accountLabel || "active broker"}. Auto-releases next day if hit.`
+                  : `Daily drawdown protection is Off for ${broker?.accountLabel || "this account"} — click to configure per-account limit in Settings`
               }
             >
-              <Shield className={`w-3.5 h-3.5 ${dailyDrawdownHit ? "text-rose-500" : "text-blue-500"}`} />
+              <Shield
+                className={`w-3.5 h-3.5 ${
+                  dailyDrawdownHit
+                    ? "text-rose-500"
+                    : brokerDrawdownEval.enabled
+                    ? "text-blue-500"
+                    : "text-[var(--text-subtle)]"
+                }`}
+              />
               <span className="font-mono">
                 {dailyDrawdownHit
-                  ? "Drawdown Hit · Bots Stopped"
-                  : `Daily Cap · ${settings.daily_loss_limit_pct}%`}
+                  ? `Drawdown Hit · Resets ${brokerDrawdownEval.resetsInLabel}`
+                  : brokerDrawdownEval.enabled
+                  ? `Daily Cap · ${brokerDrawdownEval.limitPct}%`
+                  : "Daily Cap · Off"}
               </span>
             </TactileButton>
 
@@ -1946,20 +2048,36 @@ export default function BotControlCenter({
                   </div>
                 </div>
 
-                <div
-                  className={`glass-panel rounded-2xl p-5 ${
+                <button
+                  type="button"
+                  onClick={() => selectNav("settings")}
+                  className={`glass-panel rounded-2xl p-5 text-left cursor-pointer hover:border-blue-500/35 transition ${
                     dailyDrawdownHit ? "border border-rose-500/40" : ""
                   }`}
-                  data-tip="Daily Loss Headroom — Automatically stops all trading bots if your daily drawdown limit is reached"
+                  data-tip={
+                    dailyDrawdownHit
+                      ? `Daily drawdown limit hit on ${broker?.accountLabel || "this account"} — auto-releases in ${brokerDrawdownEval.resetsInLabel}`
+                      : brokerDrawdownEval.enabled
+                      ? `Account-specific daily drawdown headroom for ${broker?.accountLabel || "active broker"} — resets daily at 00:00`
+                      : `No daily drawdown cap set for ${broker?.accountLabel || "this account"} — click to configure under Settings → Risk Guardrails`
+                  }
                 >
                   <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
                     <span>{dailyDrawdownHit ? "Drawdown Hit" : "Daily Loss Headroom"}</span>
                     <span
                       className={`font-mono ${
-                        dailyDrawdownHit ? "text-rose-600 dark:text-rose-400 font-bold" : ""
+                        dailyDrawdownHit
+                          ? "text-rose-600 dark:text-rose-400 font-bold"
+                          : !brokerDrawdownEval.enabled
+                          ? "text-[var(--text-subtle)]"
+                          : ""
                       }`}
                     >
-                      {dailyDrawdownHit ? "STOPPED" : `${dailySafePct.toFixed(0)}%`}
+                      {dailyDrawdownHit
+                        ? "STOPPED"
+                        : brokerDrawdownEval.enabled
+                        ? `${dailySafePct.toFixed(0)}%`
+                        : "Off"}
                     </span>
                   </div>
                   <div className="w-full h-2 rounded-full bg-black/10 dark:bg-white/10 mt-3 overflow-hidden">
@@ -1967,19 +2085,25 @@ export default function BotControlCenter({
                       className={`h-full rounded-full transition-all duration-500 ${
                         dailyDrawdownHit
                           ? "bg-rose-500"
+                          : !brokerDrawdownEval.enabled
+                          ? "bg-slate-400/40"
                           : dailySafePct < 35
                           ? "bg-amber-500"
                           : "bg-emerald-500"
                       }`}
-                      style={{ width: `${dailySafePct}%` }}
+                      style={{
+                        width: brokerDrawdownEval.enabled ? `${dailySafePct}%` : "0%",
+                      }}
                     />
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono">
+                  <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono truncate">
                     {dailyDrawdownHit
-                      ? `All bots paused (-$${dailyLossUsd.toFixed(0)})`
-                      : `Cap: ${settings.daily_loss_limit_pct}% / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}`}
+                      ? `Resets in ${brokerDrawdownEval.resetsInLabel} (-$${dailyLossUsd.toFixed(0)})`
+                      : brokerDrawdownEval.enabled
+                      ? `Cap: ${brokerDrawdownEval.limitPct}% / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+                      : `Not set for ${broker?.accountLabel || "this account"}`}
                   </div>
-                </div>
+                </button>
               </div>
 
               {/* Pending Signal Approvals (Editable SL/TP/Qty before execution) */}
@@ -3914,8 +4038,15 @@ export default function BotControlCenter({
                                 </span>
                               </div>
                               <div className="text-[11px] font-mono text-[var(--text-subtle)] mt-0.5">
-                                {acc.api_key_masked || "Connected"} · Max {acc.max_lot_cap ?? 10} lots · Max $
-                                {acc.max_risk_usd_cap ?? 2500}/trade
+                                {(() => {
+                                  const accDd = extractBrokerDrawdown(acc.symbol_map);
+                                  const ddLabel = !accDd.enabled
+                                    ? "Daily Cap: Off"
+                                    : accDd.lockedTradingDay === brokerDrawdownEval.todayKey
+                                    ? `Daily Cap: Locked (${brokerDrawdownEval.resetsInLabel})`
+                                    : `Daily Cap: ${accDd.limitPct}%`;
+                                  return `${acc.api_key_masked || "Connected"} · Max ${acc.max_lot_cap ?? 10} lots · Max $${acc.max_risk_usd_cap ?? 2500}/trade · ${ddLabel}`;
+                                })()}
                               </div>
                             </div>
 
@@ -4096,8 +4227,19 @@ export default function BotControlCenter({
               shieldLocked={shieldLocked}
               onUnlockShield={() => {
                 setShieldLocked(false);
+                if (activeBrokerDrawdown.lockedTradingDay) {
+                  updateActiveBrokerDrawdown(
+                    { lockedTradingDay: null, lockedAt: null, lockedLossUsd: null, lockedLossPct: null },
+                    true
+                  );
+                }
                 toast.success("Trading unlocked");
               }}
+              activeBrokerLabel={broker?.accountLabel}
+              activeBrokerConnected={isConnected}
+              activeBrokerDrawdown={activeBrokerDrawdown}
+              activeBrokerDrawdownEval={brokerDrawdownEval}
+              onUpdateBrokerDrawdown={(patch) => updateActiveBrokerDrawdown(patch)}
             />
           )}
         </main>

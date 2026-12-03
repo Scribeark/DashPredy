@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { encryptCredentials, maskApiKey } from "@/lib/crypto";
+import { mergeBrokerDrawdownIntoSymbolMap } from "@/lib/brokerDrawdown";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -139,6 +140,19 @@ export async function PATCH(req: NextRequest) {
   if (body.maxLotCap != null) patch.max_lot_cap = Number(body.maxLotCap);
   if (body.maxRiskUsdCap != null) patch.max_risk_usd_cap = Number(body.maxRiskUsdCap);
   if (body.symbolMap != null) patch.symbol_map = body.symbolMap;
+
+  if (body.dailyDrawdown && typeof body.dailyDrawdown === "object") {
+    const { data: existing } = await supabase
+      .from("broker_accounts")
+      .select("symbol_map")
+      .eq("id", id)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    patch.symbol_map = mergeBrokerDrawdownIntoSymbolMap(
+      existing?.symbol_map,
+      body.dailyDrawdown
+    );
+  }
 
   const { data, error } = await supabase
     .from("broker_accounts")

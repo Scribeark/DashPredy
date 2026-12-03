@@ -28,6 +28,11 @@ import {
   normalizePortfolioSplitConfig,
   PortfolioSplitConfig,
 } from "@/lib/portfolioRiskManager";
+import {
+  evaluateBrokerDailyDrawdown,
+  extractBrokerDrawdown,
+  mergeBrokerDrawdownIntoSymbolMap,
+} from "@/lib/brokerDrawdown";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -420,52 +425,63 @@ async function runTickForUser(
     }
   }
 
-  // 3. Enforce account daily drawdown circuit breaker (realized today + floating P&L) -> STOP ALL BOTS
-  const maxDailyLossPct = Number(settings?.daily_loss_limit_pct ?? 3.5);
-  const maxDailyLossUsd = Number(settings?.daily_loss_limit_usd ?? 3500);
+  // 3. Enforce PER-BROKER-ACCOUNT daily drawdown circuit breaker (auto-releases on next trading day!)
   const maxOpenPos = Number(settings?.max_open_positions ?? 4);
   const effectiveMaxOpenPos = portfolioSplit.enabled
     ? Math.max(maxOpenPos, portfolioSplit.maxConcurrentSplits)
     : maxOpenPos;
-  const netDailyPnl = (snapshot.dailyRealizedPnl || 0) + snapshot.unrealisedPnl;
-  const dailyLossUsd = netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
-  const dailyLossPct = equity > 0 ? (dailyLossUsd / equity) * 100 : 0;
-  report.dailyLossUsd = Number(dailyLossUsd.toFixed(2));
-  report.dailyLossPct = Number(dailyLossPct.toFixed(2));
+  const rolloverTz = String(settings?.rollover_tz || "UTC");
+  const ddProfile = extractBrokerDrawdown(activeBroker?.symbol_map);
+  const ddEval = evaluateBrokerDailyDrawdown({
+    profile: ddProfile,
+    equity,
+    walletBalance: snapshot.walletBalance,
+    dailyRealizedPnl: snapshot.dailyRealizedPnl || 0,
+    unrealisedPnl: snapshot.unrealisedPnl,
+    rolloverTz,
+  });
+  report.dailyLossUsd = ddEval.dailyLossUsd;
+  report.dailyLossPct = ddEval.dailyLossPct;
 
-  if (dailyLossPct >= maxDailyLossPct || dailyLossUsd >= maxDailyLossUsd) {
-    report.haltedByDailyDrawdown = true;
-    const haltReason = `Daily drawdown limit hit (-$${dailyLossUsd.toFixed(2)} / -${dailyLossPct.toFixed(2)}%). All trading bots stopped automatically.`;
-    report.skipped.push(haltReason);
-
-    // Immediately stop/pause all trading bots in user_settings so they stay halted
+  // If a prior trading day's lock has now expired, automatically release it on this broker account!
+  if (ddEval.autoReleased && activeBroker?.id) {
     try {
-      const nextBotStates: Record<string, unknown> = {
-        ...botStates,
-        crypto_momentum: {
-          ...((botStates.crypto_momentum as Record<string, unknown>) || {}),
-          state: "paused",
-        },
-        gold_fx_smc: {
-          ...((botStates.gold_fx_smc as Record<string, unknown>) || {}),
-          state: "paused",
-        },
-        mean_reversion_guard: {
-          ...((botStates.mean_reversion_guard as Record<string, unknown>) || {}),
-          state: "paused",
-        },
-        _dailyDrawdownHalted: true,
-        _dailyDrawdownHaltedAt: new Date().toISOString(),
-        _dailyDrawdownReason: haltReason,
-      };
+      const releasedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+        lockedTradingDay: null,
+        lockedAt: null,
+        lockedLossUsd: null,
+        lockedLossPct: null,
+      });
       await adminSb
-        .from("user_settings")
-        .update({
-          bot_states: nextBotStates,
-          updated_at: new Date().toISOString(),
-        })
+        .from("broker_accounts")
+        .update({ symbol_map: releasedMap, updated_at: new Date().toISOString() })
+        .eq("id", activeBroker.id)
         .eq("user_id", userId);
     } catch {}
+  }
+
+  // Only halt THIS broker account when its own per-account daily drawdown protection is enabled & breached today
+  if (ddEval.enabled && ddEval.isLockedToday) {
+    report.haltedByDailyDrawdown = true;
+    const haltReason = `${activeBroker?.label || "Account"} daily drawdown limit hit (-$${ddEval.dailyLossUsd.toFixed(2)} / -${ddEval.dailyLossPct.toFixed(2)}%). Bots halted for this account until next trading day (${ddEval.resetsInLabel}).`;
+    report.skipped.push(haltReason);
+
+    // Record the day-scoped lock strictly on THIS broker_accounts row (never locks other broker accounts!)
+    if (activeBroker?.id && ddProfile.lockedTradingDay !== ddEval.todayKey) {
+      try {
+        const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+          lockedTradingDay: ddEval.todayKey,
+          lockedAt: new Date().toISOString(),
+          lockedLossUsd: ddEval.dailyLossUsd,
+          lockedLossPct: ddEval.dailyLossPct,
+        });
+        await adminSb
+          .from("broker_accounts")
+          .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
+          .eq("id", activeBroker.id)
+          .eq("user_id", userId);
+      } catch {}
+    }
     return report;
   }
 

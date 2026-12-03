@@ -8,6 +8,11 @@ import HoldKillSwitch from "./HoldKillSwitch";
 import { DATA_FEED_SOURCES } from "@/lib/markets";
 import { RequestedFeedSource } from "@/lib/marketFeeds";
 import {
+  BrokerDailyDrawdownProfile,
+  DEFAULT_BROKER_DRAWDOWN,
+  EvaluatedBrokerDrawdown,
+} from "@/lib/brokerDrawdown";
+import {
   AnimatedSection,
   PremiumSelect,
   SegmentedControl,
@@ -65,6 +70,11 @@ interface Props {
   onEmergencyFlatten: () => Promise<void>;
   shieldLocked: boolean;
   onUnlockShield: () => void;
+  activeBrokerLabel?: string;
+  activeBrokerConnected?: boolean;
+  activeBrokerDrawdown?: BrokerDailyDrawdownProfile;
+  activeBrokerDrawdownEval?: EvaluatedBrokerDrawdown;
+  onUpdateBrokerDrawdown?: (patch: Partial<BrokerDailyDrawdownProfile>) => Promise<void>;
 }
 
 type SettingsTab = "automation" | "sizing" | "risk" | "general" | "alerts";
@@ -101,6 +111,11 @@ export default function SettingsControlPanel({
   onEmergencyFlatten,
   shieldLocked,
   onUnlockShield,
+  activeBrokerLabel,
+  activeBrokerConnected,
+  activeBrokerDrawdown = DEFAULT_BROKER_DRAWDOWN,
+  activeBrokerDrawdownEval,
+  onUpdateBrokerDrawdown,
 }: Props) {
   const { theme, setTheme } = useTheme();
   const [tab, setTab] = useState<SettingsTab>("automation");
@@ -455,27 +470,95 @@ export default function SettingsControlPanel({
             />
           </div>
 
+          {/* Per-Brokerage Daily Drawdown Control (strictly tied to active connected broker, auto-releases next day) */}
+          <div className="rounded-xl p-4 border border-[var(--border)] bg-black/[0.015] dark:bg-white/[0.02] space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-bold flex flex-wrap items-center gap-2">
+                  <span>
+                    Daily Drawdown Cap for{" "}
+                    <span className="text-blue-600 dark:text-sky-400">
+                      {activeBrokerConnected ? activeBrokerLabel || "Active Broker" : "No Active Broker"}
+                    </span>
+                  </span>
+                  <span
+                    className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                      activeBrokerDrawdownEval?.isLockedToday
+                        ? "bg-rose-500/15 border-rose-500/35 text-rose-600 dark:text-rose-300"
+                        : activeBrokerDrawdown.enabled
+                        ? "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                        : "bg-slate-500/10 border-slate-500/20 text-[var(--text-muted)]"
+                    }`}
+                  >
+                    {activeBrokerDrawdownEval?.isLockedToday
+                      ? `Locked Today · Auto-releases in ${activeBrokerDrawdownEval.resetsInLabel}`
+                      : activeBrokerDrawdown.enabled
+                      ? `Active · Resets 00:00 (${settings.rollover_tz})`
+                      : "Off for this account"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                  Tied strictly to this brokerage account. If hit, only this account&apos;s bots stop for the day and automatically release when the next trading day begins.
+                </p>
+              </div>
+              {activeBrokerConnected && onUpdateBrokerDrawdown && (
+                <TactileSwitch
+                  checked={activeBrokerDrawdown.enabled}
+                  onChange={(on) =>
+                    onUpdateBrokerDrawdown({
+                      enabled: on,
+                      ...(on ? {} : { lockedTradingDay: null, lockedAt: null, lockedLossUsd: null, lockedLossPct: null }),
+                    })
+                  }
+                  label={activeBrokerDrawdown.enabled ? "Enabled" : "Off"}
+                  size="sm"
+                  color="emerald"
+                />
+              )}
+            </div>
+
+            {activeBrokerConnected && activeBrokerDrawdown.enabled && onUpdateBrokerDrawdown && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="text-xs font-semibold block mb-1.5">
+                    Account Daily Drawdown Limit (%)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.1"
+                    min="0.1"
+                    max="50"
+                    value={activeBrokerDrawdown.limitPct}
+                    onChange={(e) =>
+                      onUpdateBrokerDrawdown({
+                        limitPct: Number(e.target.value) || 3.5,
+                      })
+                    }
+                    className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold block mb-1.5">
+                    Optional Hard $ Cap (0 = auto from %)
+                  </label>
+                  <input
+                    type="number"
+                    step="50"
+                    min="0"
+                    value={activeBrokerDrawdown.limitUsd}
+                    onChange={(e) =>
+                      onUpdateBrokerDrawdown({
+                        limitUsd: Math.max(0, Number(e.target.value) || 0),
+                      })
+                    }
+                    className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Max Daily Loss (%)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={settings.daily_loss_limit_pct}
-                onChange={(e) => update("daily_loss_limit_pct", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Max Daily Loss ($)</label>
-              <input
-                type="number"
-                step="50"
-                value={settings.daily_loss_limit_usd}
-                onChange={(e) => update("daily_loss_limit_usd", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
             <div>
               <label className="text-xs font-semibold block mb-1.5">Max Total Drawdown (%)</label>
               <input
