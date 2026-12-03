@@ -597,10 +597,15 @@ export default function BotControlCenter({
     try {
       const res = await fetch("/api/bybit/sync", { cache: "no-store" });
       const data: BrokerSnapshot = await res.json();
-      setBroker(data);
-      if (!silent) {
-        if (data.connected) toast.success(`Synced ${data.accountLabel || "broker"}`);
-        else toast.info("No broker connected yet. Add one under Brokers.");
+      // Preserve last valid broker balance on transient upstream rate-limit/5xx poll errors
+      if (res.ok && data.ok !== false) {
+        setBroker(data);
+        if (!silent) {
+          if (data.connected) toast.success(`Synced ${data.accountLabel || "broker"}`);
+          else toast.info("No broker connected yet. Add one under Brokers.");
+        }
+      } else if (!silent) {
+        toast.error(data.message || "Temporary broker sync issue — keeping last balance");
       }
     } catch {
       if (!silent) toast.error("Failed to sync broker account");

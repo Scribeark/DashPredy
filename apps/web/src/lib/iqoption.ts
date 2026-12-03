@@ -235,26 +235,6 @@ export async function syncIqOptionAccount(token: string, env: "DEMO" | "LIVE" = 
     Number(chosen?.pnl_net ?? chosen?.pnl ?? 0) ||
     positions.reduce((acc, p) => acc + p.unrealisedPnl, 0);
 
-  // Compute today's UTC realized P&L on IQ Option for accurate per-broker daily drawdown
-  let dailyRealizedPnl = 0;
-  try {
-    const now = new Date();
-    const startOfUtcDayMs = Date.UTC(
-      now.getUTCFullYear(),
-      now.getUTCMonth(),
-      now.getUTCDate()
-    );
-    const closedTrades = await fetchIqOptionClosedHistory(token, env);
-    for (const c of closedTrades) {
-      const closedTs = new Date(c.closedAt || c.openedAt).getTime();
-      if (Number.isFinite(closedTs) && closedTs >= startOfUtcDayMs) {
-        dailyRealizedPnl += Number(c.realizedPnl || 0);
-      }
-    }
-  } catch {
-    dailyRealizedPnl = 0;
-  }
-
   return {
     ok: true,
     balanceId,
@@ -265,7 +245,7 @@ export async function syncIqOptionAccount(token: string, env: "DEMO" | "LIVE" = 
     availableBalance: freeMargin,
     usdtBalance: equity,
     unrealisedPnl,
-    dailyRealizedPnl: Number(dailyRealizedPnl.toFixed(2)),
+    dailyRealizedPnl: 0,
     positions,
     gatewaysConnected: Object.keys(IQ_OPTION_MCP_ENDPOINTS).length,
     latencyMs: Date.now() - t0,
