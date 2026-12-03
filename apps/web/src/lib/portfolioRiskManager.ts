@@ -252,3 +252,59 @@ export function computeSplitBudgetPlan(params: {
     availableSlots,
   };
 }
+
+/**
+ * Cross-Asset Correlation & Beta-Stacking Guard.
+ * Prevents the "3% split" from turning into 6 identical correlated crypto bets
+ * or stacking multiple Metals / US Indices in the same direction.
+ */
+export function checkCorrelationClusterGuard(
+  openPositions: { symbol: string; side: "BUY" | "SELL" }[],
+  candidateSymbol: string,
+  candidateSide: "BUY" | "SELL"
+): { allowed: boolean; reason?: string } {
+  const sym = candidateSymbol.toUpperCase();
+  const isMetal = (s: string) =>
+    s.startsWith("XAU") || s.startsWith("XAG");
+  const isIndex = (s: string) =>
+    ["NAS100", "US30", "SPX500"].includes(s);
+  const isCrypto = (s: string) =>
+    s.endsWith("USDT") && !isMetal(s);
+
+  if (isMetal(sym)) {
+    const openMetals = openPositions.filter((p) => isMetal(p.symbol.toUpperCase()));
+    if (openMetals.length >= 1) {
+      return {
+        allowed: false,
+        reason: `Correlation guard: already holding metal exposure (${openMetals[0].symbol})`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (isIndex(sym)) {
+    const openIdx = openPositions.filter((p) => isIndex(p.symbol.toUpperCase()));
+    if (openIdx.length >= 1) {
+      return {
+        allowed: false,
+        reason: `Correlation guard: already holding US index exposure (${openIdx[0].symbol})`,
+      };
+    }
+    return { allowed: true };
+  }
+
+  if (isCrypto(sym)) {
+    // Cap same-direction correlated crypto beta to max 2 concurrent positions
+    const sameDirCrypto = openPositions.filter(
+      (p) => isCrypto(p.symbol.toUpperCase()) && p.side === candidateSide
+    );
+    if (sameDirCrypto.length >= 2) {
+      return {
+        allowed: false,
+        reason: `Crypto beta correlation guard: already holding ${sameDirCrypto.length} same-direction ${candidateSide} crypto positions (${sameDirCrypto.map((p) => p.symbol).join(", ")})`,
+      };
+    }
+  }
+
+  return { allowed: true };
+}

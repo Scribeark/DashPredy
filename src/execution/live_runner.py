@@ -77,7 +77,7 @@ class LivePaperTradingRunner:
                     try:
                         cc.fetch_historical_ohlcv(sym, "1h")
                         raw_df = fetch_raw_data(sym, "1h", raw_dir=self.raw_dir)
-                        feat_df = build_unified_features(raw_df, include_targets=True, drop_nulls=True)
+                        feat_df = build_unified_features(raw_df, include_targets=False, drop_nulls=True)
                         feat_df.write_parquet(self.processed_dir / f"{sym.replace('/', '_')}_features.parquet")
                     except Exception as exc:
                         logger.warning(f"Crypto live refresh skipped for {sym}: {exc}")
@@ -91,7 +91,7 @@ class LivePaperTradingRunner:
                     try:
                         fx.fetch_symbol_ohlcv(sym, range_str="5d", interval="1h")
                         raw_df = fetch_raw_data(sym, "1h", raw_dir=self.raw_dir)
-                        feat_df = build_unified_features(raw_df, include_targets=True, drop_nulls=True)
+                        feat_df = build_unified_features(raw_df, include_targets=False, drop_nulls=True)
                         feat_df.write_parquet(self.processed_dir / f"{sym.replace('/', '_')}_features.parquet")
                     except Exception as exc:
                         logger.warning(f"TradFi live refresh skipped for {sym}: {exc}")

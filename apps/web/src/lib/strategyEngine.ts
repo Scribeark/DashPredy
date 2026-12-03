@@ -199,27 +199,39 @@ export function evaluateStrategiesAtBar(
     }
   }
 
-  // 2. Fair Value Gap (FVG) Mitigation
+  // 2. Fair Value Gap (FVG) Mitigation (must respect FVG bottom/top — never blow through!)
   if (allow("fvg_mitigation_entry") && idx >= 4) {
-    const bullGap = bars[idx - 1].low > bars[idx - 3].high;
-    const bearGap = bars[idx - 1].high < bars[idx - 3].low;
-    if (bullGap && trendStrength > 0.35 && last.low <= bars[idx - 1].low && last.close > last.open) {
+    const bullGapSize = bars[idx - 1].low - bars[idx - 3].high;
+    const bearGapSize = bars[idx - 3].low - bars[idx - 1].high;
+    if (
+      bullGapSize >= atr * 0.2 &&
+      trendStrength > 0.35 &&
+      last.low <= bars[idx - 1].low &&
+      last.low >= bars[idx - 3].high &&
+      last.close > last.open
+    ) {
       hits.push({
         id: "fvg_mitigation_entry",
         name: "Fair Value Gap (FVG) Mitigation",
         category: "Smart Money",
         side: "BUY",
-        score: 76 + (trendStrength > 0.8 ? 8 : 3),
-        reason: `Retested bullish Fair Value Gap above ${bars[idx - 3].high.toFixed(decimals)} in uptrend.`,
+        score: 73 + (trendStrength > 0.8 ? 8 : 3),
+        reason: `Mitigated bullish Fair Value Gap above ${bars[idx - 3].high.toFixed(decimals)} in uptrend.`,
       });
-    } else if (bearGap && trendStrength < -0.35 && last.high >= bars[idx - 1].high && last.close < last.open) {
+    } else if (
+      bearGapSize >= atr * 0.2 &&
+      trendStrength < -0.35 &&
+      last.high >= bars[idx - 1].high &&
+      last.high <= bars[idx - 3].low &&
+      last.close < last.open
+    ) {
       hits.push({
         id: "fvg_mitigation_entry",
         name: "Fair Value Gap (FVG) Mitigation",
         category: "Smart Money",
         side: "SELL",
-        score: 76 + (trendStrength < -0.8 ? 8 : 3),
-        reason: `Retested bearish Fair Value Gap below ${bars[idx - 3].low.toFixed(decimals)} in downtrend.`,
+        score: 73 + (trendStrength < -0.8 ? 8 : 3),
+        reason: `Mitigated bearish Fair Value Gap below ${bars[idx - 3].low.toFixed(decimals)} in downtrend.`,
       });
     }
   }
@@ -612,12 +624,95 @@ export function evaluateStrategiesAtBar(
 }
 
 /**
+ * Computes Wilder's ADX(14) at the latest closed bar to separate real trends from chop.
+ */
+function calcLatestWilderAdx(bars: CandleBar[], period = 14): number {
+  const n = bars.length;
+  if (n < period * 2) return 20;
+  let trSum = 0;
+  let plusSum = 0;
+  let minusSum = 0;
+  const dxArr: number[] = [];
+  let adx = 20;
+
+  for (let i = 1; i < n; i++) {
+    const up = bars[i].high - bars[i - 1].high;
+    const down = bars[i - 1].low - bars[i].low;
+    const pDM = up > down && up > 0 ? up : 0;
+    const mDM = down > up && down > 0 ? down : 0;
+    const pc = bars[i - 1].close;
+    const tr = Math.max(
+      bars[i].high - bars[i].low,
+      Math.abs(bars[i].high - pc),
+      Math.abs(bars[i].low - pc)
+    );
+    if (i <= period) {
+      trSum += tr;
+      plusSum += pDM;
+      minusSum += mDM;
+    } else {
+      trSum = trSum - trSum / period + tr;
+      plusSum = plusSum - plusSum / period + pDM;
+      minusSum = minusSum - minusSum / period + mDM;
+    }
+    if (i >= period && trSum > 1e-12) {
+      const pDI = (100 * plusSum) / trSum;
+      const mDI = (100 * minusSum) / trSum;
+      const denom = pDI + mDI;
+      const dx = denom > 1e-12 ? (100 * Math.abs(pDI - mDI)) / denom : 0;
+      dxArr.push(dx);
+      if (dxArr.length === period) {
+        adx = dxArr.reduce((a, b) => a + b, 0) / period;
+      } else if (dxArr.length > period) {
+        adx = (adx * (period - 1) + dx) / period;
+      }
+    }
+  }
+  return adx;
+}
+
+/**
+ * Resamples closed LTF bars into 4x higher-timeframe closes in-memory (e.g., 15m -> 1h)
+ * to verify genuine higher-timeframe trend direction with zero extra broker API calls.
+ */
+function inferHtfBias(bars: CandleBar[]): "BULL" | "BEAR" | "NEUTRAL" {
+  if (bars.length < 48) return "NEUTRAL";
+  const stepSec = Math.max(60, bars[bars.length - 1].time - bars[bars.length - 2].time);
+  const htfBucket = stepSec * 4;
+  const htfCloses: number[] = [];
+  let lastBucket = -1;
+  for (const b of bars) {
+    const bk = Math.floor(b.time / htfBucket) * htfBucket;
+    if (bk !== lastBucket) {
+      htfCloses.push(b.close);
+      lastBucket = bk;
+    } else {
+      htfCloses[htfCloses.length - 1] = b.close;
+    }
+  }
+  if (htfCloses.length < 22) return "NEUTRAL";
+  const ema10 = calcEMA(htfCloses, 10);
+  const ema21 = calcEMA(htfCloses, 21);
+  const lastIdx = htfCloses.length - 1;
+  const slope = ema10[lastIdx] - ema10[Math.max(0, lastIdx - 2)];
+  if (htfCloses[lastIdx] > ema21[lastIdx] && ema10[lastIdx] > ema21[lastIdx] && slope > 0) {
+    return "BULL";
+  }
+  if (htfCloses[lastIdx] < ema21[lastIdx] && ema10[lastIdx] < ema21[lastIdx] && slope < 0) {
+    return "BEAR";
+  }
+  return "NEUTRAL";
+}
+
+/**
  * Full live market analysis across all enabled built-in strategies + user's saved Custom Rules.
+ * Reinforced with strictly closed-candle evaluation, Wilder ADX(14), HTF alignment,
+ * same-side orthogonal confluence, and conflict penalties.
  */
 export function analyzeMarketWithStrategies(
   symbol: string,
   source: string,
-  bars: CandleBar[],
+  rawBars: CandleBar[],
   options: {
     aiMode: string;
     targetRR: number;
@@ -628,6 +723,20 @@ export function analyzeMarketWithStrategies(
 ): EvaluatedScanSignal {
   const mkt = getMarket(symbol);
   const dec = mkt.decimals;
+
+  // Strictly evaluate CLOSED candles only (prevent mid-candle repainting & premature entries)
+  let bars = rawBars;
+  if (rawBars.length >= 40) {
+    const barStepSec = Math.max(
+      60,
+      rawBars[rawBars.length - 1].time - rawBars[rawBars.length - 2].time
+    );
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (rawBars[rawBars.length - 1].time + barStepSec > nowSec - 5) {
+      bars = rawBars.slice(0, -1);
+    }
+  }
+
   const ind = precomputeIndicators(bars);
   const idx = bars.length - 1;
   const last = bars[idx];
@@ -641,11 +750,13 @@ export function analyzeMarketWithStrategies(
   const squeezeRatio = atr14 / atrBase;
   const trendStrength = (ema20 - ema50) / atr14;
   const distToEma20 = (last.close - ema20) / atr14;
+  const adx14 = calcLatestWilderAdx(bars, 14);
+  const htfBias = inferHtfBias(bars);
 
   let regime: EvaluatedScanSignal["regime"] = "Range / Chop";
   if (squeezeRatio < 0.72) regime = "Volatility Squeeze";
-  else if (trendStrength > 0.7) regime = "Trending Up";
-  else if (trendStrength < -0.7) regime = "Trending Down";
+  else if (trendStrength > 0.7 && adx14 >= 18) regime = "Trending Up";
+  else if (trendStrength < -0.7 && adx14 >= 18) regime = "Trending Down";
 
   const activeSet =
     options.filterStrategyId && options.filterStrategyId !== "all"
@@ -656,7 +767,7 @@ export function analyzeMarketWithStrategies(
 
   const hits = evaluateStrategiesAtBar(bars, idx, ind, dec, activeSet);
 
-  // Also evaluate active user Custom Strategy Rules targeting this symbol
+  // Also evaluate active user Custom Strategy Rules targeting this symbol (honoring rule_spec filters!)
   const customRules = (options.customRules || []).filter(
     (r) =>
       r.is_active &&
@@ -667,12 +778,26 @@ export function analyzeMarketWithStrategies(
     const engineId = rule.rule_spec?.baseEngine || "trend_pullback";
     const ruleHits = evaluateStrategiesAtBar(bars, idx, ind, dec, new Set([engineId]));
     for (const h of ruleHits) {
+      // Honor custom rule trend filter
+      const tfFilter = rule.rule_spec?.trendFilter;
+      if (tfFilter === "htf_4h_bias") {
+        if ((h.side === "BUY" && htfBias === "BEAR") || (h.side === "SELL" && htfBias === "BULL")) {
+          continue;
+        }
+      } else if (tfFilter === "ema_20_50") {
+        if ((h.side === "BUY" && trendStrength < 0) || (h.side === "SELL" && trendStrength > 0)) {
+          continue;
+        }
+      }
+      const minCustomConf = Number(rule.rule_spec?.minAiConfidence || 0);
+      if (minCustomConf > 0 && h.score < minCustomConf) continue;
+
       hits.push({
         id: `custom:${rule.id}`,
         name: `Custom: ${rule.name}`,
-        category: "Custom Rule",
+        category: h.category, // preserve base category so it doesn't fake orthogonal confluence
         side: h.side,
-        score: Math.min(95, h.score + 3),
+        score: Math.min(92, h.score),
         reason: `${rule.name} triggered — ${h.reason}`,
         isCustom: true,
         slMult: rule.rule_spec?.slMultiplierAtr || 1.5,
@@ -689,7 +814,7 @@ export function analyzeMarketWithStrategies(
   let strategyId = "none";
   let side: "BUY" | "SELL" | "NEUTRAL" = "NEUTRAL";
   let rawScore = 38;
-  let reason = "No active strategy rule triggered on the current candle. Staying flat.";
+  let reason = "No active strategy rule triggered on the last closed candle. Staying flat.";
   let slMult = 1.5;
   let rr = options.targetRR;
 
@@ -697,22 +822,59 @@ export function analyzeMarketWithStrategies(
     setup = best.name;
     strategyId = best.id;
     side = best.side;
-    rawScore = best.score + Math.min(8, (hits.length - 1) * 3); // Confluence bonus when multiple strategies agree
+
+    // Strict SAME-SIDE ORTHOGONAL confluence (distinct categories only!) + opposing-side conflict penalty
+    const sameSideCats = new Set<string>([best.category]);
+    let orthogonalCount = 0;
+    let opposingStrong = false;
+    for (const h of hits.slice(1)) {
+      if (h.side === best.side) {
+        if (!sameSideCats.has(h.category)) {
+          sameSideCats.add(h.category);
+          orthogonalCount++;
+        }
+      } else if (h.score >= 70) {
+        opposingStrong = true;
+      }
+    }
+
+    rawScore = best.score - 3 + Math.min(8, orthogonalCount * 4);
+    if (opposingStrong) {
+      rawScore -= 12;
+    }
+
+    // Genuine Higher-Timeframe (HTF) alignment & ADX regime calibration
+    const isMeanReversion = best.category === "Mean Reversion";
+    const isTrendOrBreakout = best.category === "Trend" || best.category === "Breakout";
+
+    if ((side === "BUY" && htfBias === "BULL") || (side === "SELL" && htfBias === "BEAR")) {
+      rawScore += 5;
+    } else if ((side === "BUY" && htfBias === "BEAR") || (side === "SELL" && htfBias === "BULL")) {
+      rawScore -= isMeanReversion ? 6 : 14;
+    }
+
+    if (isMeanReversion && (adx14 >= 23 || Math.abs(trendStrength) >= 0.95)) {
+      rawScore -= 16; // Hard anti-trend penalty: never fade a runaway trend
+    } else if (isTrendOrBreakout && adx14 < 17 && squeezeRatio >= 0.72) {
+      rawScore -= 10; // Dead chop filter for trend/breakout entries
+    }
+
     reason =
-      hits.length > 1
-        ? `${best.reason} (+${hits.length - 1} confirming ${hits.length - 1 === 1 ? "strategy" : "strategies"})`
-        : best.reason;
+      orthogonalCount > 0
+        ? `${best.reason} (+${orthogonalCount} orthogonal confirmation · HTF ${htfBias}, ADX ${adx14.toFixed(0)})`
+        : `${best.reason} (HTF ${htfBias}, ADX ${adx14.toFixed(0)})`;
+    if (opposingStrong) reason += " · Conflicting opposing signal detected.";
     if (best.slMult) slMult = best.slMult;
     if (best.rrOverride) rr = best.rrOverride;
   } else if (Math.abs(trendStrength) > 0.9) {
     setup = "Trend Continuation Watch";
     strategyId = "trend_watch";
     side = trendStrength > 0 ? "BUY" : "SELL";
-    rawScore = 58 + Math.min(10, Math.round(Math.abs(trendStrength) * 3));
+    rawScore = 56 + Math.min(10, Math.round(Math.abs(trendStrength) * 3));
     reason =
       Math.abs(distToEma20) > 1.2
-        ? `Trend is ${trendStrength > 0 ? "bullish" : "bearish"}, but price is overextended (${Math.abs(distToEma20).toFixed(1)}× ATR from EMA20). Waiting for pullback.`
-        : `Directional bias detected (${trendStrength > 0 ? "bullish" : "bearish"}), watching for candle confirmation.`;
+        ? `Trend is ${trendStrength > 0 ? "bullish" : "bearish"} (HTF ${htfBias}), price overextended (${Math.abs(distToEma20).toFixed(1)}× ATR from EMA20). Waiting for pullback.`
+        : `Directional bias detected (${trendStrength > 0 ? "bullish" : "bearish"}, HTF ${htfBias}), watching for closed-candle confirmation.`;
   }
 
   if (side === "BUY" && rsi14 > 75) {
@@ -730,7 +892,9 @@ export function analyzeMarketWithStrategies(
   if (side !== "NEUTRAL" && aiConfidence >= threshold) verdict = "APPROVED";
   else if (side !== "NEUTRAL" && aiConfidence >= threshold - 12) verdict = "WATCHING";
 
-  const slDist = atr14 * slMult;
+  // Structure-aware minimum stop floor aligned with realistic broker fees
+  const minSlPct = mkt.assetClass === "CRYPTO" ? 0.0085 : 0.0012;
+  const slDist = Math.max(atr14 * slMult, last.close * minSlPct);
   const entry = Number(last.close.toFixed(dec));
   const stopLoss =
     side === "SELL"

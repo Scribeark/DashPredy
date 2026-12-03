@@ -294,6 +294,16 @@ const DEFAULT_SETTINGS: UserSettingsState = {
 
 const INITIAL_BOTS: ManagedBot[] = [
   {
+    id: "forex_ai_alpha",
+    name: "Forex AI Alpha Bot",
+    subtitle:
+      "26-feature calibrated AI gatekeeper across 9 G10 FX pairs with 8-currency correlation, killzone & rollover guards.",
+    venue: "IQ Option MCP / FX Feed",
+    symbols: ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY"],
+    state: "active",
+    dispatchMode: "inherit",
+  },
+  {
     id: "crypto_momentum",
     name: "Crypto Perps Momentum Bot",
     subtitle: "Scans top perpetual contracts across Volatility Squeeze, EMA Pullback, and Volume Ignition.",
@@ -314,7 +324,7 @@ const INITIAL_BOTS: ManagedBot[] = [
   {
     id: "mean_reversion_guard",
     name: "VWAP & Range Reversion Bot",
-    subtitle: "Captures ±2σ VWAP & Keltner snap-backs during ranging sessions with tight ATR stops.",
+    subtitle: "Captures ±2σ VWAP & Keltner snap-backs during ranging sessions with ADX anti-trend gating.",
     venue: "Multi-Broker Feed",
     symbols: ["BTCUSDT", "ETHUSDT", "EURUSD", "GBPUSD", "ADAUSDT"],
     state: "paused",
@@ -1080,14 +1090,16 @@ export default function BotControlCenter({
 
   const emergencyFlatten = async () => {
     setShieldLocked(true);
-    setBots((prev) => prev.map((b) => ({ ...b, state: "paused" })));
+    const pausedBots = bots.map((b) => ({ ...b, state: "paused" as BotState }));
+    setBots(pausedBots);
+    await persistSettings(settings, buildBotStatesBlob(pausedBots));
     const res = await fetch("/api/bybit/close", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ flattenAll: true }),
     });
     const data = await res.json();
-    toast.error(`Flattened ${data.closedCount || 0} position(s) and paused bots.`);
+    toast.error(`Flattened ${data.closedCount || 0} position(s) and persisted pause across all bots.`);
     setTimeout(() => syncBroker(true), 700);
   };
 
@@ -3076,7 +3088,7 @@ export default function BotControlCenter({
                     );
                   })()}
 
-                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {bots.map((bot) => {
                     const effective =
                       bot.dispatchMode === "inherit"

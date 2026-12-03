@@ -23,11 +23,30 @@ YAHOO_TICKER_MAP: Dict[str, str] = {
     "XAUUSD": "GC=F",
     "EURUSD": "EURUSD=X",
     "GBPUSD": "GBPUSD=X",
+    "USDJPY": "USDJPY=X",
+    "AUDUSD": "AUDUSD=X",
+    "USDCAD": "USDCAD=X",
+    "USDCHF": "USDCHF=X",
+    "EURGBP": "EURGBP=X",
+    "EURJPY": "EURJPY=X",
+    "GBPJPY": "GBPJPY=X",
     "NAS100": "NQ=F",
     "US30": "YM=F",
 }
 
 TRADFI_SYMBOLS: List[str] = ["XAUUSD", "EURUSD", "NAS100"]
+
+FOREX_MAJOR_SYMBOLS: List[str] = [
+    "EURUSD",
+    "GBPUSD",
+    "USDJPY",
+    "AUDUSD",
+    "USDCAD",
+    "USDCHF",
+    "EURGBP",
+    "EURJPY",
+    "GBPJPY",
+]
 
 
 class ForexDataCollector:
@@ -92,20 +111,33 @@ class ForexDataCollector:
                 continue
             if c <= 0 or h <= 0 or l <= 0:
                 continue
-            dt = datetime.fromtimestamp(int(ts), tz=timezone.utc).replace(
-                minute=0, second=0, microsecond=0
-            )
-            vol_val = float(v) if v is not None and v > 0 else float(abs(h - l) * 1000.0 + 1.0)
+            raw_dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
+            if interval == "1h":
+                dt = raw_dt.replace(minute=0, second=0, microsecond=0)
+            elif interval == "15m":
+                dt = raw_dt.replace(minute=(raw_dt.minute // 15) * 15, second=0, microsecond=0)
+            else:
+                dt = raw_dt.replace(second=0, microsecond=0)
+            # Filter out closed FX weekend window (Fri 22:00 UTC through Sun 20:59 UTC)
+            wd = dt.weekday()
+            if (wd == 4 and dt.hour >= 22) or wd == 5 or (wd == 6 and dt.hour < 21):
+                continue
+            o_f, h_f, l_f, c_f = float(o), float(h), float(l), float(c)
+            h_f = max(h_f, o_f, c_f)
+            l_f = min(l_f, o_f, c_f)
+            if l_f <= 0 or (h_f - l_f) / c_f > 0.06:
+                continue
+            vol_val = float(v) if v is not None and v > 0 else float(abs(h_f - l_f) * 1000.0 + 1.0)
             records.append(
                 {
                     "exchange": "yahoo_fx",
                     "symbol": symbol.upper(),
                     "timeframe": interval,
                     "timestamp": dt,
-                    "open": float(o),
-                    "high": float(h),
-                    "low": float(l),
-                    "close": float(c),
+                    "open": o_f,
+                    "high": h_f,
+                    "low": l_f,
+                    "close": c_f,
                     "volume": vol_val,
                 }
             )
@@ -152,10 +184,58 @@ class ForexDataCollector:
             else:
                 combined = new_df
             combined.write_parquet(raw_path)
-            logger.info(f"[{symbol}] Saved {len(combined)} total 1h bars to {raw_path}")
+            logger.info(f"[{symbol}] Saved {len(combined)} total {interval} bars to {raw_path}")
             return combined
 
         return new_df
+
+    def resample_1h_to_4h(
+        self, symbol: str, df_1h: pl.DataFrame, save_parquet: bool = True
+    ) -> pl.DataFrame:
+        """Strictly causal 4h OHLCV aggregation from 1h UTC candles."""
+        df_4h = (
+            df_1h.sort("timestamp")
+            .group_by_dynamic("timestamp", every="4h", closed="left", label="left")
+            .agg(
+                [
+                    pl.col("symbol").first().alias("symbol"),
+                    pl.col("open").first().alias("open"),
+                    pl.col("high").max().alias("high"),
+                    pl.col("low").min().alias("low"),
+                    pl.col("close").last().alias("close"),
+                    pl.col("volume").sum().alias("volume"),
+                ]
+            )
+            .select(["symbol", "timestamp", "open", "high", "low", "close", "volume"])
+            .sort("timestamp")
+        )
+        if save_parquet:
+            out_path = self.raw_parquet_path(symbol.upper(), "4h")
+            df_4h.write_parquet(out_path)
+            logger.info(f"[{symbol}] Saved {len(df_4h)} total 4h bars to {out_path}")
+        return df_4h
+
+    def collect_forex_suite(
+        self,
+        symbols: Optional[List[str]] = None,
+        include_15m: bool = True,
+    ) -> Dict[str, Dict[str, int]]:
+        """Download 729d of 1h, resample to 4h, and optionally 59d of 15m for major FX pairs."""
+        import time
+
+        syms = symbols or FOREX_MAJOR_SYMBOLS
+        summary: Dict[str, Dict[str, int]] = {}
+        for sym in syms:
+            df_1h = self.fetch_symbol_ohlcv(sym, range_str="729d", interval="1h", save_parquet=True)
+            df_4h = self.resample_1h_to_4h(sym, df_1h, save_parquet=True)
+            counts = {"1h": len(df_1h), "4h": len(df_4h)}
+            if include_15m:
+                time.sleep(0.15)
+                df_15m = self.fetch_symbol_ohlcv(sym, range_str="59d", interval="15m", save_parquet=True)
+                counts["15m"] = len(df_15m)
+            summary[sym] = counts
+            time.sleep(0.15)
+        return summary
 
 
 if __name__ == "__main__":

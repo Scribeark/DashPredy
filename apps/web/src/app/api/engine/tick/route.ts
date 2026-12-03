@@ -15,12 +15,14 @@ import { decryptCredentials } from "@/lib/crypto";
 import { isFounderEmail } from "@/lib/auth";
 import { fetchBrokerCandles, RequestedFeedSource } from "@/lib/marketFeeds";
 import { analyzeMarketWithStrategies, CustomRuleInput } from "@/lib/strategyEngine";
-import { STRATEGY_CATALOG } from "@/lib/markets";
+import { CandleBar, STRATEGY_CATALOG } from "@/lib/markets";
 import {
   closeIqOptionPosition,
+  openIqOptionOrder,
   syncIqOptionAccount,
 } from "@/lib/iqoption";
 import {
+  checkCorrelationClusterGuard,
   computeSplitBudgetPlan,
   DEFAULT_PORTFOLIO_SPLIT_CONFIG,
   evaluatePeakProfitCapture,
@@ -33,6 +35,12 @@ import {
   extractBrokerDrawdown,
   mergeBrokerDrawdownIntoSymbolMap,
 } from "@/lib/brokerDrawdown";
+import {
+  checkFxCurrencyLegGuard,
+  computeFxPipValueUsd,
+  evaluateForexAiUniverse,
+  FOREX_AI_PAIRS,
+} from "@/lib/forexAiEngine";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -342,10 +350,223 @@ async function runTickForUser(
           }
         }
       }
-      report.scanned = iqSnap.positions?.length || 0;
+
+      // Autonomous Forex AI Alpha Bot execution on IQ Option Official MCP (`marginal-forex`)
+      const fxBotCfg = botStates.forex_ai_alpha as
+        | { state?: string; dispatchMode?: string }
+        | undefined;
+      const fxBotState = fxBotCfg?.state || "active";
+      if (fxBotState === "paused") {
+        report.skipped.push("Forex AI Alpha Bot is paused.");
+        report.scanned = 0;
+        return report;
+      }
+
+      const fxDispatch =
+        fxBotCfg?.dispatchMode && fxBotCfg.dispatchMode !== "inherit"
+          ? fxBotCfg.dispatchMode
+          : globalMode;
+
+      // Fetch 1h candles across all 9 G10 FX pairs in parallel for 26-feature Forex AI Meta-Gatekeeper
+      const fxCandleEntries = await Promise.all(
+        FOREX_AI_PAIRS.map(async (sym): Promise<[string, CandleBar[]]> => {
+          try {
+            const { bars } = await fetchBrokerCandles(sym, "60", 240, "deriv");
+            return [sym, bars];
+          } catch {
+            return [sym, []];
+          }
+        })
+      );
+      const bars1hBySymbol: Record<string, CandleBar[]> = {};
+      const refPrices: Record<string, number> = {};
+      for (const [sym, bars] of fxCandleEntries) {
+        bars1hBySymbol[sym] = bars;
+        if (bars.length > 0) refPrices[sym] = bars[bars.length - 1].close;
+      }
+
+      const fxEval = evaluateForexAiUniverse({
+        bars1hBySymbol,
+        usePeak30Mode: portfolioSplit.enabled,
+      });
+      report.scanned = FOREX_AI_PAIRS.length;
+
+      if (!fxEval.session.tradable) {
+        report.skipped.push(fxEval.session.reason || `FX session closed (${fxEval.session.sessionTag})`);
+        return report;
+      }
+
+      const iqOpenPositions = (iqSnap.positions || []).map((p) => ({
+        symbol: p.symbol.toUpperCase(),
+        side: p.side,
+        size: p.size,
+        entryPrice: p.entryPrice,
+        markPrice: p.markPrice,
+        unrealisedPnl: p.unrealisedPnl,
+        stopLoss: p.stopLoss || 0,
+        takeProfit: p.takeProfit || 0,
+      }));
+      const iqOpenSymbols = new Set(iqOpenPositions.map((p) => p.symbol));
+      const iqRecentSymbols = new Set(
+        (recentApprovals || []).map((r) => String(r.symbol).toUpperCase())
+      );
+
+      const approvedFx = fxEval.signals.filter(
+        (s) =>
+          s.approved &&
+          !iqOpenSymbols.has(s.symbol) &&
+          (options.forceExecuteSplit || !iqRecentSymbols.has(s.symbol))
+      );
+
+      const iqEquity = iqSnap.totalEquity > 0 ? iqSnap.totalEquity : iqSnap.walletBalance;
+      const iqSplitPlan = portfolioSplit.enabled
+        ? computeSplitBudgetPlan({
+            equity: iqEquity,
+            openPositions: iqOpenPositions,
+            candidateCount: approvedFx.length,
+            config: portfolioSplit,
+            maxOpenPositionsSetting: Math.min(4, Number(settings?.max_open_positions ?? 4)),
+            maxRiskUsdCapPerTrade: maxRiskUsdCap,
+          })
+        : null;
+
+      let remainingFxRisk = iqSplitPlan ? iqSplitPlan.remainingRiskUsd : Number.POSITIVE_INFINITY;
+      const trackedOpenFx = [...iqOpenPositions];
+
+      for (const sig of approvedFx) {
+        const wl = wlMap.get(sig.symbol);
+        const effMode =
+          wl?.routing_mode && wl.routing_mode !== "inherit" ? wl.routing_mode : fxDispatch;
+        if (effMode === "muted" || effMode === "notify_only") continue;
+
+        // 8-Currency-Leg & USD Basket Correlation Guard
+        const legCheck = checkFxCurrencyLegGuard(trackedOpenFx, sig.symbol, sig.side);
+        if (!legCheck.allowed) {
+          report.skipped.push(legCheck.reason || `${sig.symbol}: currency-leg cap reached`);
+          continue;
+        }
+
+        const shouldExec =
+          fxBotState === "active" &&
+          botPermAllowed &&
+          (effMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled));
+
+        if (shouldExec && iqSnap.balanceId) {
+          const perTradeRiskUsd =
+            portfolioSplit.enabled && iqSplitPlan
+              ? Math.min(iqSplitPlan.perTradeRiskUsd, remainingFxRisk, maxRiskUsdCap)
+              : Math.min(
+                  iqEquity * (Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5))) / 100),
+                  maxRiskUsdCap
+                );
+          if (perTradeRiskUsd < 5) {
+            report.skipped.push(`Shared FX risk pool exhausted ($${remainingFxRisk.toFixed(0)} remaining)`);
+            break;
+          }
+
+          const pipValue = computeFxPipValueUsd(sig.symbol, sig.entryPrice, refPrices);
+          const placed = await openIqOptionOrder({
+            token: iqToken,
+            env: iqEnv,
+            gateway: "marginal-forex",
+            balanceId: Number(iqSnap.balanceId),
+            symbol: sig.symbol,
+            side: sig.side,
+            riskUsd: perTradeRiskUsd,
+            entryPrice: sig.entryPrice,
+            slPrice: sig.slPrice,
+            tpPrice: sig.tpPrice,
+            pipValuePerLotUsd: pipValue,
+            requestedLeverage: Math.min(30, Math.max(5, Number(settings?.default_leverage || 20))),
+          });
+
+          if (placed.ok) {
+            iqOpenSymbols.add(sig.symbol);
+            trackedOpenFx.push({
+              symbol: sig.symbol,
+              side: sig.side,
+              size: placed.lots || 0.01,
+              entryPrice: sig.entryPrice,
+              markPrice: sig.entryPrice,
+              unrealisedPnl: 0,
+              stopLoss: sig.slPrice,
+              takeProfit: sig.tpPrice,
+            });
+            remainingFxRisk = Math.max(0, remainingFxRisk - perTradeRiskUsd);
+            report.executed.push({
+              symbol: sig.symbol,
+              side: sig.side,
+              qty: String(placed.lots || 0.01),
+              setup: sig.engineName,
+              confidence: sig.assurancePct,
+              riskUsd: Number(perTradeRiskUsd.toFixed(2)),
+            });
+            await Promise.all([
+              adminSb.from("trade_approvals").insert({
+                user_id: userId,
+                symbol: sig.symbol,
+                side: sig.side,
+                strategy_name: sig.engineName,
+                timeframe: "4h",
+                entry_price: sig.entryPrice,
+                sl_price: sig.slPrice,
+                tp_price: sig.tpPrice,
+                risk_pct: iqEquity > 0 ? perTradeRiskUsd / iqEquity : 0.005,
+                ai_confidence: sig.assurancePct,
+                reason: sig.reason,
+                status: "executed",
+                execution_venue: activeBroker?.label || "IQ Option (MCP)",
+                execution_order_id: placed.orderId || null,
+              }),
+              adminSb.from("trade_history").insert({
+                user_id: userId,
+                broker_account_id: activeBroker?.id || null,
+                broker_label: activeBroker?.label || "IQ Option (MCP)",
+                broker_type: "IQ_OPTION",
+                broker_order_id: placed.orderId || null,
+                symbol: sig.symbol,
+                side: sig.side,
+                status: "OPEN",
+                origin: "TRADING_BOT",
+                strategy_name: sig.engineName,
+                qty: placed.lots || 0.01,
+                entry_price: sig.entryPrice,
+                sl_price: sig.slPrice,
+                tp_price: sig.tpPrice,
+                ai_confidence: sig.assurancePct,
+                notes: sig.reason,
+              }),
+            ]);
+          } else {
+            report.skipped.push(`${sig.symbol} (IQ FX): ${placed.error}`);
+          }
+        } else if ((fxBotState === "monitor" || effMode === "approve") && report.queued.length < 3) {
+          await adminSb.from("trade_approvals").insert({
+            user_id: userId,
+            symbol: sig.symbol,
+            side: sig.side,
+            strategy_name: sig.engineName,
+            timeframe: "4h",
+            entry_price: sig.entryPrice,
+            sl_price: sig.slPrice,
+            tp_price: sig.tpPrice,
+            risk_pct: Number(settings?.default_risk_pct || 0.5) / 100,
+            ai_confidence: sig.assurancePct,
+            reason: sig.reason,
+            status: "pending",
+            execution_venue: activeBroker?.label || "IQ Option (MCP)",
+          });
+          report.queued.push({
+            symbol: sig.symbol,
+            side: sig.side,
+            setup: sig.engineName,
+            confidence: sig.assurancePct,
+          });
+        }
+      }
     } catch (err) {
       report.skipped.push(
-        `IQ Option monitor: ${err instanceof Error ? err.message : "sync error"}`
+        `IQ Option Forex AI: ${err instanceof Error ? err.message : "sync error"}`
       );
     }
     return report;
@@ -433,12 +654,13 @@ async function runTickForUser(
       const spec = await getBybitInstrumentSpec(pos.symbol, creds.environment);
 
       // 2B) Auto-Breakeven management when profit >= autoBeR * stopDist
+      let currentSl = pos.stopLoss;
       if (autoBeR > 0 && stopDist > 0 && favorable >= stopDist * autoBeR) {
         const targetBe = isLong
           ? pos.entryPrice * (1 + beFeeOffset)
           : pos.entryPrice * (1 - beFeeOffset);
         const needsBe =
-          pos.stopLoss === 0 || (isLong ? pos.stopLoss < targetBe : pos.stopLoss > targetBe);
+          currentSl === 0 || (isLong ? currentSl < targetBe : currentSl > targetBe);
         if (needsBe) {
           const slStr = roundPriceToTick(targetBe, spec.tickSize);
           await bybitPost(
@@ -446,15 +668,18 @@ async function runTickForUser(
             { category: "linear", symbol: pos.symbol, stopLoss: slStr, positionIdx: 0 },
             creds
           );
+          currentSl = Number(slStr);
           report.managedPositions.push(`${pos.symbol}: moved SL to Breakeven (${slStr})`);
         }
-      } else if (trailingOn && favorable > pos.entryPrice * trailingPct) {
-        // 2C) Optional Trailing Stop management
+      }
+
+      // 2C) Optional Trailing Stop management (runs independently AFTER Auto-BE!)
+      if (trailingOn && favorable > pos.entryPrice * trailingPct) {
         const trailSl = isLong
           ? pos.markPrice * (1 - trailingPct)
           : pos.markPrice * (1 + trailingPct);
         const improves =
-          pos.stopLoss === 0 || (isLong ? trailSl > pos.stopLoss : trailSl < pos.stopLoss);
+          currentSl === 0 || (isLong ? trailSl > currentSl : trailSl < currentSl);
         if (improves) {
           const slStr = roundPriceToTick(trailSl, spec.tickSize);
           await bybitPost(
@@ -541,33 +766,110 @@ async function runTickForUser(
     typeof botStates._feedSource === "string" ? botStates._feedSource : "auto"
   ) as RequestedFeedSource;
 
-  // Check if at least one bot is active (default true if not explicitly paused)
-  const cryptoBot = botStates.crypto_momentum as { state?: string } | undefined;
-  const goldBot = botStates.gold_fx_smc as { state?: string } | undefined;
-  const revBot = botStates.mean_reversion_guard as { state?: string } | undefined;
+  // Check per-bot states & enforce true per-bot routing (active / monitor / paused)
+  const cryptoBot = (botStates.crypto_momentum as { state?: string; dispatchMode?: string } | undefined) || {
+    state: "active",
+    dispatchMode: "inherit",
+  };
+  const goldBot = (botStates.gold_fx_smc as { state?: string; dispatchMode?: string } | undefined) || {
+    state: "active",
+    dispatchMode: "inherit",
+  };
+  const revBot = (botStates.mean_reversion_guard as { state?: string; dispatchMode?: string } | undefined) || {
+    state: "paused",
+    dispatchMode: "inherit",
+  };
   const allPaused =
-    cryptoBot?.state === "paused" &&
-    goldBot?.state === "paused" &&
-    revBot?.state === "paused";
+    cryptoBot.state === "paused" &&
+    goldBot.state === "paused" &&
+    revBot.state === "paused";
 
   if (allPaused) {
     report.skipped.push("All bots are currently Paused.");
     return report;
   }
 
+  // Enforce max_daily_trades & consecutive_loss_pause from user_settings
+  const maxDailyTrades = Number(settings?.max_daily_trades ?? 8);
+  const consecLossLimit = Number(settings?.consecutive_loss_pause ?? 3);
+  const startOfDayIso = new Date(
+    Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
+  ).toISOString();
+  const { data: todayBotTrades } = await adminSb
+    .from("trade_history")
+    .select("status,realized_pnl,opened_at")
+    .eq("user_id", userId)
+    .eq("origin", "TRADING_BOT")
+    .gte("opened_at", startOfDayIso)
+    .order("opened_at", { ascending: false })
+    .limit(50);
+
+  const todayCount = (todayBotTrades || []).length;
+  if (maxDailyTrades > 0 && todayCount >= maxDailyTrades) {
+    report.skipped.push(`Max daily bot trades (${maxDailyTrades}) reached today.`);
+    return report;
+  }
+
+  if (consecLossLimit > 0 && todayBotTrades && todayBotTrades.length >= consecLossLimit) {
+    const recentClosed = todayBotTrades.filter((t) => t.status === "CLOSED").slice(0, consecLossLimit);
+    if (
+      recentClosed.length >= consecLossLimit &&
+      recentClosed.every((t) => Number(t.realized_pnl || 0) < 0)
+    ) {
+      report.skipped.push(
+        `Consecutive loss pause triggered (${consecLossLimit} consecutive losses today).`
+      );
+      return report;
+    }
+  }
+
+  // Build active strategy allowlist strictly from non-paused bots
+  const REV_STRATS = new Set([
+    "vwap_mean_reversion",
+    "keltner_reversion",
+    "rsi_divergence_reversal",
+    "orderflow_funding_fade",
+  ]);
+  const SMC_STRATS = new Set([
+    "smc_sweep",
+    "fvg_mitigation_entry",
+    "bos_retest",
+    "order_block_reclaim",
+    "london_ny_killzone_orb",
+    "asia_range_sweep",
+  ]);
+  const effectiveEnabledStrategies = enabledStrategies.filter((sid) => {
+    if (REV_STRATS.has(sid)) return revBot.state !== "paused";
+    if (SMC_STRATS.has(sid)) return goldBot.state !== "paused" || cryptoBot.state !== "paused";
+    return cryptoBot.state !== "paused";
+  });
+
+  const resolveBotForSignal = (symbol: string, strategyId: string) => {
+    if (REV_STRATS.has(strategyId)) return revBot;
+    if (symbol.startsWith("XAU") || SMC_STRATS.has(strategyId)) {
+      return symbol.startsWith("XAU") ? goldBot : cryptoBot.state !== "paused" ? cryptoBot : goldBot;
+    }
+    return cryptoBot;
+  };
+
   const recentSymbols = new Set(
     (recentApprovals || []).map((r) => String(r.symbol).toUpperCase())
   );
 
+  const scanUniverse = CLOUD_SCAN_UNIVERSE.filter((sym) => {
+    if (sym.startsWith("XAU")) return goldBot.state !== "paused";
+    return cryptoBot.state !== "paused" || revBot.state !== "paused";
+  });
+
   const scanResults = await Promise.all(
-    CLOUD_SCAN_UNIVERSE.map(async (sym) => {
+    scanUniverse.map(async (sym) => {
       try {
         const { bars, source } = await fetchBrokerCandles(sym, "15", 130, feedSource);
         if (bars.length < 35) return null;
         return analyzeMarketWithStrategies(sym, source, bars, {
           aiMode: "a_plus",
           targetRR,
-          enabledStrategyIds: enabledStrategies,
+          enabledStrategyIds: effectiveEnabledStrategies,
           customRules: (customRules || []) as CustomRuleInput[],
         });
       } catch {
@@ -627,9 +929,19 @@ async function runTickForUser(
   for (const sig of validSignals) {
     if (sig.verdict !== "APPROVED" || sig.side === "NEUTRAL") continue;
 
+    const ownerBot = resolveBotForSignal(sig.symbol, sig.strategyId);
+    if (ownerBot.state === "paused") {
+      report.skipped.push(`${sig.symbol}: owning bot is paused`);
+      continue;
+    }
+
+    const botEffectiveMode =
+      ownerBot.dispatchMode && ownerBot.dispatchMode !== "inherit"
+        ? ownerBot.dispatchMode
+        : globalMode;
     const wl = wlMap.get(sig.symbol);
     const rawRouting = wl?.routing_mode || "inherit";
-    const effectiveMode = rawRouting === "inherit" ? globalMode : rawRouting;
+    const effectiveMode = rawRouting === "inherit" ? botEffectiveMode : rawRouting;
 
     if (effectiveMode === "muted" || effectiveMode === "notify_only") continue;
     if (openSymbols.has(sig.symbol)) {
@@ -641,10 +953,18 @@ async function runTickForUser(
       continue;
     }
 
+    // Cross-asset correlation guard (prevents stacking 6 identical correlated crypto bets)
+    const corrCheck = checkCorrelationClusterGuard(remainingOpenPositions, sig.symbol, sig.side);
+    if (!corrCheck.allowed) {
+      report.skipped.push(corrCheck.reason || `${sig.symbol}: correlation cluster cap reached`);
+      continue;
+    }
+
     const slPrice = wl?.custom_sl_price || sig.stopLoss;
     const tpPrice = wl?.custom_tp_price || sig.takeProfit;
     const shouldAutoExecute =
-      effectiveMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled);
+      ownerBot.state === "active" &&
+      (effectiveMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled));
 
     if (shouldAutoExecute) {
       if (!botPermAllowed) {
@@ -666,6 +986,18 @@ async function runTickForUser(
 
       try {
         const spec = await getBybitInstrumentSpec(sig.symbol, creds.environment);
+        // Live bid/ask spread guard honoring max_slippage_pct
+        const maxSlipPct = Math.max(0.08, Number(settings?.max_slippage_pct ?? 0.15));
+        const liveSpreadPct =
+          spec.lastPrice > 0 && spec.ask1Price > spec.bid1Price
+            ? ((spec.ask1Price - spec.bid1Price) / spec.lastPrice) * 100
+            : 0;
+        if (liveSpreadPct > maxSlipPct) {
+          report.skipped.push(
+            `${sig.symbol}: live spread ${liveSpreadPct.toFixed(3)}% exceeds max slippage cap (${maxSlipPct}%)`
+          );
+          continue;
+        }
         const leverage = Math.min(25, Math.max(1, Number(settings?.default_leverage || 10)));
         try {
           await bybitPost(
@@ -716,9 +1048,10 @@ async function runTickForUser(
           rawQty = allocatedRiskUsd / stopDist;
         }
 
-        // For sub-$50 coins (XRP, ADA, DOGE, APT), cap by notional value rather than raw 5-coin lot cap
-        const notionalCapQty = spec.lastPrice > 0 ? (equity * 0.25) / spec.lastPrice : maxLotCap;
-        const effectiveQtyCap = spec.lastPrice < 50 ? Math.max(maxLotCap, notionalCapQty) : maxLotCap;
+        // Unified notional leverage cap (eliminates the broken $50 5-coin lot cap cliff on SOL/BNB/LTC/XAUT)
+        const maxNotionalUsd = equity * Math.min(leverage, 5) * 0.25;
+        const notionalCapQty = spec.lastPrice > 0 ? maxNotionalUsd / spec.lastPrice : maxLotCap;
+        const effectiveQtyCap = Math.max(maxLotCap, notionalCapQty);
         const minNotionalQty = spec.lastPrice > 0 ? 10 / spec.lastPrice : spec.minOrderQty;
         const boundedQty = Math.min(
           effectiveQtyCap,
@@ -751,6 +1084,16 @@ async function runTickForUser(
           currentOpenCount++;
           openSymbols.add(sig.symbol);
           recentSymbols.add(sig.symbol);
+          remainingOpenPositions.push({
+            symbol: sig.symbol,
+            side: sig.side,
+            size: Number(qty),
+            entryPrice: spec.lastPrice,
+            markPrice: spec.lastPrice,
+            unrealisedPnl: 0,
+            stopLoss: Number(slStr),
+            takeProfit: Number(tpStr),
+          });
           const actualRiskUsd = Number((Number(qty) * stopDist).toFixed(2));
           if (portfolioSplit.enabled) {
             remainingSplitRiskUsd = Math.max(0, remainingSplitRiskUsd - actualRiskUsd);
@@ -809,7 +1152,7 @@ async function runTickForUser(
       } catch (err) {
         report.skipped.push(`${sig.symbol}: ${err instanceof Error ? err.message : "execution error"}`);
       }
-    } else if (effectiveMode === "approve" && report.queued.length < 3) {
+    } else if ((ownerBot.state === "monitor" || effectiveMode === "approve") && report.queued.length < 3) {
       recentSymbols.add(sig.symbol);
       await adminSb.from("trade_approvals").insert({
         user_id: userId,
