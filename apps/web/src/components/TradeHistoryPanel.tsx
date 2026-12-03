@@ -36,6 +36,7 @@ interface HistorySummary {
 
 interface Props {
   hideBalances: boolean;
+  activeBrokerId?: string;
   activeBrokerLabel?: string;
 }
 
@@ -64,7 +65,11 @@ const ORIGIN_META: Record<
   },
 };
 
-export default function TradeHistoryPanel({ hideBalances, activeBrokerLabel }: Props) {
+export default function TradeHistoryPanel({
+  hideBalances,
+  activeBrokerId,
+  activeBrokerLabel,
+}: Props) {
   const [loading, setLoading] = useState(true);
   const [trades, setTrades] = useState<UnifiedTradeHistoryItem[]>([]);
   const [summary, setSummary] = useState<HistorySummary>({
@@ -99,8 +104,18 @@ export default function TradeHistoryPanel({ hideBalances, activeBrokerLabel }: P
   }, []);
 
   useEffect(() => {
+    // Strictly clear previous broker's rows immediately before loading newly active broker history
+    setTrades([]);
+    setSummary({
+      totalCount: 0,
+      openCount: 0,
+      closedCount: 0,
+      realizedPnlUsd: 0,
+      winRatePct: 0,
+      byOrigin: { MANUAL: 0, TRADING_BOT: 0, AI: 0 },
+    });
     loadHistory(true);
-  }, [loadHistory, activeBrokerLabel]);
+  }, [loadHistory, activeBrokerId, activeBrokerLabel]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

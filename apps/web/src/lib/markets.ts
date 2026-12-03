@@ -492,12 +492,12 @@ export function getMarketsForBroker(brokerType?: string | null): MarketInstrumen
   }
 
   if (type === "IQ_OPTION") {
-    // IQ Option MCP: Forex majors/crosses, Metals & Indices, and major Crypto CFDs
-    return MARKETS.filter(
-      (m) =>
-        (m.assetClass === "TRADFI" && m.symbol !== "XAUTUSDT") ||
-        IQ_OPTION_CRYPTO_SYMBOLS.has(m.symbol)
+    // IQ Option MCP: prioritize Forex Majors/Crosses & Metals/Indices first, followed by IQ Crypto CFDs
+    const tradfi = MARKETS.filter(
+      (m) => m.assetClass === "TRADFI" && m.symbol !== "XAUTUSDT"
     );
+    const iqCrypto = MARKETS.filter((m) => IQ_OPTION_CRYPTO_SYMBOLS.has(m.symbol));
+    return [...tradfi, ...iqCrypto];
   }
 
   if (CRYPTO_ONLY_BROKERS.has(type)) {
@@ -510,6 +510,28 @@ export function getMarketsForBroker(brokerType?: string | null): MarketInstrumen
 
   // MT5 / MT4 / Deriv / cTrader / TradeLocker support FX, Metals, Indices & Crypto CFDs
   return MARKETS.filter((m) => m.symbol !== "XAUTUSDT");
+}
+
+export function getDefaultFeedForBroker(brokerType?: string | null): FeedProvider | "auto" {
+  const type = String(brokerType || "").toUpperCase();
+  if (type === "BYBIT" || type === "BITGET" || type === "KUCOIN" || type === "GATEIO" || type === "MEXC") {
+    return "bybit";
+  }
+  if (type === "BINANCE") return "binance";
+  if (type === "OKX") return "okx";
+  if (type === "KRAKEN" || type === "COINBASE") return "kraken";
+  if (
+    type === "IQ_OPTION" ||
+    type === "DERIV" ||
+    type === "OANDA" ||
+    type === "MT5_EA" ||
+    type === "MT4_EA" ||
+    type === "CTRADER" ||
+    type === "TRADELOCKER"
+  ) {
+    return "deriv";
+  }
+  return "auto";
 }
 
 export interface CandleBar {

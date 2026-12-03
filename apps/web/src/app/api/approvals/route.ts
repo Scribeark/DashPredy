@@ -19,15 +19,39 @@ export async function GET() {
   } = await supabase.auth.getUser();
   if (!user) return NextResponse.json({ ok: false, error: "Unauthorized" }, { status: 401 });
 
-  const { data, error } = await supabase
-    .from("trade_approvals")
-    .select("*")
-    .eq("user_id", user.id)
-    .order("created_at", { ascending: false })
-    .limit(30);
+  const [resolved, { data, error }] = await Promise.all([
+    resolveUserBybit("read"),
+    supabase
+      .from("trade_approvals")
+      .select("*")
+      .eq("user_id", user.id)
+      .order("created_at", { ascending: false })
+      .limit(40),
+  ]);
 
   if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
-  return NextResponse.json({ ok: true, approvals: data || [] });
+  if (!resolved.connected) {
+    return NextResponse.json({ ok: true, approvals: [] });
+  }
+
+  const activeType = String(resolved.providerTag || resolved.brokerType || "").toUpperCase();
+  const activeLabel = String(resolved.accountLabel || "").toLowerCase();
+
+  // Strictly isolate approvals to the active broker so old broker approvals never bleed across
+  const filtered = (data || []).filter((row) => {
+    const v = String(row.execution_venue || "").trim().toLowerCase();
+    if (!v) return false;
+    if (activeLabel && v === activeLabel) return true;
+    if (activeType === "BYBIT" && v.includes("bybit")) return true;
+    if (activeType === "IQ_OPTION" && v.includes("iq")) return true;
+    if (activeType === "OKX" && v.includes("okx")) return true;
+    if (activeType === "BINANCE" && v.includes("binance")) return true;
+    if (activeType === "DERIV" && v.includes("deriv")) return true;
+    if (activeType === "PAPER" && v.includes("paper")) return true;
+    return v === activeType.toLowerCase();
+  });
+
+  return NextResponse.json({ ok: true, approvals: filtered });
 }
 
 export async function POST(req: NextRequest) {
@@ -42,6 +66,13 @@ export async function POST(req: NextRequest) {
     const action = String(body.action || "queue");
 
     if (action === "queue") {
+      const resolved = await resolveUserBybit("read");
+      const venueTag =
+        resolved.connected && (resolved.accountLabel || resolved.providerTag || resolved.brokerType)
+          ? String(resolved.accountLabel || resolved.providerTag || resolved.brokerType)
+          : String(body.symbol || "").toUpperCase().endsWith("USDT")
+          ? "BYBIT"
+          : "MT5_EA";
       const { data, error } = await supabase
         .from("trade_approvals")
         .insert({
@@ -58,9 +89,7 @@ export async function POST(req: NextRequest) {
           expected_r: Number(body.expectedR || 0.25),
           reason: String(body.reason || ""),
           status: "pending",
-          execution_venue: String(body.symbol || "").toUpperCase().endsWith("USDT")
-            ? "BYBIT"
-            : "MT5_EA",
+          execution_venue: venueTag,
         })
         .select("*")
         .single();

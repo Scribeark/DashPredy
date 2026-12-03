@@ -45,6 +45,7 @@ import { createClient } from "@/lib/supabase/client";
 import {
   AssetGroup,
   DATA_FEED_SOURCES,
+  getDefaultFeedForBroker,
   getMarketsForBroker,
   MARKETS,
   MarketInstrument,
@@ -118,7 +119,9 @@ interface BybitPosition {
 interface BrokerSnapshot {
   ok: boolean;
   connected: boolean;
+  accountId?: string;
   brokerType?: string;
+  providerTag?: string;
   accountLabel?: string;
   totalEquity?: number;
   walletBalance?: number;
@@ -443,34 +446,64 @@ export default function BotControlCenter({
   const [newBrokerLabel, setNewBrokerLabel] = useState("");
   const [newApiKey, setNewApiKey] = useState("");
   const [newApiSecret, setNewApiSecret] = useState("");
+  const [newApiPassphrase, setNewApiPassphrase] = useState("");
   const [newMaxLot, setNewMaxLot] = useState("5");
   const [newMaxRiskUsd, setNewMaxRiskUsd] = useState("1000");
   const [savingBroker, setSavingBroker] = useState(false);
 
   const didInitRef = useRef(false);
+  const prevBrokerKeyRef = useRef<string>("");
+  const brokerFormRef = useRef<HTMLElement | null>(null);
 
   const selectNav = (next: NavSection) => {
     setSection(next);
     setMobileMenuOpen(false);
   };
 
+  const activeBrokerType = broker?.connected
+    ? String(broker.providerTag || broker.brokerType || "").toUpperCase()
+    : null;
+  const activeBrokerKey = broker?.connected
+    ? `${broker.accountId || ""}:${activeBrokerType || ""}:${broker.accountLabel || ""}`
+    : "NONE";
+  const effectiveFeedSource: RequestedFeedSource =
+    feedSource === "auto"
+      ? (getDefaultFeedForBroker(activeBrokerType) as RequestedFeedSource)
+      : feedSource;
+
   // Active broker's accessible currency pairs / instruments (strictly scoped to active brokerage)
   const brokerMarkets = useMemo<MarketInstrument[]>(() => {
     if (brokerInstruments && brokerInstruments.length > 0) {
       return brokerInstruments;
     }
-    return getMarketsForBroker(broker?.connected ? broker.brokerType : null);
-  }, [brokerInstruments, broker?.connected, broker?.brokerType]);
+    return getMarketsForBroker(activeBrokerType);
+  }, [brokerInstruments, activeBrokerType]);
 
   // Fetch live broker-verified tradable instruments whenever active broker changes
   useEffect(() => {
     let cancelled = false;
+    const brokerChanged =
+      prevBrokerKeyRef.current !== "" && prevBrokerKeyRef.current !== activeBrokerKey;
+    prevBrokerKeyRef.current = activeBrokerKey;
+
+    if (brokerChanged) {
+      // Strictly wipe stale signals & approvals from previous broker immediately
+      setScanSignals([]);
+      setWatchlistGroup("ALL");
+      setBrokerInstruments(null);
+      setShieldLocked(false);
+    }
+
     const loadInstruments = async () => {
       try {
         const res = await fetch("/api/brokers/instruments", { cache: "no-store" });
         const data = await res.json();
         if (!cancelled && data.ok && Array.isArray(data.instruments) && data.instruments.length > 0) {
           setBrokerInstruments(data.instruments);
+          if (brokerChanged) {
+            setMarket(data.instruments[0]);
+            setBtSymbol(data.instruments[0].symbol);
+          }
         }
       } catch {
         if (!cancelled) setBrokerInstruments(null);
@@ -480,7 +513,7 @@ export default function BotControlCenter({
     return () => {
       cancelled = true;
     };
-  }, [broker?.connected, broker?.brokerType, broker?.accountLabel]);
+  }, [activeBrokerKey]);
 
   // Keep selected chart pair & backtest pair valid when switching brokers
   useEffect(() => {
@@ -656,7 +689,7 @@ export default function BotControlCenter({
             targetRR: settings.default_rr || 2.5,
             strategyId: watchlistStrategyFilter,
             enabledStrategies,
-            feedSource,
+            feedSource: effectiveFeedSource,
           }),
         });
         const data = await res.json();
@@ -683,9 +716,19 @@ export default function BotControlCenter({
       settings.default_rr,
       watchlistStrategyFilter,
       enabledStrategies,
-      feedSource,
+      effectiveFeedSource,
     ]
   );
+
+  // Auto-rescan Watchlist & Signals whenever the active broker's instrument list changes
+  const scannedBrokerKeyRef = useRef<string>("");
+  useEffect(() => {
+    if (!didInitRef.current || !brokerMarkets.length) return;
+    const scanSig = `${activeBrokerKey}:${brokerMarkets.length}:${brokerMarkets[0]?.symbol || ""}`;
+    if (scannedBrokerKeyRef.current === scanSig) return;
+    scannedBrokerKeyRef.current = scanSig;
+    runLiveScan(true, brokerMarkets.slice(0, 20).map((m) => m.symbol));
+  }, [activeBrokerKey, brokerMarkets, runLiveScan]);
 
   const runCloudBotTick = useCallback(
     async (silent = false, options?: { forceExecuteSplit?: boolean }) => {
@@ -791,6 +834,9 @@ export default function BotControlCenter({
           : "Broker set to silent standby"
       );
       setBrokerInstruments(null);
+      setScanSignals([]);
+      setApprovals([]);
+      setWatchlistGroup("ALL");
       await loadWorkspaceState();
       syncBroker(true);
     } else {
@@ -1043,19 +1089,25 @@ export default function BotControlCenter({
           brokerType: newBrokerType,
           providerTag: newBrokerType,
           environment: newBrokerEnv,
-          label: newBrokerLabel || `${newBrokerType} ${newBrokerEnv}`,
+          label: newBrokerLabel || `${selectedBrokerMeta.name.split(" ")[0]} ${newBrokerEnv}`,
           apiKey: newApiKey,
           apiSecret: newApiSecret,
+          passphrase: newApiPassphrase,
           maxLotCap: Number(newMaxLot || 5),
           maxRiskUsdCap: Number(newMaxRiskUsd || 1000),
         }),
       });
       const data = await res.json();
       if (!data.ok) return toast.error(data.error || "Could not connect broker");
-      toast.success("Broker credentials encrypted and connected");
+      toast.success(`${selectedBrokerMeta.name} encrypted, saved, and activated`);
       setNewBrokerLabel("");
       setNewApiKey("");
       setNewApiSecret("");
+      setNewApiPassphrase("");
+      setBrokerInstruments(null);
+      setScanSignals([]);
+      setApprovals([]);
+      setWatchlistGroup("ALL");
       await loadWorkspaceState();
       syncBroker(true);
     } finally {
@@ -1160,7 +1212,7 @@ export default function BotControlCenter({
           aiMode: btAiMode,
           rrRatio: Number(btRR || 2.5),
           riskPct: (settings.default_risk_pct || 0.5) / 100,
-          feedSource,
+          feedSource: effectiveFeedSource,
         }),
       });
       const data: BacktestResult = await res.json();
@@ -1204,12 +1256,22 @@ export default function BotControlCenter({
   const netDailyPnl = (broker?.dailyRealizedPnl || 0) + (broker?.unrealisedPnl || 0);
   const dailyLossUsd = isConnected && netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
   const dailyBaseEquity = broker?.totalEquity || broker?.walletBalance || 0;
+  // Scope the daily dollar cap dynamically to the currently active broker's balance (never leak a previous broker's $ cap)
+  const pctScaledDailyCapUsd =
+    dailyBaseEquity > 0
+      ? Number((dailyBaseEquity * (Math.max(0.1, settings.daily_loss_limit_pct) / 100)).toFixed(2))
+      : settings.daily_loss_limit_usd;
+  const effectiveDailyCapUsd =
+    dailyBaseEquity > 0
+      ? Math.min(Math.max(1, settings.daily_loss_limit_usd), Math.max(1, pctScaledDailyCapUsd))
+      : settings.daily_loss_limit_usd;
   const dailyLossPct =
     isConnected && dailyBaseEquity > 0 ? (dailyLossUsd / dailyBaseEquity) * 100 : 0;
   const dailyDrawdownHit =
     isConnected &&
+    dailyBaseEquity > 0 &&
     (dailyLossPct >= Math.max(0.1, settings.daily_loss_limit_pct) ||
-      dailyLossUsd >= Math.max(1, settings.daily_loss_limit_usd));
+      dailyLossUsd >= Math.max(1, effectiveDailyCapUsd));
   const dailySafePct = Math.max(
     0,
     100 -
@@ -1217,7 +1279,7 @@ export default function BotControlCenter({
         100,
         Math.max(
           (dailyLossPct / Math.max(0.1, settings.daily_loss_limit_pct)) * 100,
-          (dailyLossUsd / Math.max(1, settings.daily_loss_limit_usd)) * 100
+          (dailyLossUsd / Math.max(1, effectiveDailyCapUsd)) * 100
         )
       )
   );
@@ -1749,7 +1811,7 @@ export default function BotControlCenter({
               data-tip={
                 dailyDrawdownHit
                   ? "Daily drawdown limit reached — all trading bots stopped automatically"
-                  : `Daily drawdown limit (${settings.daily_loss_limit_pct}% / $${settings.daily_loss_limit_usd}). Stops all trading bots if hit.`
+                  : `Daily drawdown limit (${settings.daily_loss_limit_pct}% / $${effectiveDailyCapUsd.toLocaleString("en-US")}) for ${broker?.accountLabel || "active broker"}. Stops all trading bots if hit.`
               }
             >
               <Shield className={`w-3.5 h-3.5 ${dailyDrawdownHit ? "text-rose-500" : "text-blue-500"}`} />
@@ -1915,7 +1977,7 @@ export default function BotControlCenter({
                   <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono">
                     {dailyDrawdownHit
                       ? `All bots paused (-$${dailyLossUsd.toFixed(0)})`
-                      : `Cap: ${settings.daily_loss_limit_pct}% / $${settings.daily_loss_limit_usd}`}
+                      : `Cap: ${settings.daily_loss_limit_pct}% / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}`}
                   </div>
                 </div>
               </div>
@@ -2148,7 +2210,7 @@ export default function BotControlCenter({
                     <LiveChart
                       market={market}
                       timeframe={timeframe}
-                      feedSource={feedSource}
+                      feedSource={effectiveFeedSource}
                       showEmaOverlay={showEmaOverlay}
                       positions={chartPositions}
                       onLivePrice={(p) => setLivePrice(p)}
@@ -2635,6 +2697,7 @@ export default function BotControlCenter({
           {section === "history" && (
             <TradeHistoryPanel
               hideBalances={settings.hide_balances}
+              activeBrokerId={broker?.accountId}
               activeBrokerLabel={broker?.accountLabel}
             />
           )}
@@ -3616,6 +3679,11 @@ export default function BotControlCenter({
                         onClick={() => {
                           setNewBrokerType(b.id);
                           setNewBrokerLabel(`${b.name.split(" ")[0]} ${newBrokerEnv}`);
+                          setNewApiPassphrase("");
+                          brokerFormRef.current?.scrollIntoView({
+                            behavior: "smooth",
+                            block: "center",
+                          });
                         }}
                         className={`p-3.5 rounded-xl border text-left transition cursor-pointer ${
                           selected
@@ -3652,7 +3720,10 @@ export default function BotControlCenter({
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
                 {/* Connect Form */}
-                <section className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4">
+                <section
+                  ref={brokerFormRef}
+                  className="lg:col-span-5 glass-panel rounded-2xl p-6 space-y-4"
+                >
                   <div>
                     <h2 className="text-sm font-bold">Connect {selectedBrokerMeta.name}</h2>
                     <p className="text-xs text-[var(--text-muted)] mt-1">
@@ -3729,7 +3800,17 @@ export default function BotControlCenter({
                         type="password"
                         value={newApiSecret}
                         onChange={(e) => setNewApiSecret(e.target.value)}
-                        placeholder="API Secret / Passphrase"
+                        placeholder="API Secret"
+                        className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                      />
+                    )}
+                    {selectedBrokerMeta.connectionType === "api_passphrase" && (
+                      <input
+                        required
+                        type="password"
+                        value={newApiPassphrase}
+                        onChange={(e) => setNewApiPassphrase(e.target.value)}
+                        placeholder="API Passphrase (required by OKX / Bitget / KuCoin)"
                         className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
                       />
                     )}

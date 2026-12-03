@@ -34,7 +34,9 @@ export async function GET() {
       return NextResponse.json({
         ...iqSnap,
         connected: true,
+        accountId: resolved.accountId,
         brokerType: "IQ_OPTION",
+        providerTag: "IQ_OPTION",
         accountLabel: resolved.accountLabel || "IQ Option (MCP)",
         permissions: resolved.permissions,
         maxLotCap: resolved.maxLotCap,
@@ -54,21 +56,32 @@ export async function GET() {
     }
   }
 
-  // User has another non-Bybit broker active (e.g. Paper/MT5/Binance) -> Bybit is silent!
+  // User has another non-Bybit broker active (e.g. OKX/Binance/Paper/MT5) -> Bybit is silent!
   if (!resolved.creds) {
+    const fallbackBal =
+      resolved.savedBalance && resolved.savedBalance > 0
+        ? resolved.savedBalance
+        : resolved.brokerType === "PAPER"
+        ? 100000
+        : 0;
+    const fallbackEq =
+      resolved.savedEquity && resolved.savedEquity > 0 ? resolved.savedEquity : fallbackBal;
     return NextResponse.json({
       ok: true,
       connected: true,
+      accountId: resolved.accountId,
       brokerType: resolved.brokerType,
+      providerTag: resolved.providerTag || resolved.brokerType,
       accountLabel: resolved.accountLabel || "Active Broker",
       permissions: resolved.permissions,
       maxLotCap: resolved.maxLotCap,
       maxRiskUsdCap: resolved.maxRiskUsdCap,
-      totalEquity: 0,
-      walletBalance: 0,
-      availableBalance: 0,
-      usdtBalance: 0,
+      totalEquity: fallbackEq,
+      walletBalance: fallbackBal,
+      availableBalance: fallbackBal,
+      usdtBalance: fallbackBal,
       unrealisedPnl: 0,
+      dailyRealizedPnl: 0,
       positions: [],
       message: resolved.error,
     });
@@ -79,7 +92,9 @@ export async function GET() {
     return NextResponse.json({
       ...snapshot,
       connected: true,
+      accountId: resolved.accountId,
       brokerType: resolved.brokerType || "BYBIT",
+      providerTag: resolved.providerTag || resolved.brokerType || "BYBIT",
       accountLabel: resolved.accountLabel,
       permissions: resolved.permissions,
       maxLotCap: resolved.maxLotCap,

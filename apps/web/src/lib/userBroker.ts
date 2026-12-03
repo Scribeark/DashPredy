@@ -13,6 +13,10 @@ export interface ResolvedUserBybit {
   accountLabel?: string;
   accountId?: string;
   brokerType?: string;
+  providerTag?: string;
+  environment?: string;
+  savedBalance?: number;
+  savedEquity?: number;
   creds?: BybitCreds;
   iqOptionToken?: string;
   iqOptionEnv?: "DEMO" | "LIVE";
@@ -115,6 +119,12 @@ export async function resolveUserBybit(
       };
     }
 
+    const effectiveProviderTag = String(
+      activeRow.provider_tag || activeRow.broker_type || ""
+    ).toUpperCase();
+    const savedBalance = Number(activeRow.balance || 0);
+    const savedEquity = Number(activeRow.equity || activeRow.balance || 0);
+
     // If active broker is BYBIT -> use its encrypted keys (or Founder env Demo keys if this is Founder's built-in Bybit Demo row)
     if (activeRow.broker_type === "BYBIT") {
       if (activeRow.encrypted_credentials) {
@@ -129,6 +139,10 @@ export async function resolveUserBybit(
             accountId: activeRow.id,
             accountLabel: activeRow.label,
             brokerType: "BYBIT",
+            providerTag: effectiveProviderTag,
+            environment: env,
+            savedBalance,
+            savedEquity,
             creds: {
               apiKey: decrypted.apiKey,
               apiSecret: decrypted.apiSecret,
@@ -151,6 +165,10 @@ export async function resolveUserBybit(
             accountId: activeRow.id,
             accountLabel: activeRow.label || "Bybit Demo",
             brokerType: "BYBIT",
+            providerTag: effectiveProviderTag,
+            environment: "DEMO",
+            savedBalance,
+            savedEquity,
             creds: { apiKey, apiSecret, environment: "DEMO" },
             maxLotCap: Number(activeRow.max_lot_cap || 50),
             maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 25000),
@@ -180,6 +198,10 @@ export async function resolveUserBybit(
           accountId: activeRow.id,
           accountLabel: activeRow.label || "IQ Option (MCP)",
           brokerType: "IQ_OPTION",
+          providerTag: "IQ_OPTION",
+          environment: iqEnv,
+          savedBalance,
+          savedEquity,
           iqOptionToken: token,
           iqOptionEnv: iqEnv,
           maxLotCap: Number(activeRow.max_lot_cap || 10),
@@ -198,10 +220,14 @@ export async function resolveUserBybit(
       accountId: activeRow.id,
       accountLabel: activeRow.label,
       brokerType: activeRow.broker_type,
+      providerTag: effectiveProviderTag,
+      environment: activeRow.environment || "DEMO",
+      savedBalance,
+      savedEquity,
       maxLotCap: Number(activeRow.max_lot_cap || 10),
       maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
       permissions: perms,
-      error: `${activeRow.label} (${activeRow.broker_type}) is your active broker. Switch back to Bybit under Brokers to place Bybit orders.`,
+      error: `${activeRow.label} (${effectiveProviderTag}) is your active broker.`,
     };
   }
 

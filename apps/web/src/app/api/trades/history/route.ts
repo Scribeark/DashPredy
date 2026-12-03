@@ -68,8 +68,55 @@ export async function GET() {
         .limit(120),
     ]);
 
-    const historyRows = dbHistory || [];
-    const approvalRows = dbApprovals || [];
+    const activeBrokerId = resolved.accountId || null;
+    const activeBrokerType = String(resolved.providerTag || resolved.brokerType || "").toUpperCase();
+    const activeBrokerLabel = String(resolved.accountLabel || "").toLowerCase();
+
+    if (!resolved.connected || !activeBrokerType) {
+      return NextResponse.json({
+        ok: true,
+        activeBrokerId: null,
+        activeBrokerType: null,
+        activeBroker: "None",
+        summary: {
+          totalCount: 0,
+          openCount: 0,
+          closedCount: 0,
+          realizedPnlUsd: 0,
+          winRatePct: 0,
+          byOrigin: { MANUAL: 0, TRADING_BOT: 0, AI: 0 },
+        },
+        trades: [],
+      });
+    }
+
+    const matchesActiveBrokerVenue = (venueRaw?: string | null): boolean => {
+      const v = String(venueRaw || "").trim().toLowerCase();
+      if (!v) return false;
+      if (activeBrokerLabel && v === activeBrokerLabel) return true;
+      if (activeBrokerType === "BYBIT" && v.includes("bybit")) return true;
+      if (activeBrokerType === "IQ_OPTION" && (v.includes("iq") || v.includes("iq_option"))) return true;
+      if (activeBrokerType === "OKX" && v.includes("okx")) return true;
+      if (activeBrokerType === "BINANCE" && v.includes("binance")) return true;
+      if (activeBrokerType === "KRAKEN" && v.includes("kraken")) return true;
+      if (activeBrokerType === "DERIV" && v.includes("deriv")) return true;
+      if (activeBrokerType === "PAPER" && v.includes("paper")) return true;
+      return v === activeBrokerType.toLowerCase();
+    };
+
+    // Strict per-broker isolation: keep ONLY DB history & approval rows belonging to the currently active broker
+    const historyRows = (dbHistory || []).filter((h) => {
+      if (activeBrokerId && h.broker_account_id) {
+        return String(h.broker_account_id) === String(activeBrokerId);
+      }
+      const rowType = String(h.broker_type || "").toUpperCase();
+      if (rowType && rowType === activeBrokerType) return true;
+      return matchesActiveBrokerVenue(h.broker_label);
+    });
+
+    const approvalRows = (dbApprovals || []).filter((a) =>
+      matchesActiveBrokerVenue(a.execution_venue)
+    );
 
     // Build fast origin lookup maps (by broker_order_id and by symbol)
     const originByOrderId = new Map<
@@ -329,6 +376,8 @@ export async function GET() {
 
     return NextResponse.json({
       ok: true,
+      activeBrokerId,
+      activeBrokerType,
       activeBroker: resolved.accountLabel || "None",
       summary: {
         totalCount: items.length,

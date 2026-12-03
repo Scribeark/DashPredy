@@ -21,7 +21,9 @@ function normalizeTickerKey(raw: string): string {
  */
 export async function GET() {
   const resolved = await resolveUserBybit("read");
-  const brokerType = resolved.connected ? resolved.brokerType || "BYBIT" : null;
+  const brokerType = resolved.connected
+    ? String(resolved.providerTag || resolved.brokerType || "BYBIT").toUpperCase()
+    : null;
   const baseline = getMarketsForBroker(brokerType);
 
   if (!resolved.connected || !brokerType) {
@@ -32,6 +34,64 @@ export async function GET() {
       liveVerified: false,
       instruments: baseline,
     });
+  }
+
+  // Live verify against OKX SWAP instruments
+  if (brokerType === "OKX") {
+    try {
+      const res = await fetch("https://www.okx.com/api/v5/public/instruments?instType=SWAP", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = await res.json();
+      const list: { instId?: string; state?: string }[] = data?.data || [];
+      const activeBases = new Set(
+        list
+          .filter((i) => i.state === "live" && i.instId?.endsWith("-USDT-SWAP"))
+          .map((i) => String(i.instId).replace("-USDT-SWAP", "USDT").toUpperCase())
+      );
+      if (activeBases.size > 0) {
+        const filtered = baseline.filter((m) =>
+          activeBases.has(m.symbol.replace(/^1000/, "").toUpperCase())
+        );
+        return NextResponse.json({
+          ok: true,
+          brokerType,
+          brokerLabel: resolved.accountLabel || "OKX",
+          liveVerified: true,
+          brokerTotalSymbols: activeBases.size,
+          instruments: filtered.length > 0 ? filtered : baseline,
+        });
+      }
+    } catch {}
+  }
+
+  // Live verify against Binance USDT-M Futures symbols
+  if (brokerType === "BINANCE") {
+    try {
+      const res = await fetch("https://fapi.binance.com/fapi/v1/exchangeInfo", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(5000),
+      });
+      const data = await res.json();
+      const list: { symbol?: string; status?: string }[] = data?.symbols || [];
+      const activeSet = new Set(
+        list
+          .filter((i) => i.status === "TRADING" && i.symbol)
+          .map((i) => String(i.symbol).toUpperCase())
+      );
+      if (activeSet.size > 0) {
+        const filtered = baseline.filter((m) => activeSet.has(m.symbol.toUpperCase()));
+        return NextResponse.json({
+          ok: true,
+          brokerType,
+          brokerLabel: resolved.accountLabel || "Binance",
+          liveVerified: true,
+          brokerTotalSymbols: activeSet.size,
+          instruments: filtered.length > 0 ? filtered : baseline,
+        });
+      }
+    } catch {}
   }
 
   // Live verify against Bybit's active linear USDT perpetual contracts
