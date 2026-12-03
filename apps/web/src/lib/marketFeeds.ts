@@ -2,17 +2,58 @@ import { CandleBar, FeedProvider, getMarket, TIMEFRAMES } from "@/lib/markets";
 
 export type RequestedFeedSource = "auto" | FeedProvider;
 
-const YAHOO_INTERVAL: Record<string, { interval: string; range: string }> = {
+const YAHOO_INTERVAL: Record<string, { interval: string; range: string; resampleSec?: number }> = {
   "1": { interval: "1m", range: "2d" },
   "5": { interval: "5m", range: "5d" },
   "15": { interval: "15m", range: "15d" },
   "60": { interval: "60m", range: "60d" },
-  "240": { interval: "60m", range: "120d" },
+  "120": { interval: "60m", range: "90d", resampleSec: 7200 },
+  "240": { interval: "60m", range: "180d", resampleSec: 14400 },
+  D: { interval: "1d", range: "2y" },
+  W: { interval: "1wk", range: "5y" },
 };
 
 function getTfConfig(tf: string) {
-  const clean = tf.replace(/m$/i, "").replace(/^1h$/i, "60").replace(/^4h$/i, "240");
-  return TIMEFRAMES.find((t) => t.id === clean) || TIMEFRAMES[2]; // default 15m
+  const raw = String(tf || "15").trim();
+  const up = raw.toUpperCase();
+  const clean =
+    up === "1D" || up === "D" || up === "1440"
+      ? "D"
+      : up === "1W" || up === "W" || up === "10080"
+      ? "W"
+      : up === "2H" || up === "120"
+      ? "120"
+      : up === "4H" || up === "240"
+      ? "240"
+      : up === "1H" || up === "60"
+      ? "60"
+      : raw.replace(/m$/i, "");
+  return TIMEFRAMES.find((t) => t.id === clean) || TIMEFRAMES[1]; // default 15m
+}
+
+function aggregateCandles(bars: CandleBar[], bucketSec: number): CandleBar[] {
+  if (!bars.length || bucketSec <= 0) return bars;
+  const map = new Map<number, CandleBar>();
+  for (const b of bars) {
+    const bucket = Math.floor(b.time / bucketSec) * bucketSec;
+    const prev = map.get(bucket);
+    if (!prev) {
+      map.set(bucket, {
+        time: bucket,
+        open: b.open,
+        high: b.high,
+        low: b.low,
+        close: b.close,
+        volume: b.volume || 0,
+      });
+    } else {
+      prev.high = Math.max(prev.high, b.high);
+      prev.low = Math.min(prev.low, b.low);
+      prev.close = b.close;
+      prev.volume = (prev.volume || 0) + (b.volume || 0);
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.time - b.time);
 }
 
 async function fetchBybitKlines(symbol: string, tf: string, limit: number): Promise<CandleBar[]> {
@@ -156,7 +197,8 @@ async function fetchYahooKlines(symbol: string, tf: string, limit: number): Prom
       volume: Number(q.volume?.[i] || 0),
     });
   }
-  return bars.slice(-limit);
+  const finalBars = cfg.resampleSec ? aggregateCandles(bars, cfg.resampleSec) : bars;
+  return finalBars.slice(-limit);
 }
 
 /**

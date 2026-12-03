@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { fetchBrokerCandles, RequestedFeedSource } from "@/lib/marketFeeds";
+import { formatTimeframeLabel } from "@/lib/markets";
 import {
   analyzeMarketWithStrategies,
   CustomRuleInput,
@@ -78,8 +79,8 @@ export async function POST(req: NextRequest) {
     const results = await Promise.all(
       symbols.map(async (sym) => {
         try {
-          const { bars, source } = await fetchBrokerCandles(sym, tf, 140, feedSource);
-          if (bars.length < 35) return null;
+          const { bars, source } = await fetchBrokerCandles(sym, tf, 180, feedSource);
+          if (bars.length < 25) return null;
           return analyzeMarketWithStrategies(sym, source, bars, {
             aiMode,
             targetRR,
@@ -99,7 +100,7 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       ok: true,
-      timeframe: tf === "60" ? "1h" : tf === "240" ? "4h" : `${tf}m`,
+      timeframe: formatTimeframeLabel(tf),
       aiMode,
       feedSource,
       customRulesEvaluated: customRules.length,

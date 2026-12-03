@@ -204,7 +204,8 @@ export async function resolveUserBybit(
           userId: user.id,
           email: user.email,
           accountId: activeRow.id,
-          accountLabel: activeRow.label || "IQ Option (MCP)",
+          accountLabel:
+            activeRow.label && !/mcp/i.test(activeRow.label) ? activeRow.label : "IQ Option",
           brokerType: "IQ_OPTION",
           providerTag: "IQ_OPTION",
           environment: iqEnv,

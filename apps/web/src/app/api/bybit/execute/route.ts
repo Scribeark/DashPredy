@@ -7,6 +7,12 @@ import {
   roundToStep,
   syncBybitAccount,
 } from "@/lib/bybit";
+import {
+  openIqOptionOrder,
+  resolveIqOptionGateway,
+  syncIqOptionAccount,
+} from "@/lib/iqoption";
+import { fetchBrokerCandles } from "@/lib/marketFeeds";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -19,22 +25,154 @@ export async function POST(req: NextRequest) {
     const isBot = Boolean(body.fromBot);
     const resolved = await resolveUserBybit(isBot ? "bot" : "manual");
 
-    if (!resolved.ok || !resolved.creds) {
+    if (!resolved.ok) {
       return NextResponse.json(
         {
           ok: false,
-          error:
-            resolved.error ||
-            "Connect your own Bybit API key under Brokers before placing orders.",
+          error: resolved.error || "Connect and activate a brokerage under Brokers before placing orders.",
+        },
+        { status: 403 }
+      );
+    }
+
+    const symbol = String(body.symbol || "BTCUSDT").toUpperCase().replace("/", "");
+    const side = String(body.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+    const orderType = String(body.orderType || "Market") === "Limit" ? "Limit" : "Market";
+    const tradeOrigin = ["MANUAL", "TRADING_BOT", "AI"].includes(String(body.origin || "").toUpperCase())
+      ? String(body.origin).toUpperCase()
+      : isBot
+      ? "TRADING_BOT"
+      : "MANUAL";
+
+    // IQ Option live execution path (Forex, Crypto, Metals & Indices)
+    if (resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
+      const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO");
+      const iqEquity = iqSnap.totalEquity > 0 ? iqSnap.totalEquity : iqSnap.walletBalance;
+      if (!iqSnap.balanceId || iqEquity <= 0) {
+        return NextResponse.json(
+          { ok: false, error: "Insufficient balance on your connected IQ Option account." },
+          { status: 400 }
+        );
+      }
+
+      const gw = resolveIqOptionGateway(symbol);
+      let refPrice = Number(body.entryPrice || 0);
+      if (refPrice <= 0) {
+        const { bars } = await fetchBrokerCandles(symbol, "15", 30, "auto");
+        refPrice = bars.length > 0 ? bars[bars.length - 1].close : 0;
+      }
+      if (refPrice <= 0) {
+        return NextResponse.json(
+          { ok: false, error: `Could not resolve live market price for ${symbol}.` },
+          { status: 400 }
+        );
+      }
+
+      const defaultStopDist = refPrice * Number(body.stopDistancePct || (gw === "marginal-forex" ? 0.002 : 0.008));
+      const rr = Math.max(0.5, Number(body.rr || 2.5));
+      const rawSl =
+        Number(body.stopLoss) > 0
+          ? Number(body.stopLoss)
+          : side === "BUY"
+          ? refPrice - defaultStopDist
+          : refPrice + defaultStopDist;
+      const stopDist = Math.abs(refPrice - rawSl);
+      const rawTp =
+        Number(body.takeProfit) > 0
+          ? Number(body.takeProfit)
+          : side === "BUY"
+          ? refPrice + stopDist * rr
+          : refPrice - stopDist * rr;
+
+      if (side === "BUY" && rawSl >= refPrice) {
+        return NextResponse.json({ ok: false, error: "For a BUY order, Stop Loss must be below Entry price." }, { status: 400 });
+      }
+      if (side === "SELL" && rawSl <= refPrice) {
+        return NextResponse.json({ ok: false, error: "For a SELL order, Stop Loss must be above Entry price." }, { status: 400 });
+      }
+
+      let riskUsd = Math.min(iqEquity * 0.005, resolved.maxRiskUsdCap);
+      if (Number(body.riskUsd) > 0) {
+        riskUsd = Math.min(Number(body.riskUsd), resolved.maxRiskUsdCap);
+      } else if (Number(body.riskPct) > 0) {
+        const pct = Math.min(5, Math.max(0.05, Number(body.riskPct)));
+        riskUsd = Math.min(iqEquity * (pct / 100), resolved.maxRiskUsdCap);
+      }
+
+      const reqLev =
+        gw === "marginal-forex"
+          ? Math.max(50, Number(body.leverage || 50))
+          : Math.min(20, Math.max(5, Number(body.leverage || 10)));
+
+      const placed = await openIqOptionOrder({
+        token: resolved.iqOptionToken,
+        env: resolved.iqOptionEnv || "DEMO",
+        gateway: gw,
+        balanceId: Number(iqSnap.balanceId),
+        accountEquityUsd: iqEquity,
+        symbol,
+        side,
+        riskUsd,
+        entryPrice: refPrice,
+        slPrice: rawSl,
+        tpPrice: rawTp,
+        requestedLeverage: reqLev,
+      });
+
+      if (!placed.ok) {
+        return NextResponse.json({ ok: false, error: placed.error || "IQ Option order rejected." }, { status: 400 });
+      }
+
+      try {
+        const supabase = await createServerSupabaseClient();
+        if (resolved.userId) {
+          await supabase.from("trade_history").insert({
+            user_id: resolved.userId,
+            broker_account_id: resolved.accountId || null,
+            broker_label: "IQ Option",
+            broker_type: "IQ_OPTION",
+            broker_order_id: placed.orderId || null,
+            symbol,
+            side,
+            status: "OPEN",
+            origin: tradeOrigin,
+            strategy_name: String(body.strategyName || (tradeOrigin === "MANUAL" ? "Manual Order" : "Auto-Bot")),
+            qty: Number(placed.lots || 0.01),
+            entry_price: refPrice,
+            sl_price: rawSl,
+            tp_price: rawTp,
+            ai_confidence: body.aiConfidence != null ? Number(body.aiConfidence) : null,
+          });
+        }
+      } catch {}
+
+      return NextResponse.json({
+        ok: true,
+        orderId: placed.orderId,
+        symbol,
+        side,
+        orderType: "Market",
+        origin: tradeOrigin,
+        qty: String(placed.lots || 0.01),
+        entry: refPrice,
+        stopLoss: String(rawSl),
+        takeProfit: String(rawTp),
+        riskUsd: Number(riskUsd.toFixed(2)),
+        latencyMs: Date.now() - started,
+      });
+    }
+
+    if (!resolved.creds) {
+      return NextResponse.json(
+        {
+          ok: false,
+          error: resolved.error || "Connect a supported live brokerage under Brokers before placing orders.",
         },
         { status: 403 }
       );
     }
 
     const creds = resolved.creds;
-    const symbol = String(body.symbol || "BTCUSDT").toUpperCase().replace("/", "");
-    const side = String(body.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
-    const orderType = String(body.orderType || "Market") === "Limit" ? "Limit" : "Market";
     const leverage = Math.min(50, Math.max(1, Math.round(Number(body.leverage || 10))));
 
     const [spec, acct] = await Promise.all([
@@ -155,11 +293,6 @@ export async function POST(req: NextRequest) {
     }
 
     const realizedRiskUsd = Number((Number(qty) * actualStopDist).toFixed(2));
-    const tradeOrigin = ["MANUAL", "TRADING_BOT", "AI"].includes(String(body.origin || "").toUpperCase())
-      ? String(body.origin).toUpperCase()
-      : isBot
-      ? "TRADING_BOT"
-      : "MANUAL";
 
     // Log opened trade into persistent trade_history with origin tag (best-effort)
     try {

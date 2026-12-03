@@ -383,16 +383,143 @@ export async function updateIqOptionStopLoss(
   });
 }
 
+export async function updateIqOptionTakeProfit(
+  token: string,
+  positionId: string | number,
+  level: number,
+  gateway: IqOptionGatewayKey = "marginal-forex"
+) {
+  return callIqOptionMcpTool(gateway, token, "change_position_take_profit", {
+    position_id: Number(positionId),
+    level,
+  });
+}
+
+const IQ_FX_CURRENCIES = new Set(["EUR", "USD", "GBP", "JPY", "AUD", "CAD", "CHF", "NZD"]);
+
+const IQ_CFD_ALIASES: Record<string, string[]> = {
+  XAUUSD: ["GOLD", "XAUUSD", "XAU/USD"],
+  XAGUSD: ["SILVER", "XAGUSD", "XAG/USD"],
+  NAS100: ["US100", "NASDAQ", "USTECH", "NAS100", "NDX"],
+  US30: ["US30", "DOW", "WALLSTREET", "DJI"],
+  SPX500: ["US500", "SP500", "SPX500", "S&P"],
+  USOIL: ["CRUDEOIL", "WTI", "USOIL", "OIL"],
+};
+
+const IQ_CRYPTO_ALIASES: Record<string, string[]> = {
+  BTC: ["BITCOIN", "BTC"],
+  ETH: ["ETHEREUM", "ETH"],
+  SOL: ["SOLANA", "SOL"],
+  XRP: ["RIPPLE", "XRP"],
+  BNB: ["BINANCE", "BNB"],
+  ADA: ["CARDANO", "ADA"],
+  DOGE: ["DOGECOIN", "DOGE"],
+  LTC: ["LITECOIN", "LTC"],
+  AVAX: ["AVALANCHE", "AVAX"],
+  LINK: ["CHAINLINK", "LINK"],
+  DOT: ["POLKADOT", "DOT"],
+  ATOM: ["COSMOS", "ATOM"],
+  UNI: ["UNISWAP", "UNI"],
+  NEAR: ["NEAR", "NEARPROTOCOL"],
+};
+
+export function resolveIqOptionGateway(
+  symbol: string
+): "marginal-forex" | "marginal-crypto" | "marginal-cfd" {
+  const clean = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (clean.endsWith("USDT") || clean.endsWith("BTC") || IQ_CRYPTO_ALIASES[clean]) {
+    return "marginal-crypto";
+  }
+  if (clean.length === 6 && IQ_FX_CURRENCIES.has(clean.slice(0, 3)) && IQ_FX_CURRENCIES.has(clean.slice(3, 6))) {
+    return "marginal-forex";
+  }
+  return "marginal-cfd";
+}
+
+function matchIqOptionAsset(
+  assets: Record<string, unknown>[],
+  symbol: string,
+  gateway: "marginal-forex" | "marginal-crypto" | "marginal-cfd"
+): Record<string, unknown> | undefined {
+  const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const openAssets = assets.filter((a) => a.is_open !== false);
+  const pool = openAssets.length > 0 ? openAssets : assets;
+
+  if (gateway === "marginal-forex") {
+    return pool.find((a) => {
+      const name = String(a.ticker || a.name || a.symbol || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const pair = `${String(a.base_currency || "").toUpperCase()}${String(a.quote_currency || "").toUpperCase()}`;
+      return name === cleanSym || pair === cleanSym || name.replace(/OTC$/, "") === cleanSym;
+    });
+  }
+
+  if (gateway === "marginal-crypto") {
+    const base = cleanSym.replace(/^1000/, "").replace(/USDT$/, "").replace(/USD$/, "");
+    const aliases = IQ_CRYPTO_ALIASES[base] || [base];
+    return pool.find((a) => {
+      const baseCur = String(a.base_currency || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      const name = String(a.name || a.ticker || a.symbol || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+      if (baseCur === base) return true;
+      return aliases.some((al) => name === al || name.startsWith(al));
+    });
+  }
+
+  // marginal-cfd (Metals, Indices, Commodities, Equities)
+  const cfdAliases = IQ_CFD_ALIASES[cleanSym] || [cleanSym];
+  return pool.find((a) => {
+    const name = String(a.name || a.ticker || a.symbol || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    const baseCur = String(a.base_currency || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    return cfdAliases.some((al) => name === al || name.includes(al) || baseCur === al);
+  });
+}
+
+function resolveAllowedLeverage(
+  instRes: Record<string, unknown>,
+  matchedAsset: Record<string, unknown>,
+  accountEquityUsd: number,
+  requestedLeverage: number
+): number {
+  const profiles = (instRes.leverage_profiles as Array<{
+    min_leverage?: number;
+    tiers?: Array<{ min_equity_usd?: number; max_equity_usd?: number; max_leverage?: number }>;
+  }>) || [];
+
+  let minLev = 1;
+  let maxLev = 30;
+
+  if (profiles.length > 0) {
+    const p = profiles[0];
+    minLev = Math.max(1, Number(p.min_leverage || 1));
+    const tiers = p.tiers || [];
+    const tier =
+      tiers.find((t) => {
+        const lo = Number(t.min_equity_usd ?? 0);
+        const hi = t.max_equity_usd != null ? Number(t.max_equity_usd) : Number.POSITIVE_INFINITY;
+        return accountEquityUsd >= lo && accountEquityUsd <= hi;
+      }) || tiers[tiers.length - 1];
+    if (tier && Number(tier.max_leverage) > 0) {
+      maxLev = Number(tier.max_leverage);
+    }
+  } else if (matchedAsset.max_leverages && typeof matchedAsset.max_leverages === "object") {
+    const vals = Object.values(matchedAsset.max_leverages as Record<string, unknown>)
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0);
+    if (vals.length) maxLev = Math.min(...vals);
+  }
+
+  return Math.max(minLev, Math.min(maxLev, Math.round(requestedLeverage)));
+}
+
 /**
- * Places a live Forex / CFD market order on IQ Option's official MCP server
- * (`marginal-forex` / `marginal-cfd` / `marginal-crypto`) using exact broker
+ * Places a live Forex, Crypto, or CFD market order on IQ Option using exact broker
  * instrument specs (`list_assets` -> `get_instruments` -> `place_market_order`).
  */
 export async function openIqOptionOrder(params: {
   token: string;
   env: "DEMO" | "LIVE";
-  gateway: "marginal-forex" | "marginal-cfd" | "marginal-crypto";
+  gateway?: "marginal-forex" | "marginal-cfd" | "marginal-crypto";
   balanceId: number;
+  accountEquityUsd?: number;
   symbol: string;
   side: "BUY" | "SELL";
   riskUsd: number;
@@ -405,13 +532,15 @@ export async function openIqOptionOrder(params: {
   ok: boolean;
   orderId?: string;
   lots?: number;
+  leverage?: number;
+  gateway?: string;
   instrumentId?: string;
   error?: string;
 }> {
   const {
     token,
-    gateway,
     balanceId,
+    accountEquityUsd = 10000,
     symbol,
     side,
     riskUsd,
@@ -419,8 +548,9 @@ export async function openIqOptionOrder(params: {
     slPrice,
     tpPrice,
     pipValuePerLotUsd = 10,
-    requestedLeverage = 30,
+    requestedLeverage = 50,
   } = params;
+  const gateway = params.gateway || resolveIqOptionGateway(symbol);
 
   try {
     const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
@@ -428,20 +558,14 @@ export async function openIqOptionOrder(params: {
       only_enabled: true,
     });
     const assets = (assetsRes.assets as Record<string, unknown>[]) || [];
-    const matchedAsset = assets.find((a) => {
-      const name = String(a.ticker || a.name || a.symbol || "")
-        .toUpperCase()
-        .replace(/[^A-Z0-9]/g, "");
-      return (
-        name === cleanSym ||
-        name === cleanSym.replace(/USDT$/, "USD") ||
-        name.replace(/OTC$/, "") === cleanSym
-      );
-    });
+    const matchedAsset = matchIqOptionAsset(assets, symbol, gateway);
 
     const assetId = Number(matchedAsset?.asset_id || matchedAsset?.active_id || matchedAsset?.id || 0);
-    if (!assetId) {
-      return { ok: false, error: `Asset ${symbol} is not currently enabled on IQ Option ${gateway}.` };
+    if (!assetId || !matchedAsset) {
+      return { ok: false, error: `${symbol} is not currently open or available on IQ Option.` };
+    }
+    if (matchedAsset.is_open === false) {
+      return { ok: false, error: `${symbol} market is currently closed on IQ Option.` };
     }
 
     const instRes = await callIqOptionMcpTool(gateway, token, "get_instruments", {
@@ -451,27 +575,52 @@ export async function openIqOptionOrder(params: {
     const inst = instruments[0];
     const instrumentId = String(inst?.instrument_id || inst?.id || "");
     if (!instrumentId) {
-      return { ok: false, error: `No tradable instrument_id returned for ${symbol}.` };
+      return { ok: false, error: `No tradable instrument returned for ${symbol}.` };
     }
 
-    const minQty = Number(inst?.min_quantity || 0.01);
-    const qtyStep = Number(inst?.quantity_step || 0.01);
-    const maxQty = Number(inst?.max_quantity || 50);
-    const maxLevList = (instRes.max_leverages as number[]) || [];
-    const maxAllowedLev = maxLevList.length
-      ? Math.max(1, Math.min(...maxLevList.map(Number).filter((x) => x > 0)))
-      : 30;
-    const leverage = Math.max(1, Math.min(requestedLeverage, maxAllowedLev));
+    const minQty = Number(inst?.min_quantity ?? matchedAsset.min_quantity ?? 0.001);
+    const qtyStep = Number(inst?.quantity_step ?? matchedAsset.quantity_step ?? 0.001);
+    const maxQty = Number(inst?.max_quantity ?? 50);
+    const lotSize = Number(inst?.lot_size ?? (gateway === "marginal-forex" ? 100000 : 1));
+    const leverage = resolveAllowedLeverage(instRes, matchedAsset, accountEquityUsd, requestedLeverage);
 
-    const pipSize = cleanSym.includes("JPY") ? 0.01 : 0.0001;
-    const slPips = Math.max(5, Math.abs(entryPrice - slPrice) / pipSize);
-    const rawLots = riskUsd / Math.max(1, slPips * pipValuePerLotUsd);
-    const stepped = Math.floor(rawLots / qtyStep) * qtyStep;
+    const priceDist = Math.abs(entryPrice - slPrice);
+    let rawLots = minQty;
+    if (gateway === "marginal-forex") {
+      const pipSize = cleanSym.includes("JPY") ? 0.01 : 0.0001;
+      const slPips = Math.max(5, priceDist / pipSize);
+      rawLots = riskUsd / Math.max(0.5, slPips * pipValuePerLotUsd);
+    } else {
+      // Crypto / CFD: 1 lot = lotSize units of base asset
+      const riskPerLotUsd = Math.max(0.01, priceDist * lotSize);
+      rawLots = riskUsd / riskPerLotUsd;
+    }
+
+    // Cap notional margin usage to safe fraction of equity (<= 25% free margin per order)
+    const unitNotional = Math.max(0.01, entryPrice * lotSize);
+    const maxMarginLots = (accountEquityUsd * 0.25 * leverage) / unitNotional;
+    const stepped = Math.floor(Math.min(rawLots, maxMarginLots) / qtyStep) * qtyStep;
     const lots = Number(Math.min(maxQty, Math.max(minQty, stepped)).toFixed(4));
 
-    const decimals = cleanSym.includes("JPY") ? 3 : 5;
-    const slRounded = Number(slPrice.toFixed(decimals));
-    const tpRounded = Number(tpPrice.toFixed(decimals));
+    const precision = Number(
+      matchedAsset.price_precision ?? (gateway === "marginal-forex" ? (cleanSym.includes("JPY") ? 3 : 5) : 2)
+    );
+    const decimals = Math.min(5, Math.max(2, precision + (gateway === "marginal-forex" ? 1 : 0)));
+    const stopLevels = (inst?.stop_levels as { stop_loss?: number; take_profit?: number } | undefined) || {};
+    const minSlGap = Number(stopLevels.stop_loss || 0);
+    const minTpGap = Number(stopLevels.take_profit || 0);
+
+    const adjSl =
+      side === "BUY"
+        ? Math.min(slPrice, entryPrice - minSlGap * 1.5)
+        : Math.max(slPrice, entryPrice + minSlGap * 1.5);
+    const adjTp =
+      side === "BUY"
+        ? Math.max(tpPrice, entryPrice + minTpGap * 1.5)
+        : Math.min(tpPrice, entryPrice - minTpGap * 1.5);
+
+    const slRounded = Number(adjSl.toFixed(decimals));
+    const tpRounded = Number(adjTp.toFixed(decimals));
 
     const orderRes = await callIqOptionMcpTool(
       gateway,
@@ -493,7 +642,7 @@ export async function openIqOptionOrder(params: {
     const orderId = String(
       orderRes.position_id || orderRes.order_id || orderRes.id || `iq-${Date.now()}`
     );
-    return { ok: true, orderId, lots, instrumentId };
+    return { ok: true, orderId, lots, leverage, gateway, instrumentId };
   } catch (err) {
     return {
       ok: false,

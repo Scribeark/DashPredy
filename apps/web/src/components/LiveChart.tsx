@@ -160,7 +160,7 @@ export default function LiveChart({
     let active = true;
     let ws: WebSocket | null = null;
     let pollTimer: number | null = null;
-    const tfObj = TIMEFRAMES.find((t) => t.id === timeframe) || TIMEFRAMES[2];
+    const tfObj = TIMEFRAMES.find((t) => t.id === timeframe) || TIMEFRAMES[1];
 
     setStatus("connecting");
     candleSeriesRef.current?.setData([]);

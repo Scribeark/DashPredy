@@ -45,6 +45,8 @@ import { createClient } from "@/lib/supabase/client";
 import {
   AssetGroup,
   DATA_FEED_SOURCES,
+  formatBrokerDisplayName,
+  formatTimeframeLabel,
   getDefaultFeedForBroker,
   getMarketsForBroker,
   MARKETS,
@@ -139,6 +141,7 @@ interface BrokerSnapshot {
   latencyMs?: number;
   positions?: BybitPosition[];
   message?: string;
+  error?: string;
 }
 
 interface BrokerAccountRow {
@@ -297,8 +300,8 @@ const INITIAL_BOTS: ManagedBot[] = [
     id: "forex_ai_alpha",
     name: "Forex AI Alpha Bot",
     subtitle:
-      "26-feature calibrated AI gatekeeper across 9 G10 FX pairs with 8-currency correlation, killzone & rollover guards.",
-    venue: "IQ Option MCP / FX Feed",
+      "26-feature calibrated AI gatekeeper across G10 FX pairs with 8-currency correlation, killzone & rollover guards.",
+    venue: "",
     symbols: ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY"],
     state: "active",
     dispatchMode: "inherit",
@@ -306,8 +309,8 @@ const INITIAL_BOTS: ManagedBot[] = [
   {
     id: "crypto_momentum",
     name: "Crypto Perps Momentum Bot",
-    subtitle: "Scans top perpetual contracts across Volatility Squeeze, EMA Pullback, and Volume Ignition.",
-    venue: "Connected Crypto Exchange",
+    subtitle: "Scans Volatility Squeeze, EMA Pullback, and Volume Ignition setups across your active broker.",
+    venue: "",
     symbols: ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "AVAXUSDT", "LINKUSDT"],
     state: "active",
     dispatchMode: "inherit",
@@ -315,8 +318,8 @@ const INITIAL_BOTS: ManagedBot[] = [
   {
     id: "gold_fx_smc",
     name: "Gold & Forex Smart-Money Bot",
-    subtitle: "Tracks Liquidity Sweeps, FVG Mitigations, and London/NY Killzone ORB on FX & Metals.",
-    venue: "MT5 / FX & Metals Feed",
+    subtitle: "Tracks Liquidity Sweeps, FVG Mitigations, and London/NY Killzone ORB on FX, Metals & Indices.",
+    venue: "",
     symbols: ["XAUUSD", "XAUTUSDT", "EURUSD", "GBPUSD", "USDJPY", "NAS100"],
     state: "active",
     dispatchMode: "inherit",
@@ -325,7 +328,7 @@ const INITIAL_BOTS: ManagedBot[] = [
     id: "mean_reversion_guard",
     name: "VWAP & Range Reversion Bot",
     subtitle: "Captures ±2σ VWAP & Keltner snap-backs during ranging sessions with ADX anti-trend gating.",
-    venue: "Multi-Broker Feed",
+    venue: "",
     symbols: ["BTCUSDT", "ETHUSDT", "EURUSD", "GBPUSD", "ADAUSDT"],
     state: "paused",
     dispatchMode: "inherit",
@@ -385,6 +388,9 @@ export default function BotControlCenter({
   const [broker, setBroker] = useState<BrokerSnapshot | null>(null);
   const [brokerInstruments, setBrokerInstruments] = useState<MarketInstrument[] | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [syncFlash, setSyncFlash] = useState(false);
+  const scanReqIdRef = useRef<number>(0);
   const drawdownHaltRef = useRef<boolean>(false);
   const [accounts, setAccounts] = useState<BrokerAccountRow[]>([]);
   const [approvals, setApprovals] = useState<TradeApprovalRow[]>([]);
@@ -604,18 +610,39 @@ export default function BotControlCenter({
 
   const syncBroker = useCallback(async (silent = false) => {
     setSyncing(true);
+    const t0 = Date.now();
     try {
       const res = await fetch("/api/bybit/sync", { cache: "no-store" });
       const data: BrokerSnapshot = await res.json();
+      if (!silent) {
+        const elapsed = Date.now() - t0;
+        if (elapsed < 420) {
+          await new Promise((resolve) => setTimeout(resolve, 420 - elapsed));
+        }
+      }
       // Preserve last valid broker balance on transient upstream rate-limit/5xx poll errors
       if (res.ok && data.ok !== false) {
         setBroker(data);
+        const nowStr = new Date().toLocaleTimeString([], {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        });
+        setLastSyncedAt(nowStr);
         if (!silent) {
-          if (data.connected) toast.success(`Synced ${data.accountLabel || "broker"}`);
-          else toast.info("No broker connected yet. Add one under Brokers.");
+          setSyncFlash(true);
+          setTimeout(() => setSyncFlash(false), 3800);
+          const cleanName = formatBrokerDisplayName(data.accountLabel, data.brokerType);
+          if (data.connected) {
+            toast.success(
+              `Synced ${cleanName} · Balance ${fmtUsd(data.walletBalance ?? data.totalEquity)} (${nowStr})`
+            );
+          } else {
+            toast.info("No broker connected yet. Add one under Brokers.");
+          }
         }
       } else if (!silent) {
-        toast.error(data.message || "Temporary broker sync issue — keeping last balance");
+        toast.error(data.error || data.message || "Temporary broker sync issue — keeping last balance");
       }
     } catch {
       if (!silent) toast.error("Failed to sync broker account");
@@ -699,7 +726,15 @@ export default function BotControlCenter({
   }, [watchlistGroup, brokerMarkets]);
 
   const runLiveScan = useCallback(
-    async (silent = false, overrideSymbols?: string[]) => {
+    async (
+      silent = false,
+      overrideSymbols?: string[],
+      overrides?: { timeframe?: string; aiMode?: string; strategyId?: string }
+    ) => {
+      const reqId = ++scanReqIdRef.current;
+      const targetTf = overrides?.timeframe ?? scanTf;
+      const targetAiMode = overrides?.aiMode ?? scanAiMode;
+      const targetStrat = overrides?.strategyId ?? watchlistStrategyFilter;
       setScanning(true);
       try {
         const res = await fetch("/api/ai/scan", {
@@ -707,29 +742,28 @@ export default function BotControlCenter({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             symbols: overrideSymbols || activeScanSymbols,
-            timeframe: scanTf,
-            aiMode: scanAiMode,
+            timeframe: targetTf,
+            aiMode: targetAiMode,
             targetRR: settings.default_rr || 2.5,
-            strategyId: watchlistStrategyFilter,
+            strategyId: targetStrat,
             enabledStrategies,
             feedSource: effectiveFeedSource,
           }),
         });
         const data = await res.json();
+        if (reqId !== scanReqIdRef.current) return;
         if (data.ok) {
           setScanSignals(data.signals || []);
           if (!silent) {
             toast.success(
-              `Scanned ${data.signals?.length || 0} pairs across ${
-                watchlistStrategyFilter === "all"
-                  ? `${enabledStrategies.length} strategies`
-                  : "selected strategy"
-              }`
+              `Scanned ${data.signals?.length || 0} instruments on ${formatTimeframeLabel(targetTf)}`
             );
           }
         }
       } finally {
-        setScanning(false);
+        if (reqId === scanReqIdRef.current) {
+          setScanning(false);
+        }
       }
     },
     [
@@ -1011,7 +1045,7 @@ export default function BotControlCenter({
         symbol: sig.symbol,
         side: sig.side === "SELL" ? "SELL" : "BUY",
         strategyName: sig.setup,
-        timeframe: `${scanTf}m`,
+        timeframe: formatTimeframeLabel(scanTf),
         entry: wl?.custom_entry_price || sig.entry,
         stopLoss: wl?.custom_sl_price || sig.stopLoss,
         takeProfit: wl?.custom_tp_price || sig.takeProfit,
@@ -1783,7 +1817,11 @@ export default function BotControlCenter({
                   isConnected ? "bg-emerald-500 shadow-[0_0_8px_#10b981]" : "bg-amber-400"
                 }`}
               />
-              <span className="truncate">{broker?.accountLabel || "No Broker Connected"}</span>
+              <span className="truncate">
+                {isConnected
+                  ? formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
+                  : "No Broker Connected"}
+              </span>
             </span>
             {broker?.latencyMs && (
               <span className="text-[10px] font-mono text-[var(--text-subtle)] shrink-0">
@@ -1941,13 +1979,34 @@ export default function BotControlCenter({
             </TactileButton>
 
             <TactileButton
-              onClick={() => syncBroker(false)}
+              onClick={() => {
+                syncBroker(false);
+                loadWorkspaceState();
+              }}
               disabled={syncing}
-              data-tip="Refresh live balance, equity, and open positions from your connected broker"
-              className="h-9 px-3 rounded-xl glass-pill text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              data-tip={
+                lastSyncedAt
+                  ? `Last synced at ${lastSyncedAt} — click to refresh balance, equity, positions & drawdown`
+                  : "Refresh live balance, equity, and open positions from your connected broker"
+              }
+              className={`h-9 px-3 rounded-xl glass-pill text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                syncFlash
+                  ? "border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+                  : ""
+              }`}
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
-              <span className="hidden sm:inline">Sync</span>
+              {syncFlash && !syncing ? (
+                <Check className="w-3.5 h-3.5 text-emerald-500" />
+              ) : (
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin text-blue-500" : ""}`} />
+              )}
+              <span className="hidden sm:inline">
+                {syncing
+                  ? "Syncing..."
+                  : syncFlash && lastSyncedAt
+                  ? `Synced · ${lastSyncedAt}`
+                  : "Sync"}
+              </span>
             </TactileButton>
 
             <ThemeToggle />
@@ -2019,7 +2078,9 @@ export default function BotControlCenter({
                     {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
-                    {isConnected ? broker?.accountLabel || "Connected Broker" : "No broker active"}
+                    {isConnected
+                      ? formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
+                      : "No broker active"}
                   </div>
                 </div>
 
@@ -2501,9 +2562,9 @@ export default function BotControlCenter({
                       {isConnected && (
                         <span
                           className="text-[11px] font-medium px-2 py-0.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-sky-300"
-                          data-tip={`Showing only currency pairs & markets accessible on ${broker?.accountLabel || "your active broker"}`}
+                          data-tip={`Showing markets accessible on ${formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)}`}
                         >
-                          {broker?.accountLabel || broker?.brokerType} pairs
+                          {formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)}
                         </span>
                       )}
                     </div>
@@ -2522,7 +2583,10 @@ export default function BotControlCenter({
 
                       <PremiumSelect
                         value={watchlistStrategyFilter}
-                        onChange={(val) => setWatchlistStrategyFilter(val)}
+                        onChange={(val) => {
+                          setWatchlistStrategyFilter(val);
+                          runLiveScan(true, undefined, { strategyId: val });
+                        }}
                         options={strategySelectOptions}
                         searchable
                         searchPlaceholder="Filter strategy..."
@@ -2532,19 +2596,20 @@ export default function BotControlCenter({
 
                       <SegmentedControl
                         value={scanTf}
-                        onChange={(v) => setScanTf(v)}
-                        options={[
-                          { value: "5", label: "5m" },
-                          { value: "15", label: "15m" },
-                          { value: "60", label: "1h" },
-                          { value: "240", label: "4h" },
-                        ]}
+                        onChange={(v) => {
+                          setScanTf(v);
+                          runLiveScan(true, undefined, { timeframe: v });
+                        }}
+                        options={TIMEFRAMES.map((t) => ({ value: t.id, label: t.label }))}
                         size="xs"
                       />
 
                       <SegmentedControl
                         value={scanAiMode}
-                        onChange={(v) => setScanAiMode(v)}
+                        onChange={(v) => {
+                          setScanAiMode(v);
+                          runLiveScan(true, undefined, { aiMode: v });
+                        }}
                         options={[
                           { value: "a_plus", label: "Strict" },
                           { value: "moderate", label: "Balanced" },
@@ -2556,20 +2621,29 @@ export default function BotControlCenter({
                       <TactileButton
                         onClick={() => runLiveScan(false)}
                         disabled={scanning}
-                        className="h-8 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                        data-tip="Re-scan live market feeds now (scans automatically whenever you switch timeframe or filter)"
+                        className="h-8 px-2.5 rounded-lg glass-pill hover:border-blue-500/40 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                       >
-                        <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin" : ""}`} />
-                        {scanning ? "Scanning..." : "Scan Now"}
+                        <RefreshCw className={`w-3.5 h-3.5 ${scanning ? "animate-spin text-blue-500" : ""}`} />
+                        <span>{scanning ? "Scanning..." : "Refresh"}</span>
                       </TactileButton>
                     </div>
                   </div>
                 </div>
 
                 {/* Live Rows */}
+                {scanning && filteredWatchlistSignals.length > 0 && (
+                  <div className="px-4 py-2 bg-blue-500/8 border-b border-blue-500/20 flex items-center gap-2 text-[11px] font-medium text-blue-700 dark:text-sky-300">
+                    <RefreshCw className="w-3 h-3 animate-spin" />
+                    Scanning live markets on {formatTimeframeLabel(scanTf)}...
+                  </div>
+                )}
                 <div className="divide-y divide-[var(--border)]">
                   {filteredWatchlistSignals.length === 0 ? (
                     <div className="p-8 text-center text-xs text-[var(--text-muted)]">
-                      {scanning ? "Scanning live brokerage feeds across strategies..." : "No matching pairs. Click Scan Now."}
+                      {scanning
+                        ? `Scanning live markets on ${formatTimeframeLabel(scanTf)}...`
+                        : "No matching instruments on this timeframe."}
                     </div>
                   ) : (
                     filteredWatchlistSignals.map((sig) => {
@@ -2832,7 +2906,7 @@ export default function BotControlCenter({
             <TradeHistoryPanel
               hideBalances={settings.hide_balances}
               activeBrokerId={broker?.accountId}
-              activeBrokerLabel={broker?.accountLabel}
+              activeBrokerLabel={formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)}
             />
           )}
 
@@ -3193,11 +3267,6 @@ export default function BotControlCenter({
                               />
                             </div>
                           </div>
-                        </div>
-
-                        <div className="text-[11px] font-mono text-[var(--text-muted)] pt-3 border-t border-[var(--border)] flex items-center justify-between gap-2">
-                          <span className="truncate">{bot.venue}</span>
-                          <span className="truncate">{bot.symbols.slice(0, 3).join(", ")}</span>
                         </div>
                       </motion.div>
                     );
@@ -3676,13 +3745,9 @@ export default function BotControlCenter({
                     <SegmentedControl
                       value={btTf}
                       onChange={setBtTf}
-                      options={[
-                        { value: "15", label: "15m" },
-                        { value: "60", label: "1h" },
-                        { value: "240", label: "4h" },
-                      ]}
+                      options={TIMEFRAMES.map((t) => ({ value: t.id, label: t.label }))}
                       fullWidth
-                      size="sm"
+                      size="xs"
                     />
                   </div>
 
@@ -3919,7 +3984,7 @@ export default function BotControlCenter({
                       onChange={(e) => setNewApiKey(e.target.value)}
                       placeholder={
                         selectedBrokerMeta.id === "IQ_OPTION"
-                          ? "IQ Option MCP Access Token"
+                          ? "IQ Option API Token"
                           : selectedBrokerMeta.connectionType === "mt5_ea"
                           ? "MT5 Account Number / Bridge Token"
                           : selectedBrokerMeta.connectionType === "docker_bridge"
@@ -4010,7 +4075,7 @@ export default function BotControlCenter({
                     {isConnected && (
                       <span className="text-[11px] font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1.5">
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        Active: {broker?.accountLabel}
+                        Active: {formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)}
                       </span>
                     )}
                   </div>
@@ -4033,7 +4098,7 @@ export default function BotControlCenter({
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <div>
                               <div className="font-bold text-sm flex flex-wrap items-center gap-2">
-                                {acc.label}
+                                {formatBrokerDisplayName(acc.label, acc.broker_type)}
                                 <span
                                   className={`text-[10px] font-mono uppercase px-2 py-0.5 rounded-md font-bold ${
                                     acc.is_active
@@ -4245,7 +4310,7 @@ export default function BotControlCenter({
                 }
                 toast.success("Trading unlocked");
               }}
-              activeBrokerLabel={broker?.accountLabel}
+              activeBrokerLabel={formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)}
               activeBrokerConnected={isConnected}
               activeBrokerDrawdown={activeBrokerDrawdown}
               activeBrokerDrawdownEval={brokerDrawdownEval}

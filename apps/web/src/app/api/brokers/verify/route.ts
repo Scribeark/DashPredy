@@ -156,13 +156,13 @@ export async function POST(req: NextRequest) {
           ? process.env.IQ_OPTION_MCP_TOKEN
           : String(body.apiKey || "").trim();
       if (!token) {
-        return NextResponse.json({ ok: false, error: "IQ Option MCP Bearer token is required." }, { status: 400 });
+        return NextResponse.json({ ok: false, error: "IQ Option API token is required." }, { status: 400 });
       }
       const envMode = environment === "LIVE" ? "LIVE" : "DEMO";
       const result = await syncIqOptionAccount(token, envMode);
       if (!result.ok) {
         return NextResponse.json(
-          { ok: false, latencyMs: result.latencyMs, error: "IQ Option MCP verification failed." },
+          { ok: false, latencyMs: result.latencyMs, error: "IQ Option verification failed." },
           { status: 400 }
         );
       }
@@ -173,7 +173,7 @@ export async function POST(req: NextRequest) {
         equity: result.totalEquity,
         unrealizedPnl: result.unrealisedPnl,
         currency: result.currency || "USD",
-        accountInfo: `IQ Option ${envMode} MCP verified (${result.gatewaysConnected} gateways · Balance ID ${result.balanceId ?? "active"})`,
+        accountInfo: `IQ Option ${envMode} verified (Balance ID ${result.balanceId ?? "active"})`,
       });
     }
 

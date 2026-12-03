@@ -20,9 +20,9 @@ export async function POST(req: NextRequest) {
 
     const { bars, source } = await fetchBrokerCandles(mkt.symbol, timeframe, 500, feedSource);
 
-    if (bars.length < 100) {
+    if (bars.length < 40) {
       return NextResponse.json(
-        { ok: false, error: "Insufficient live candle history returned for this symbol." },
+        { ok: false, error: "Insufficient live candle history returned for this symbol and timeframe." },
         { status: 400 }
       );
     }

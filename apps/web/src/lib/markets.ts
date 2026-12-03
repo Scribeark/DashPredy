@@ -418,16 +418,16 @@ export const SUPPORTED_BROKERS: BrokerDirectoryItem[] = [
     status: "Live Feed + API Vault",
   },
 
-  // Official MCP Cloud Brokerage
+  // IQ Option
   {
     id: "IQ_OPTION",
-    name: "IQ Option (Official MCP Cloud)",
+    name: "IQ Option",
     category: "Forex, CFD & Prop Firms",
     feedSupport: "deriv",
     connectionType: "oauth_token",
-    mode: "IQ Option MCP Token (Forex, Crypto, CFD, Binary, Digital, Blitz, Turbo)",
+    mode: "API Token (Forex, Crypto, Metals, Indices & CFDs)",
     status: "Live Feed + Execution",
-    note: "Connected via IQ Option's 7 official MCP gateways (marginal-forex, marginal-crypto, marginal-cfd, binary, digital, blitz, turbo).",
+    note: "Direct live execution across Forex, Crypto, Metals, Indices, and CFDs on IQ Option.",
   },
 ];
 
@@ -544,11 +544,33 @@ export interface CandleBar {
 }
 
 export const TIMEFRAMES = [
-  { id: "1", label: "1m", bybit: "1", binance: "1m", okx: "1m", kraken: 1, derivSec: 60 },
   { id: "5", label: "5m", bybit: "5", binance: "5m", okx: "5m", kraken: 5, derivSec: 300 },
   { id: "15", label: "15m", bybit: "15", binance: "15m", okx: "15m", kraken: 15, derivSec: 900 },
   { id: "60", label: "1h", bybit: "60", binance: "1h", okx: "1H", kraken: 60, derivSec: 3600 },
+  { id: "120", label: "2h", bybit: "120", binance: "2h", okx: "2H", kraken: 120, derivSec: 7200 },
   { id: "240", label: "4h", bybit: "240", binance: "4h", okx: "4H", kraken: 240, derivSec: 14400 },
+  { id: "D", label: "1D", bybit: "D", binance: "1d", okx: "1D", kraken: 1440, derivSec: 86400 },
+  { id: "W", label: "1W", bybit: "W", binance: "1w", okx: "1W", kraken: 10080, derivSec: 604800 },
 ] as const;
 
 export type TimeframeId = (typeof TIMEFRAMES)[number]["id"];
+
+export function formatTimeframeLabel(tf: string): string {
+  const clean = String(tf || "15").trim();
+  const found = TIMEFRAMES.find(
+    (t) => t.id.toLowerCase() === clean.toLowerCase() || t.label.toLowerCase() === clean.toLowerCase()
+  );
+  if (found) return found.label;
+  if (clean === "1") return "1m";
+  return clean;
+}
+
+export function formatBrokerDisplayName(label?: string | null, brokerType?: string | null): string {
+  const raw = String(label || "").trim();
+  const type = String(brokerType || "").toUpperCase();
+  if (type === "IQ_OPTION" || /iq\s*option/i.test(raw)) {
+    return "IQ Option";
+  }
+  const cleaned = raw.replace(/\s*\([^)]*MCP[^)]*\)/gi, "").replace(/\bMCP\b/gi, "").trim();
+  return cleaned || raw || brokerType || "Broker";
+}

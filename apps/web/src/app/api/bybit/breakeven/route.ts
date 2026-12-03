@@ -1,19 +1,24 @@
 import { NextRequest, NextResponse } from "next/server";
 import { bybitPost, getBybitInstrumentSpec, roundPriceToTick } from "@/lib/bybit";
+import {
+  syncIqOptionAccount,
+  updateIqOptionStopLoss,
+  updateIqOptionTakeProfit,
+} from "@/lib/iqoption";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
 
 /**
- * Modifies Stop Loss and/or Take Profit on an open Bybit position:
+ * Modifies Stop Loss and/or Take Profit on an open position (Bybit or IQ Option):
  * - Supports 1-click Move to Breakeven (`entryPrice`)
  * - Supports custom editable `stopLoss` and `takeProfit` prices on any live position!
  */
 export async function POST(req: NextRequest) {
   try {
     const resolved = await resolveUserBybit("manual");
-    if (!resolved.ok || !resolved.creds) {
+    if (!resolved.ok) {
       return NextResponse.json(
         { ok: false, error: resolved.error || "Broker connection required." },
         { status: 403 }
@@ -22,6 +27,33 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const symbol = String(body.symbol || "BTCUSDT").toUpperCase();
+
+    // IQ Option active broker path
+    if (resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
+      const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO");
+      const pos = iqSnap.positions.find(
+        (p) => p.symbol.toUpperCase().replace(/[^A-Z0-9]/g, "") === symbol.replace(/[^A-Z0-9]/g, "")
+      );
+      if (!pos) {
+        return NextResponse.json({ ok: false, error: `No open IQ Option position found for ${symbol}.` }, { status: 404 });
+      }
+      const nextSl = Number(body.stopLoss) > 0 ? Number(body.stopLoss) : Number(body.entryPrice) > 0 ? Number(body.entryPrice) : 0;
+      const nextTp = Number(body.takeProfit) > 0 ? Number(body.takeProfit) : 0;
+      if (nextSl > 0) {
+        await updateIqOptionStopLoss(resolved.iqOptionToken, pos.id, nextSl, pos.gateway);
+      }
+      if (nextTp > 0) {
+        await updateIqOptionTakeProfit(resolved.iqOptionToken, pos.id, nextTp, pos.gateway);
+      }
+      return NextResponse.json({ ok: true, symbol, stopLoss: nextSl || undefined, takeProfit: nextTp || undefined });
+    }
+
+    if (!resolved.creds) {
+      return NextResponse.json(
+        { ok: false, error: resolved.error || "Broker connection required." },
+        { status: 403 }
+      );
+    }
     const spec = await getBybitInstrumentSpec(symbol, resolved.creds.environment);
 
     const payload: Record<string, unknown> = {

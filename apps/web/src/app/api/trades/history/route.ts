@@ -256,8 +256,11 @@ export async function GET() {
             side: p.side,
             status: "OPEN",
             origin: meta?.origin || "MANUAL",
-            strategyName: meta?.strategy || `IQ ${p.gateway}`,
-            brokerLabel: resolved.accountLabel || "IQ Option (MCP)",
+            strategyName: meta?.strategy || "IQ Option",
+            brokerLabel:
+              resolved.accountLabel && !/mcp/i.test(resolved.accountLabel)
+                ? resolved.accountLabel
+                : "IQ Option",
             brokerType: "IQ_OPTION",
             qty: p.size,
             entryPrice: p.entryPrice,
@@ -281,8 +284,11 @@ export async function GET() {
             side: c.side,
             status: "CLOSED",
             origin: meta?.origin || "MANUAL",
-            strategyName: meta?.strategy || `IQ ${c.gateway}`,
-            brokerLabel: resolved.accountLabel || "IQ Option (MCP)",
+            strategyName: meta?.strategy || "IQ Option",
+            brokerLabel:
+              resolved.accountLabel && !/mcp/i.test(resolved.accountLabel)
+                ? resolved.accountLabel
+                : "IQ Option",
             brokerType: "IQ_OPTION",
             qty: c.qty,
             entryPrice: c.entryPrice,

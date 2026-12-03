@@ -37,7 +37,10 @@ export async function GET() {
         accountId: resolved.accountId,
         brokerType: "IQ_OPTION",
         providerTag: "IQ_OPTION",
-        accountLabel: resolved.accountLabel || "IQ Option (MCP)",
+        accountLabel:
+          resolved.accountLabel && !/mcp/i.test(resolved.accountLabel)
+            ? resolved.accountLabel
+            : "IQ Option",
         dailyDrawdown: resolved.dailyDrawdown,
         permissions: resolved.permissions,
         maxLotCap: resolved.maxLotCap,
@@ -50,7 +53,7 @@ export async function GET() {
           connected: true,
           brokerType: "IQ_OPTION",
           accountLabel: resolved.accountLabel,
-          error: err instanceof Error ? err.message : "IQ Option MCP sync error",
+          error: err instanceof Error ? err.message : "IQ Option sync error",
         },
         { status: 500 }
       );
