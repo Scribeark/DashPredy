@@ -721,7 +721,8 @@ async function runTickForUser(
       );
 
       if (uniqueIqUniverse.length > 0 && iqEnabledStrategies.length > 0 && iqOpenCount < iqMaxOpenPos) {
-        const iqScanResults = await Promise.all(
+        let iqScanTf: "15" | "60" = "15";
+        let iqScanResults = await Promise.all(
           uniqueIqUniverse.map(async (sym) => {
             try {
               const { bars, source } = await fetchBrokerCandles(sym, "15", 130, "auto");
@@ -740,7 +741,7 @@ async function runTickForUser(
         );
         report.scanned += uniqueIqUniverse.length;
 
-        const iqApproved = iqScanResults
+        let iqApproved = iqScanResults
           .filter(
             (s): s is NonNullable<typeof s> =>
               s !== null &&
@@ -750,6 +751,38 @@ async function runTickForUser(
               (options.forceExecuteSplit || !iqRecentSymbols.has(s.symbol))
           )
           .sort((a, b) => b.aiConfidence - a.aiConfidence);
+
+        // If 15m has zero A+ setups, automatically check 1h closed candles for higher-timeframe A+ setups
+        if (iqApproved.length === 0) {
+          iqScanTf = "60";
+          iqScanResults = await Promise.all(
+            uniqueIqUniverse.map(async (sym) => {
+              try {
+                const { bars, source } = await fetchBrokerCandles(sym, "60", 130, "auto");
+                if (bars.length < 35) return null;
+                if (bars.length > 0) refPrices[sym] = bars[bars.length - 1].close;
+                return analyzeMarketWithStrategies(sym, source, bars, {
+                  aiMode: "a_plus",
+                  targetRR,
+                  enabledStrategyIds: iqEnabledStrategies,
+                  customRules: (customRules || []) as CustomRuleInput[],
+                });
+              } catch {
+                return null;
+              }
+            })
+          );
+          iqApproved = iqScanResults
+            .filter(
+              (s): s is NonNullable<typeof s> =>
+                s !== null &&
+                s.verdict === "APPROVED" &&
+                (s.side === "BUY" || s.side === "SELL") &&
+                !iqOpenSymbols.has(s.symbol) &&
+                (options.forceExecuteSplit || !iqRecentSymbols.has(s.symbol))
+            )
+            .sort((a, b) => b.aiConfidence - a.aiConfidence);
+        }
 
         const iqSplitPlan = portfolioSplit.enabled
           ? computeSplitBudgetPlan({
@@ -878,7 +911,7 @@ async function runTickForUser(
                   symbol: sig.symbol,
                   side: sig.side,
                   strategy_name: sig.setup,
-                  timeframe: "15m",
+                  timeframe: iqScanTf === "60" ? "1h" : "15m",
                   entry_price: sig.entry,
                   sl_price: slPrice,
                   tp_price: tpPrice,
@@ -918,7 +951,7 @@ async function runTickForUser(
               symbol: sig.symbol,
               side: sig.side,
               strategy_name: sig.setup,
-              timeframe: "15m",
+              timeframe: iqScanTf === "60" ? "1h" : "15m",
               entry_price: sig.entry,
               sl_price: slPrice,
               tp_price: tpPrice,

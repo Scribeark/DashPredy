@@ -823,12 +823,15 @@ export default function BotControlCenter({
           } else if (mgdCount > 0 && capCount === 0) {
             parts.push(`Managed ${mgdCount} open position(s)`);
           }
+          const firstSkip = Array.isArray(r.skipped) && r.skipped.length > 0 ? String(r.skipped[0]) : "";
           const summary =
             r.haltedByDailyDrawdown
               ? "Daily drawdown limit hit — all trading bots stopped"
               : parts.length > 0
               ? parts.join(" · ")
-              : `Scanned ${r.scanned || 0} pairs · Monitoring live`;
+              : firstSkip
+              ? `Scanned ${r.scanned || 0} instruments · ${firstSkip}`
+              : `Scanned ${r.scanned || 0} instruments · Monitoring live`;
           setLastBotTick({
             ranAt: new Date(data.ranAt || Date.now()).toLocaleTimeString(),
             scanned: r.scanned || 0,

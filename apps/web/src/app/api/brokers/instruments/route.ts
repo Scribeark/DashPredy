@@ -152,21 +152,52 @@ export async function GET() {
 
       if (rawAssets.length > 0) {
         const iqKeys = new Set<string>();
+        const CFD_NAME_MAP: Record<string, string> = {
+          GOLD: "XAUUSD",
+          SILVER: "XAGUSD",
+          US100: "NAS100",
+          NASDAQ: "NAS100",
+          NASDAQ100: "NAS100",
+          USTECH100: "NAS100",
+          US30: "US30",
+          DOWJONES: "US30",
+          WALLSTREET30: "US30",
+          US500: "SPX500",
+          SP500: "SPX500",
+          CRUDEOIL: "USOIL",
+          WTI: "USOIL",
+        };
         for (const a of rawAssets) {
           const name = String(a.ticker || a.name || a.symbol || "");
           const clean = name.toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const base = String(a.base_currency || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+          const quote = String(a.quote_currency || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
           if (clean) {
             iqKeys.add(clean);
             iqKeys.add(normalizeTickerKey(clean));
+            for (const [alias, canonical] of Object.entries(CFD_NAME_MAP)) {
+              if (clean === alias || clean.includes(alias)) iqKeys.add(canonical);
+            }
+          }
+          if (base && quote) {
+            iqKeys.add(`${base}${quote}`);
+            if (quote === "USD") iqKeys.add(`${base}USDT`);
+          }
+          if (base) {
+            iqKeys.add(base);
+            iqKeys.add(`${base}USDT`);
+            iqKeys.add(`${base}USD`);
           }
         }
 
         const matched: MarketInstrument[] = baseline.filter((m) => {
           const sym = m.symbol.toUpperCase();
           const altUsd = sym.endsWith("USDT") ? sym.replace(/USDT$/, "USD") : sym;
+          const baseOnly = sym.replace(/^1000/, "").replace(/USDT$/, "");
           return (
             iqKeys.has(sym) ||
             iqKeys.has(altUsd) ||
+            iqKeys.has(baseOnly) ||
             iqKeys.has(normalizeTickerKey(sym))
           );
         });
