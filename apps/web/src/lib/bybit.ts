@@ -132,7 +132,10 @@ export async function getBybitInstrumentSpec(symbol: string, env: BybitEnv = "DE
     tickSize: Number(info.priceFilter?.tickSize || "0.1"),
     qtyStep: Number(info.lotSizeFilter?.qtyStep || "0.001"),
     minOrderQty: Number(info.lotSizeFilter?.minOrderQty || "0.001"),
-    maxOrderQty: Number(info.lotSizeFilter?.maxOrderQty || "100"),
+    maxOrderQty: Math.min(
+      Number(info.lotSizeFilter?.maxOrderQty || "100"),
+      Number(info.lotSizeFilter?.maxMktOrderQty || info.lotSizeFilter?.maxOrderQty || "100")
+    ),
   };
 }
 
