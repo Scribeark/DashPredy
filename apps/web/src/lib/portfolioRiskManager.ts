@@ -253,6 +253,31 @@ export function computeSplitBudgetPlan(params: {
   };
 }
 
+export interface BotLimitsConfig {
+  enforceMaxDailyTrades: boolean;
+  enforceConsecutiveLossPause: boolean;
+  enforceMaxOpenPositions: boolean;
+  enforceCorrelationGuard: boolean;
+}
+
+export const DEFAULT_BOT_LIMITS_CONFIG: BotLimitsConfig = {
+  enforceMaxDailyTrades: false,
+  enforceConsecutiveLossPause: false,
+  enforceMaxOpenPositions: false,
+  enforceCorrelationGuard: false,
+};
+
+export function normalizeBotLimitsConfig(raw: unknown): BotLimitsConfig {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_BOT_LIMITS_CONFIG };
+  const obj = raw as Record<string, unknown>;
+  return {
+    enforceMaxDailyTrades: Boolean(obj.enforceMaxDailyTrades),
+    enforceConsecutiveLossPause: Boolean(obj.enforceConsecutiveLossPause),
+    enforceMaxOpenPositions: Boolean(obj.enforceMaxOpenPositions),
+    enforceCorrelationGuard: Boolean(obj.enforceCorrelationGuard),
+  };
+}
+
 /**
  * Cross-Asset Correlation & Beta-Stacking Guard.
  * Prevents the "3% split" from turning into 6 identical correlated crypto bets

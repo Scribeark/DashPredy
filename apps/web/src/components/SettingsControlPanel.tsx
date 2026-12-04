@@ -13,6 +13,10 @@ import {
   EvaluatedBrokerDrawdown,
 } from "@/lib/brokerDrawdown";
 import {
+  BotLimitsConfig,
+  DEFAULT_BOT_LIMITS_CONFIG,
+} from "@/lib/portfolioRiskManager";
+import {
   AnimatedSection,
   PremiumSelect,
   SegmentedControl,
@@ -75,6 +79,8 @@ interface Props {
   activeBrokerDrawdown?: BrokerDailyDrawdownProfile;
   activeBrokerDrawdownEval?: EvaluatedBrokerDrawdown;
   onUpdateBrokerDrawdown?: (patch: Partial<BrokerDailyDrawdownProfile>) => Promise<void>;
+  botLimits?: BotLimitsConfig;
+  onUpdateBotLimits?: (patch: Partial<BotLimitsConfig>) => Promise<void>;
 }
 
 type SettingsTab = "automation" | "sizing" | "risk" | "general" | "alerts";
@@ -116,6 +122,8 @@ export default function SettingsControlPanel({
   activeBrokerDrawdown = DEFAULT_BROKER_DRAWDOWN,
   activeBrokerDrawdownEval,
   onUpdateBrokerDrawdown,
+  botLimits = DEFAULT_BOT_LIMITS_CONFIG,
+  onUpdateBotLimits,
 }: Props) {
   const { theme, setTheme } = useTheme();
   const [tab, setTab] = useState<SettingsTab>("automation");
@@ -552,7 +560,164 @@ export default function SettingsControlPanel({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {/* Optional Bot Trading Limits (All OFF / Unlimited by default — individual + master control toggles) */}
+          {(() => {
+            const anyLimitOn =
+              botLimits.enforceMaxDailyTrades ||
+              botLimits.enforceConsecutiveLossPause ||
+              botLimits.enforceMaxOpenPositions ||
+              botLimits.enforceCorrelationGuard;
+            return (
+              <div className="rounded-xl p-4 border border-[var(--border)] bg-black/[0.015] dark:bg-white/[0.02] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-xs font-bold flex flex-wrap items-center gap-2">
+                      <span>Optional Bot Trading Limits</span>
+                      <span
+                        className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                          anyLimitOn
+                            ? "bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300"
+                            : "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                        }`}
+                      >
+                        {anyLimitOn ? "Custom Limits Active" : "All Limits OFF · Unlimited"}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                      Turn any optional bot cap OFF to let bots trade freely without restrictions, or switch individual limits ON anytime.
+                    </p>
+                  </div>
+                  {onUpdateBotLimits && (
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold text-[var(--text-muted)]">
+                        {anyLimitOn ? "Turn All Off" : "Turn All On"}
+                      </span>
+                      <TactileSwitch
+                        checked={anyLimitOn}
+                        onChange={(on) =>
+                          onUpdateBotLimits({
+                            enforceMaxDailyTrades: on,
+                            enforceConsecutiveLossPause: on,
+                            enforceMaxOpenPositions: on,
+                            enforceCorrelationGuard: on,
+                          })
+                        }
+                        size="sm"
+                        color="amber"
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="rounded-xl border border-[var(--border)] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold">Max Daily Bot Trades</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {botLimits.enforceMaxDailyTrades
+                            ? `Stops after ${settings.max_daily_trades} bot trades/day`
+                            : "OFF — Unlimited trades per day"}
+                        </div>
+                      </div>
+                      <TactileSwitch
+                        checked={botLimits.enforceMaxDailyTrades}
+                        onChange={(on) => onUpdateBotLimits?.({ enforceMaxDailyTrades: on })}
+                        size="sm"
+                        color="blue"
+                      />
+                    </div>
+                    {botLimits.enforceMaxDailyTrades && (
+                      <input
+                        type="number"
+                        min="1"
+                        value={settings.max_daily_trades}
+                        onChange={(e) => update("max_daily_trades", Number(e.target.value))}
+                        className="w-full h-9 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border)] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold">Consecutive Loss Pause</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {botLimits.enforceConsecutiveLossPause
+                            ? `Pauses after ${settings.consecutive_loss_pause} losses in a row`
+                            : "OFF — Bots keep scanning after losses"}
+                        </div>
+                      </div>
+                      <TactileSwitch
+                        checked={botLimits.enforceConsecutiveLossPause}
+                        onChange={(on) => onUpdateBotLimits?.({ enforceConsecutiveLossPause: on })}
+                        size="sm"
+                        color="blue"
+                      />
+                    </div>
+                    {botLimits.enforceConsecutiveLossPause && (
+                      <input
+                        type="number"
+                        min="1"
+                        value={settings.consecutive_loss_pause}
+                        onChange={(e) => update("consecutive_loss_pause", Number(e.target.value))}
+                        className="w-full h-9 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border)] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold">Max Open Positions Cap</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {botLimits.enforceMaxOpenPositions
+                            ? `Caps concurrent open trades at ${settings.max_open_positions}`
+                            : "OFF — Unlimited concurrent open positions"}
+                        </div>
+                      </div>
+                      <TactileSwitch
+                        checked={botLimits.enforceMaxOpenPositions}
+                        onChange={(on) => onUpdateBotLimits?.({ enforceMaxOpenPositions: on })}
+                        size="sm"
+                        color="blue"
+                      />
+                    </div>
+                    {botLimits.enforceMaxOpenPositions && (
+                      <input
+                        type="number"
+                        min="1"
+                        value={settings.max_open_positions}
+                        onChange={(e) => update("max_open_positions", Number(e.target.value))}
+                        className="w-full h-9 rounded-lg bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border)] p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <div className="text-xs font-semibold">Correlation &amp; Currency-Leg Guard</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">
+                          {botLimits.enforceCorrelationGuard
+                            ? "ON — Caps same-direction correlated & currency pairs"
+                            : "OFF — Unrestricted across all pairs"}
+                        </div>
+                      </div>
+                      <TactileSwitch
+                        checked={botLimits.enforceCorrelationGuard}
+                        onChange={(on) => onUpdateBotLimits?.({ enforceCorrelationGuard: on })}
+                        size="sm"
+                        color="blue"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
               <label className="text-xs font-semibold block mb-1.5">Max Total Drawdown (%)</label>
               <input
@@ -570,33 +735,6 @@ export default function SettingsControlPanel({
                 step="0.1"
                 value={settings.max_lot_size}
                 onChange={(e) => update("max_lot_size", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Max Open Positions</label>
-              <input
-                type="number"
-                value={settings.max_open_positions}
-                onChange={(e) => update("max_open_positions", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Max Daily Trades</label>
-              <input
-                type="number"
-                value={settings.max_daily_trades}
-                onChange={(e) => update("max_daily_trades", Number(e.target.value))}
-                className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
-              />
-            </div>
-            <div>
-              <label className="text-xs font-semibold block mb-1.5">Pause After Consecutive Losses</label>
-              <input
-                type="number"
-                value={settings.consecutive_loss_pause}
-                onChange={(e) => update("consecutive_loss_pause", Number(e.target.value))}
                 className="w-full h-10 rounded-xl bg-[var(--input-bg)] border border-[var(--border)] px-3 text-xs font-mono"
               />
             </div>

@@ -24,11 +24,13 @@ import {
   updateIqOptionStopLoss,
 } from "@/lib/iqoption";
 import {
+  BotLimitsConfig,
   checkCorrelationClusterGuard,
   computeSplitBudgetPlan,
   DEFAULT_PORTFOLIO_SPLIT_CONFIG,
   evaluatePeakProfitCapture,
   MonitoredPosition,
+  normalizeBotLimitsConfig,
   normalizePortfolioSplitConfig,
   PortfolioSplitConfig,
 } from "@/lib/portfolioRiskManager";
@@ -183,6 +185,7 @@ async function runTickForUser(
   const portfolioSplit: PortfolioSplitConfig = normalizePortfolioSplitConfig(
     botStates._portfolioSplit
   );
+  const botLimits: BotLimitsConfig = normalizeBotLimitsConfig(botStates._botLimits);
   const targetRR = Number(settings?.default_rr ?? 2.5);
 
   const dbTpBySymbol = new Map<string, number>();
@@ -438,35 +441,42 @@ async function runTickForUser(
         return report;
       }
 
-      // Per-broker daily trade & consecutive loss caps (strictly scoped to IQ Option)
-      const iqMaxDaily = Number(settings?.max_daily_trades ?? 8);
-      const iqConsecLimit = Number(settings?.consecutive_loss_pause ?? 3);
-      const startOfDayIso = new Date(
-        Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
-      ).toISOString();
-      let iqTradesQuery = adminSb
-        .from("trade_history")
-        .select("status,realized_pnl,opened_at")
-        .eq("user_id", userId)
-        .eq("origin", "TRADING_BOT")
-        .gte("opened_at", startOfDayIso)
-        .order("opened_at", { ascending: false })
-        .limit(50);
-      if (activeBroker?.id) {
-        iqTradesQuery = iqTradesQuery.eq("broker_account_id", activeBroker.id);
-      } else {
-        iqTradesQuery = iqTradesQuery.eq("broker_type", "IQ_OPTION");
-      }
-      const { data: todayIqTrades } = await iqTradesQuery;
-      if (iqMaxDaily > 0 && (todayIqTrades || []).length >= iqMaxDaily) {
-        report.skipped.push(`Max daily bot trades (${iqMaxDaily}) reached today on IQ Option.`);
-        return report;
-      }
-      if (iqConsecLimit > 0 && todayIqTrades && todayIqTrades.length >= iqConsecLimit) {
-        const recentClosed = todayIqTrades.filter((t) => t.status === "CLOSED").slice(0, iqConsecLimit);
-        if (recentClosed.length >= iqConsecLimit && recentClosed.every((t) => Number(t.realized_pnl || 0) < 0)) {
-          report.skipped.push(`Consecutive loss pause triggered (${iqConsecLimit} losses today on IQ Option).`);
+      // Optional per-broker daily trade & consecutive loss caps (OFF / unlimited by default; toggled in Settings / Bots)
+      if (botLimits.enforceMaxDailyTrades || botLimits.enforceConsecutiveLossPause) {
+        const iqMaxDaily = Number(settings?.max_daily_trades ?? 8);
+        const iqConsecLimit = Number(settings?.consecutive_loss_pause ?? 3);
+        const startOfDayIso = new Date(
+          Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
+        ).toISOString();
+        let iqTradesQuery = adminSb
+          .from("trade_history")
+          .select("status,realized_pnl,opened_at")
+          .eq("user_id", userId)
+          .eq("origin", "TRADING_BOT")
+          .gte("opened_at", startOfDayIso)
+          .order("opened_at", { ascending: false })
+          .limit(50);
+        if (activeBroker?.id) {
+          iqTradesQuery = iqTradesQuery.eq("broker_account_id", activeBroker.id);
+        } else {
+          iqTradesQuery = iqTradesQuery.eq("broker_type", "IQ_OPTION");
+        }
+        const { data: todayIqTrades } = await iqTradesQuery;
+        if (botLimits.enforceMaxDailyTrades && iqMaxDaily > 0 && (todayIqTrades || []).length >= iqMaxDaily) {
+          report.skipped.push(`Max daily bot trades (${iqMaxDaily}) reached today on IQ Option.`);
           return report;
+        }
+        if (
+          botLimits.enforceConsecutiveLossPause &&
+          iqConsecLimit > 0 &&
+          todayIqTrades &&
+          todayIqTrades.length >= iqConsecLimit
+        ) {
+          const recentClosed = todayIqTrades.filter((t) => t.status === "CLOSED").slice(0, iqConsecLimit);
+          if (recentClosed.length >= iqConsecLimit && recentClosed.every((t) => Number(t.realized_pnl || 0) < 0)) {
+            report.skipped.push(`Consecutive loss pause triggered (${iqConsecLimit} losses today on IQ Option).`);
+            return report;
+          }
         }
       }
 
@@ -474,10 +484,14 @@ async function runTickForUser(
       const iqRecentSymbols = new Set((recentApprovals || []).map((r) => String(r.symbol).toUpperCase()));
       const trackedOpenIq = [...iqRemainingOpen];
       let iqOpenCount = iqRemainingOpen.length;
-      const iqMaxOpenPos = portfolioSplit.enabled
+      const iqMaxOpenPos = !botLimits.enforceMaxOpenPositions
+        ? Number.POSITIVE_INFINITY
+        : portfolioSplit.enabled
         ? Math.max(Number(settings?.max_open_positions ?? 4), portfolioSplit.maxConcurrentSplits)
         : Number(settings?.max_open_positions ?? 4);
-      const iqMaxExecThisTick = portfolioSplit.enabled
+      const iqMaxExecThisTick = !botLimits.enforceMaxOpenPositions
+        ? 10
+        : portfolioSplit.enabled
         ? Math.min(portfolioSplit.maxConcurrentSplits, Math.max(1, iqMaxOpenPos - iqOpenCount))
         : 3;
 
@@ -541,10 +555,12 @@ async function runTickForUser(
               wl?.routing_mode && wl.routing_mode !== "inherit" ? wl.routing_mode : fxDispatch;
             if (effMode === "muted" || effMode === "notify_only") continue;
 
-            const legCheck = checkFxCurrencyLegGuard(trackedOpenIq, sig.symbol, sig.side);
-            if (!legCheck.allowed) {
-              report.skipped.push(legCheck.reason || `${sig.symbol}: currency-leg cap reached`);
-              continue;
+            if (botLimits.enforceCorrelationGuard) {
+              const legCheck = checkFxCurrencyLegGuard(trackedOpenIq, sig.symbol, sig.side);
+              if (!legCheck.allowed) {
+                report.skipped.push(legCheck.reason || `${sig.symbol}: currency-leg cap reached`);
+                continue;
+              }
             }
 
             const shouldExec =
@@ -553,13 +569,20 @@ async function runTickForUser(
               (effMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled));
 
             if (shouldExec && iqSnap.balanceId) {
-              const perTradeRiskUsd =
+              const fallbackRiskUsd = Math.min(
+                iqEquity * (Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5))) / 100),
+                maxRiskUsdCap
+              );
+              const splitRiskUsd =
                 portfolioSplit.enabled && iqFxSplitPlan
                   ? Math.min(iqFxSplitPlan.perTradeRiskUsd, remainingFxRisk, maxRiskUsdCap)
-                  : Math.min(
-                      iqEquity * (Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5))) / 100),
-                      maxRiskUsdCap
-                    );
+                  : fallbackRiskUsd;
+              const perTradeRiskUsd =
+                splitRiskUsd >= 5
+                  ? splitRiskUsd
+                  : !botLimits.enforceMaxOpenPositions
+                  ? fallbackRiskUsd
+                  : 0;
               if (perTradeRiskUsd < 5) {
                 report.skipped.push(`Shared FX risk pool exhausted ($${remainingFxRisk.toFixed(0)} remaining)`);
                 break;
@@ -821,21 +844,23 @@ async function runTickForUser(
             wl?.routing_mode && wl.routing_mode !== "inherit" ? wl.routing_mode : botMode;
           if (effMode === "muted" || effMode === "notify_only") continue;
 
-          if (gw === "marginal-forex") {
-            const legCheck = checkFxCurrencyLegGuard(trackedOpenIq, sig.symbol, sig.side as "BUY" | "SELL");
-            if (!legCheck.allowed) {
-              report.skipped.push(legCheck.reason || `${sig.symbol}: currency-leg cap reached`);
-              continue;
-            }
-          } else {
-            const clusterCheck = checkCorrelationClusterGuard(
-              trackedOpenIq,
-              sig.symbol,
-              sig.side as "BUY" | "SELL"
-            );
-            if (!clusterCheck.allowed) {
-              report.skipped.push(clusterCheck.reason || `${sig.symbol}: correlation cluster cap`);
-              continue;
+          if (botLimits.enforceCorrelationGuard) {
+            if (gw === "marginal-forex") {
+              const legCheck = checkFxCurrencyLegGuard(trackedOpenIq, sig.symbol, sig.side as "BUY" | "SELL");
+              if (!legCheck.allowed) {
+                report.skipped.push(legCheck.reason || `${sig.symbol}: currency-leg cap reached`);
+                continue;
+              }
+            } else {
+              const clusterCheck = checkCorrelationClusterGuard(
+                trackedOpenIq,
+                sig.symbol,
+                sig.side as "BUY" | "SELL"
+              );
+              if (!clusterCheck.allowed) {
+                report.skipped.push(clusterCheck.reason || `${sig.symbol}: correlation cluster cap`);
+                continue;
+              }
             }
           }
 
@@ -847,13 +872,20 @@ async function runTickForUser(
             (effMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled));
 
           if (shouldExec && iqSnap.balanceId) {
-            const perTradeRiskUsd =
+            const fallbackRiskUsd = Math.min(
+              iqEquity * (Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5))) / 100),
+              maxRiskUsdCap
+            );
+            const splitRiskUsd =
               portfolioSplit.enabled && iqSplitPlan
                 ? Math.min(iqSplitPlan.perTradeRiskUsd, remainingSplitRisk, maxRiskUsdCap)
-                : Math.min(
-                    iqEquity * (Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5))) / 100),
-                    maxRiskUsdCap
-                  );
+                : fallbackRiskUsd;
+            const perTradeRiskUsd =
+              splitRiskUsd >= 5
+                ? splitRiskUsd
+                : !botLimits.enforceMaxOpenPositions
+                ? fallbackRiskUsd
+                : 0;
             if (perTradeRiskUsd < 5) {
               report.skipped.push(`Shared risk pool exhausted ($${remainingSplitRisk.toFixed(0)} remaining)`);
               break;
@@ -1201,41 +1233,48 @@ async function runTickForUser(
     return report;
   }
 
-  // Enforce max_daily_trades & consecutive_loss_pause from user_settings
-  const maxDailyTrades = Number(settings?.max_daily_trades ?? 8);
-  const consecLossLimit = Number(settings?.consecutive_loss_pause ?? 3);
-  const startOfDayIso = new Date(
-    Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
-  ).toISOString();
-  let todayTradesQuery = adminSb
-    .from("trade_history")
-    .select("status,realized_pnl,opened_at")
-    .eq("user_id", userId)
-    .eq("origin", "TRADING_BOT")
-    .gte("opened_at", startOfDayIso)
-    .order("opened_at", { ascending: false })
-    .limit(50);
-  if (activeBroker?.id) {
-    todayTradesQuery = todayTradesQuery.eq("broker_account_id", activeBroker.id);
-  }
-  const { data: todayBotTrades } = await todayTradesQuery;
+  // Optional max_daily_trades & consecutive_loss_pause (OFF / unlimited by default; toggled in Settings / Bots)
+  if (botLimits.enforceMaxDailyTrades || botLimits.enforceConsecutiveLossPause) {
+    const maxDailyTrades = Number(settings?.max_daily_trades ?? 8);
+    const consecLossLimit = Number(settings?.consecutive_loss_pause ?? 3);
+    const startOfDayIso = new Date(
+      Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
+    ).toISOString();
+    let todayTradesQuery = adminSb
+      .from("trade_history")
+      .select("status,realized_pnl,opened_at")
+      .eq("user_id", userId)
+      .eq("origin", "TRADING_BOT")
+      .gte("opened_at", startOfDayIso)
+      .order("opened_at", { ascending: false })
+      .limit(50);
+    if (activeBroker?.id) {
+      todayTradesQuery = todayTradesQuery.eq("broker_account_id", activeBroker.id);
+    }
+    const { data: todayBotTrades } = await todayTradesQuery;
 
-  const todayCount = (todayBotTrades || []).length;
-  if (maxDailyTrades > 0 && todayCount >= maxDailyTrades) {
-    report.skipped.push(`Max daily bot trades (${maxDailyTrades}) reached today.`);
-    return report;
-  }
-
-  if (consecLossLimit > 0 && todayBotTrades && todayBotTrades.length >= consecLossLimit) {
-    const recentClosed = todayBotTrades.filter((t) => t.status === "CLOSED").slice(0, consecLossLimit);
-    if (
-      recentClosed.length >= consecLossLimit &&
-      recentClosed.every((t) => Number(t.realized_pnl || 0) < 0)
-    ) {
-      report.skipped.push(
-        `Consecutive loss pause triggered (${consecLossLimit} consecutive losses today).`
-      );
+    const todayCount = (todayBotTrades || []).length;
+    if (botLimits.enforceMaxDailyTrades && maxDailyTrades > 0 && todayCount >= maxDailyTrades) {
+      report.skipped.push(`Max daily bot trades (${maxDailyTrades}) reached today.`);
       return report;
+    }
+
+    if (
+      botLimits.enforceConsecutiveLossPause &&
+      consecLossLimit > 0 &&
+      todayBotTrades &&
+      todayBotTrades.length >= consecLossLimit
+    ) {
+      const recentClosed = todayBotTrades.filter((t) => t.status === "CLOSED").slice(0, consecLossLimit);
+      if (
+        recentClosed.length >= consecLossLimit &&
+        recentClosed.every((t) => Number(t.realized_pnl || 0) < 0)
+      ) {
+        report.skipped.push(
+          `Consecutive loss pause triggered (${consecLossLimit} consecutive losses today).`
+        );
+        return report;
+      }
     }
   }
 
@@ -1338,7 +1377,9 @@ async function runTickForUser(
   }
 
   let remainingSplitRiskUsd = splitPlan ? splitPlan.remainingRiskUsd : Number.POSITIVE_INFINITY;
-  const maxExecutionsThisTick = portfolioSplit.enabled
+  const maxExecutionsThisTick = !botLimits.enforceMaxOpenPositions
+    ? 10
+    : portfolioSplit.enabled
     ? Math.max(1, splitPlan?.targetSplitCount || 0)
     : 2;
 
@@ -1369,11 +1410,13 @@ async function runTickForUser(
       continue;
     }
 
-    // Cross-asset correlation guard (prevents stacking 6 identical correlated crypto bets)
-    const corrCheck = checkCorrelationClusterGuard(remainingOpenPositions, sig.symbol, sig.side);
-    if (!corrCheck.allowed) {
-      report.skipped.push(corrCheck.reason || `${sig.symbol}: correlation cluster cap reached`);
-      continue;
+    // Optional cross-asset correlation guard (OFF by default; toggle in Settings / Bots)
+    if (botLimits.enforceCorrelationGuard) {
+      const corrCheck = checkCorrelationClusterGuard(remainingOpenPositions, sig.symbol, sig.side);
+      if (!corrCheck.allowed) {
+        report.skipped.push(corrCheck.reason || `${sig.symbol}: correlation cluster cap reached`);
+        continue;
+      }
     }
 
     const slPrice = wl?.custom_sl_price || sig.stopLoss;
@@ -1387,13 +1430,18 @@ async function runTickForUser(
         report.skipped.push(`${sig.symbol}: Bot Auto-Trade permission disabled on ${report.brokerLabel}`);
         continue;
       }
-      if (currentOpenCount >= effectiveMaxOpenPos) {
+      if (botLimits.enforceMaxOpenPositions && currentOpenCount >= effectiveMaxOpenPos) {
         report.skipped.push(`Max open positions (${effectiveMaxOpenPos}) reached`);
         break;
       }
       if (report.executed.length >= maxExecutionsThisTick) break;
 
-      if (portfolioSplit.enabled && splitPlan && (splitPlan.perTradeRiskUsd < 5 || remainingSplitRiskUsd < 5)) {
+      if (
+        botLimits.enforceMaxOpenPositions &&
+        portfolioSplit.enabled &&
+        splitPlan &&
+        (splitPlan.perTradeRiskUsd < 5 || remainingSplitRiskUsd < 5)
+      ) {
         report.skipped.push(
           `Shared ${portfolioSplit.totalRiskPct}% portfolio risk pool fully allocated ($${splitPlan.existingOpenRiskUsd.toFixed(0)} / $${splitPlan.totalPortfolioRiskUsd.toFixed(0)})`
         );
@@ -1449,7 +1497,12 @@ async function runTickForUser(
 
         let rawQty = 0;
         let allocatedRiskUsd = 0;
-        if (portfolioSplit.enabled && splitPlan) {
+        if (
+          portfolioSplit.enabled &&
+          splitPlan &&
+          splitPlan.perTradeRiskUsd >= 5 &&
+          remainingSplitRiskUsd >= 5
+        ) {
           allocatedRiskUsd = Math.min(splitPlan.perTradeRiskUsd, remainingSplitRiskUsd, maxRiskUsdCap);
           rawQty = allocatedRiskUsd / stopDist;
         } else if (settings?.sizing_mode === "fixed_lot") {

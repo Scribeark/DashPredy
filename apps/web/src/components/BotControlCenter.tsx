@@ -58,9 +58,12 @@ import {
 } from "@/lib/markets";
 import { RequestedFeedSource } from "@/lib/marketFeeds";
 import {
+  BotLimitsConfig,
   computeOpenPositionsRiskUsd,
+  DEFAULT_BOT_LIMITS_CONFIG,
   DEFAULT_PORTFOLIO_SPLIT_CONFIG,
   evaluatePeakProfitCapture,
+  normalizeBotLimitsConfig,
   normalizePortfolioSplitConfig,
   PortfolioSplitConfig,
 } from "@/lib/portfolioRiskManager";
@@ -383,6 +386,7 @@ export default function BotControlCenter({
   const [portfolioSplit, setPortfolioSplit] = useState<PortfolioSplitConfig>(
     DEFAULT_PORTFOLIO_SPLIT_CONFIG
   );
+  const [botLimits, setBotLimits] = useState<BotLimitsConfig>(DEFAULT_BOT_LIMITS_CONFIG);
   const [shieldLocked, setShieldLocked] = useState(false);
 
   // Broker & Account telemetry
@@ -691,6 +695,11 @@ export default function BotControlCenter({
         if (bs._portfolioSplit && typeof bs._portfolioSplit === "object") {
           setPortfolioSplit(normalizePortfolioSplitConfig(bs._portfolioSplit));
         }
+        if (bs._botLimits && typeof bs._botLimits === "object") {
+          setBotLimits(normalizeBotLimitsConfig(bs._botLimits));
+        } else {
+          setBotLimits(DEFAULT_BOT_LIMITS_CONFIG);
+        }
         setBots((prev) =>
           prev.map((b) => {
             const saved = bs[b.id] as { state?: BotState; dispatchMode?: BotDispatchMode } | undefined;
@@ -948,18 +957,39 @@ export default function BotControlCenter({
     nextFeed: RequestedFeedSource = feedSource,
     nextStrats: string[] = enabledStrategies,
     nextPaywall: boolean = paywallEnabled,
-    nextPortfolioSplit: PortfolioSplitConfig = portfolioSplit
+    nextPortfolioSplit: PortfolioSplitConfig = portfolioSplit,
+    nextBotLimits: BotLimitsConfig = botLimits
   ) => {
     const blob: Record<string, unknown> = {
       _feedSource: nextFeed,
       _enabledStrategies: nextStrats,
       _paywallEnabled: nextPaywall,
       _portfolioSplit: nextPortfolioSplit,
+      _botLimits: nextBotLimits,
     };
     for (const b of botList) {
       blob[b.id] = { state: b.state, dispatchMode: b.dispatchMode };
     }
     return blob;
+  };
+
+  const updateBotLimits = async (patch: Partial<BotLimitsConfig>) => {
+    const next = normalizeBotLimitsConfig({ ...botLimits, ...patch });
+    setBotLimits(next);
+    await persistSettings(
+      settings,
+      buildBotStatesBlob(bots, feedSource, enabledStrategies, paywallEnabled, portfolioSplit, next)
+    );
+    const anyOn =
+      next.enforceMaxDailyTrades ||
+      next.enforceConsecutiveLossPause ||
+      next.enforceMaxOpenPositions ||
+      next.enforceCorrelationGuard;
+    toast.success(
+      anyOn
+        ? "Bot trading limits updated"
+        : "All optional bot limits turned OFF — bots can trade freely"
+    );
   };
 
   const updatePortfolioSplit = async (patch: Partial<PortfolioSplitConfig>) => {
@@ -3202,6 +3232,116 @@ export default function BotControlCenter({
                     );
                   })()}
 
+                  {/* Optional Bot Trading Limits Quick Control Strip (All OFF / Unlimited by default) */}
+                  {(() => {
+                    const anyOn =
+                      botLimits.enforceMaxDailyTrades ||
+                      botLimits.enforceConsecutiveLossPause ||
+                      botLimits.enforceMaxOpenPositions ||
+                      botLimits.enforceCorrelationGuard;
+                    return (
+                      <div className="glass-panel rounded-2xl px-4 py-3.5 flex flex-wrap items-center justify-between gap-3">
+                        <div className="flex flex-wrap items-center gap-2.5">
+                          <span className="text-xs font-bold">Bot Trading Limits</span>
+                          <span
+                            className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
+                              anyOn
+                                ? "bg-amber-500/15 border-amber-500/30 text-amber-700 dark:text-amber-300"
+                                : "bg-emerald-500/15 border-emerald-500/30 text-emerald-700 dark:text-emerald-300"
+                            }`}
+                          >
+                            {anyOn ? "Custom Caps Active" : "Unlimited · All Caps OFF"}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateBotLimits({ enforceMaxDailyTrades: !botLimits.enforceMaxDailyTrades })
+                            }
+                            data-tip="Toggle maximum bot trades per day cap on or off"
+                            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                              botLimits.enforceMaxDailyTrades
+                                ? "bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300"
+                                : "glass-pill text-[var(--text-muted)]"
+                            }`}
+                          >
+                            Daily Limit: {botLimits.enforceMaxDailyTrades ? `${settings.max_daily_trades}/day` : "OFF"}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateBotLimits({
+                                enforceConsecutiveLossPause: !botLimits.enforceConsecutiveLossPause,
+                              })
+                            }
+                            data-tip="Toggle pause after consecutive losses on or off"
+                            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                              botLimits.enforceConsecutiveLossPause
+                                ? "bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300"
+                                : "glass-pill text-[var(--text-muted)]"
+                            }`}
+                          >
+                            Loss Pause: {botLimits.enforceConsecutiveLossPause ? `${settings.consecutive_loss_pause}` : "OFF"}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateBotLimits({
+                                enforceMaxOpenPositions: !botLimits.enforceMaxOpenPositions,
+                              })
+                            }
+                            data-tip="Toggle maximum concurrent open positions cap on or off"
+                            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                              botLimits.enforceMaxOpenPositions
+                                ? "bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300"
+                                : "glass-pill text-[var(--text-muted)]"
+                            }`}
+                          >
+                            Max Open: {botLimits.enforceMaxOpenPositions ? `${settings.max_open_positions}` : "OFF"}
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() =>
+                              updateBotLimits({
+                                enforceCorrelationGuard: !botLimits.enforceCorrelationGuard,
+                              })
+                            }
+                            data-tip="Toggle correlated pair & currency-leg cap on or off"
+                            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border transition cursor-pointer ${
+                              botLimits.enforceCorrelationGuard
+                                ? "bg-amber-500/15 border-amber-500/35 text-amber-700 dark:text-amber-300"
+                                : "glass-pill text-[var(--text-muted)]"
+                            }`}
+                          >
+                            Correlation: {botLimits.enforceCorrelationGuard ? "ON" : "OFF"}
+                          </button>
+
+                          <div className="pl-2 ml-1 border-l border-[var(--border)] flex items-center gap-1.5">
+                            <span className="text-[11px] font-semibold text-[var(--text-muted)]">All</span>
+                            <TactileSwitch
+                              checked={anyOn}
+                              onChange={(on) =>
+                                updateBotLimits({
+                                  enforceMaxDailyTrades: on,
+                                  enforceConsecutiveLossPause: on,
+                                  enforceMaxOpenPositions: on,
+                                  enforceCorrelationGuard: on,
+                                })
+                              }
+                              size="sm"
+                              color="amber"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {bots.map((bot) => {
                     const effective =
@@ -4355,6 +4495,8 @@ export default function BotControlCenter({
               activeBrokerDrawdown={activeBrokerDrawdown}
               activeBrokerDrawdownEval={brokerDrawdownEval}
               onUpdateBrokerDrawdown={(patch) => updateActiveBrokerDrawdown(patch)}
+              botLimits={botLimits}
+              onUpdateBotLimits={updateBotLimits}
             />
           )}
         </main>
