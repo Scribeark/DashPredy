@@ -145,6 +145,8 @@ export interface LiveBybitPosition {
   stopLoss: number;
   takeProfit: number;
   unrealisedPnl: number;
+  grossUnrealisedPnl?: number;
+  estFeeUsd?: number;
   leverage: string;
   positionValue: number;
 }
@@ -178,18 +180,29 @@ export async function syncBybitAccount(creds: BybitCreds) {
   const rawList: Record<string, string>[] = posRes.data?.result?.list || [];
   const positions: LiveBybitPosition[] = rawList
     .filter((p) => Number(p.size || 0) > 0)
-    .map((p) => ({
-      symbol: p.symbol,
-      side: p.side === "Buy" ? "BUY" : "SELL",
-      size: Number(p.size),
-      entryPrice: Number(p.avgPrice || 0),
-      markPrice: Number(p.markPrice || p.avgPrice || 0),
-      stopLoss: Number(p.stopLoss || 0),
-      takeProfit: Number(p.takeProfit || 0),
-      unrealisedPnl: Number(p.unrealisedPnl || 0),
-      leverage: p.leverage || "10",
-      positionValue: Number(p.positionValue || 0),
-    }));
+    .map((p) => {
+      const grossPnl = Number(p.unrealisedPnl || 0);
+      const posVal = Number(p.positionValue || 0) || Number(p.size || 0) * Number(p.avgPrice || 0);
+      // Deduct actual opening fee/funding (`curRealisedPnl` when negative) + est. closing market taker fee (0.0605%)
+      const openFee = Math.abs(Math.min(0, Number(p.curRealisedPnl || 0))) || posVal * 0.000605;
+      const closeFee = posVal * 0.000605;
+      const estFeeUsd = Number((openFee + closeFee).toFixed(2));
+      const netPnl = Number((grossPnl - estFeeUsd).toFixed(2));
+      return {
+        symbol: p.symbol,
+        side: p.side === "Buy" ? "BUY" : "SELL",
+        size: Number(p.size),
+        entryPrice: Number(p.avgPrice || 0),
+        markPrice: Number(p.markPrice || p.avgPrice || 0),
+        stopLoss: Number(p.stopLoss || 0),
+        takeProfit: Number(p.takeProfit || 0),
+        unrealisedPnl: netPnl,
+        grossUnrealisedPnl: Number(grossPnl.toFixed(2)),
+        estFeeUsd,
+        leverage: p.leverage || "10",
+        positionValue: posVal,
+      };
+    });
 
   const totalUnrealisedPnl = positions.reduce((acc, p) => acc + p.unrealisedPnl, 0);
   const closedTodayList: Record<string, string>[] = closedTodayRes?.data?.result?.list || [];

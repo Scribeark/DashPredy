@@ -125,6 +125,8 @@ interface BybitPosition {
   stopLoss: number;
   takeProfit: number;
   unrealisedPnl: number;
+  grossUnrealisedPnl?: number;
+  estFeeUsd?: number;
   leverage: string;
   origin?: string;
   strategyName?: string;
@@ -1107,8 +1109,10 @@ export default function BotControlCenter({
     }
   }, [accounts, broker?.accountId]);
 
-  // Lightning-fast (~100ms) real-time WebSocket mark-price & floating P&L stream for open crypto positions
+  // Lightning-fast (~100ms) real-time WebSocket mark-price & fee-adjusted Net P&L stream strictly for Bybit open positions
+  const isBybitActive = broker?.brokerType === "BYBIT";
   const openCryptoSymbolsKey = useMemo(() => {
+    if (!isBybitActive) return "";
     const syms = Array.from(
       new Set(
         (broker?.positions || [])
@@ -1117,10 +1121,10 @@ export default function BotControlCenter({
       )
     ).sort();
     return syms.join(",");
-  }, [broker?.positions]);
+  }, [isBybitActive, broker?.positions]);
 
   useEffect(() => {
-    if (!openCryptoSymbolsKey) return;
+    if (!isBybitActive || !openCryptoSymbolsKey) return;
     const syms = openCryptoSymbolsKey.split(",").filter(Boolean);
     if (!syms.length) return;
 
@@ -1151,13 +1155,13 @@ export default function BotControlCenter({
           if (!Number.isFinite(mark) || mark <= 0) return;
           latestPriceMap.set(sym, mark);
 
-          // Paint at up to ~10 Hz (~100ms) for smooth real-time P&L ticking
+          // Paint at up to ~10 Hz (~100ms) for smooth real-time fee-adjusted Net P&L ticking
           const now = Date.now();
           if (now - lastPaintMs < 100) return;
           lastPaintMs = now;
 
           setBroker((prev) => {
-            if (!prev || !prev.positions?.length) return prev;
+            if (!prev || prev.brokerType !== "BYBIT" || !prev.positions?.length) return prev;
             let changed = false;
             let pnlDeltaTotal = 0;
             const nextPositions = prev.positions.map((pos) => {
@@ -1165,11 +1169,14 @@ export default function BotControlCenter({
               if (!livePx || livePx === pos.markPrice) return pos;
               changed = true;
               const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
-              const nextPnl = Number((diff * pos.size).toFixed(2));
+              const grossPnl = diff * pos.size;
+              const feeUsd = pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121;
+              const nextPnl = Number((grossPnl - feeUsd).toFixed(2));
               pnlDeltaTotal += nextPnl - pos.unrealisedPnl;
               return {
                 ...pos,
                 markPrice: livePx,
+                grossUnrealisedPnl: Number(grossPnl.toFixed(2)),
                 unrealisedPnl: nextPnl,
               };
             });
@@ -1193,7 +1200,7 @@ export default function BotControlCenter({
         ws?.close();
       } catch {}
     };
-  }, [openCryptoSymbolsKey]);
+  }, [isBybitActive, openCryptoSymbolsKey]);
 
   const updateBotConfig = async (id: string, patch: Partial<ManagedBot>) => {
     const nextBots = bots.map((b) => (b.id === id ? { ...b, ...patch } : b));
@@ -2414,7 +2421,7 @@ export default function BotControlCenter({
                 </button>
               </div>
 
-              {/* Per-Brokerage Daily Performance Row (Daily Wins $, Daily Losses $, Daily Net Win/Loss) */}
+              {/* Per-Brokerage Daily Performance Row (Daily Wins $, Daily Losses $, Daily Net Win/Loss, Daily Growth %) */}
               {(() => {
                 const ds = broker?.dailyStats;
                 const winUsd = ds?.winUsd || 0;
@@ -2423,11 +2430,15 @@ export default function BotControlCenter({
                 const winCount = ds?.winCount || 0;
                 const lossCount = ds?.lossCount || 0;
                 const winRatePct = ds?.winRatePct || 0;
+                const currentWallet = broker?.walletBalance ?? broker?.totalEquity ?? 0;
+                const startOfDayBalance = Math.max(0, currentWallet - netUsd);
+                const dailyGrowthPct =
+                  startOfDayBalance > 0 ? (netUsd / startOfDayBalance) * 100 : 0;
                 const brokerClean = isConnected
                   ? formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
                   : "No broker active";
                 return (
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
                     <div
                       className="glass-panel rounded-2xl p-5"
                       data-tip={`Total realized profit from today's winning trades on ${brokerClean}`}
@@ -2497,6 +2508,38 @@ export default function BotControlCenter({
                       </div>
                       <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
                         {brokerClean} · Net Realized Today
+                      </div>
+                    </div>
+
+                    <div
+                      className="glass-panel rounded-2xl p-5"
+                      data-tip={`Percentage growth of today's net realized profit against your start-of-day balance on ${brokerClean}. Resets daily at 00:00.`}
+                    >
+                      <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                        <span>Daily Growth (%)</span>
+                        <span className="font-mono text-[11px] text-[var(--text-subtle)]">
+                          Resets 00:00
+                        </span>
+                      </div>
+                      <div
+                        className={`text-2xl font-mono font-bold mt-1.5 tabular-nums ${
+                          dailyGrowthPct >= 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }`}
+                      >
+                        {isConnected
+                          ? settings.hide_balances
+                            ? "••••"
+                            : `${dailyGrowthPct >= 0 ? "+" : ""}${dailyGrowthPct.toFixed(2)}%`
+                          : "—"}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-subtle)] mt-1 font-mono truncate">
+                        {isConnected
+                          ? settings.hide_balances
+                            ? "Start •••• → Now ••••"
+                            : `Start $${startOfDayBalance.toLocaleString("en-US", { maximumFractionDigits: 0 })} → Now $${currentWallet.toLocaleString("en-US", { maximumFractionDigits: 0 })}`
+                          : brokerClean}
                       </div>
                     </div>
                   </div>
