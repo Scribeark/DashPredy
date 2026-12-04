@@ -37,6 +37,7 @@ export interface MonitoredPosition {
   symbol: string;
   side: "BUY" | "SELL";
   size: number;
+  contractUnits?: number;
   entryPrice: number;
   markPrice: number;
   unrealisedPnl: number;
@@ -119,7 +120,18 @@ export function computeOpenPositionsRiskUsd(positions: MonitoredPosition[]): num
     } else {
       stopDist = p.entryPrice * 0.01;
     }
-    total += stopDist * p.size;
+    const units =
+      p.contractUnits && p.contractUnits > 0
+        ? p.contractUnits
+        : !p.symbol.endsWith("USDT") && p.size > 0 && p.size < 25 && p.entryPrice < 500
+        ? p.size * 100000
+        : p.size;
+    const rawRisk = stopDist * units;
+    const riskUsd =
+      p.symbol.includes("JPY") && !p.symbol.endsWith("USDT") && p.entryPrice > 10
+        ? rawRisk / p.entryPrice
+        : rawRisk;
+    total += riskUsd;
   }
   return Number(total.toFixed(2));
 }
@@ -162,14 +174,27 @@ export function evaluatePeakProfitCapture(
     targetTpDistance > 0 ? (currentFavorableDistance / targetTpDistance) * 100 : 0;
   const peakProgressPct = Number(rawProgress.toFixed(1));
 
-  // Minimum % of Take Profit required to clear estimated round-trip broker fees (> $0.00 net)
+  // Minimum % of Take Profit required to clear estimated round-trip broker fees / spread (> $0.00 net)
   const estFee = Number(pos.estFeeUsd || 0);
-  const fullTpDollar = targetTpDistance * Math.max(0, pos.size);
+  const effectiveUnits =
+    pos.contractUnits && pos.contractUnits > 0
+      ? pos.contractUnits
+      : !pos.symbol.endsWith("USDT") && pos.size > 0 && pos.size < 25 && entry < 500
+      ? pos.size * 100000
+      : Math.max(0, pos.size);
+  const rawFullTpDollar = targetTpDistance * effectiveUnits;
+  const fullTpDollar =
+    pos.symbol.includes("JPY") && !pos.symbol.endsWith("USDT") && entry > 10
+      ? rawFullTpDollar / entry
+      : rawFullTpDollar;
   const feeBreakevenPct =
     estFee > 0 && fullTpDollar > 0
-      ? Number(Math.min(100, (estFee / fullTpDollar) * 100).toFixed(1))
-      : 0;
-  const feeOffsetPrice = estFee > 0 && pos.size > 0 ? estFee / pos.size : 0;
+      ? Number(Math.min(95, Math.max(0.4, (estFee / fullTpDollar) * 100)).toFixed(1))
+      : 0.5;
+  const quoteScale =
+    pos.symbol.includes("JPY") && !pos.symbol.endsWith("USDT") && entry > 10 ? entry : 1;
+  const feeOffsetPrice =
+    estFee > 0 && effectiveUnits > 0 ? (estFee * quoteScale) / effectiveUnits : 0;
   const feeBreakevenPrice = isLong ? entry + feeOffsetPrice : entry - feeOffsetPrice;
 
   const shouldCaptureProfit =
@@ -229,7 +254,12 @@ export function computeSplitBudgetPlan(params: {
     Math.max(0, totalPortfolioRiskUsd - existingOpenRiskUsd).toFixed(2)
   );
 
-  const effectiveMaxSlots = Math.max(config.maxConcurrentSplits, maxOpenPositionsSetting);
+  const finiteMaxSetting = Number.isFinite(maxOpenPositionsSetting)
+    ? maxOpenPositionsSetting
+    : config.maxConcurrentSplits;
+  const effectiveMaxSlots = config.enabled
+    ? config.maxConcurrentSplits
+    : Math.max(config.maxConcurrentSplits, finiteMaxSetting);
   const availableSlots = Math.max(0, effectiveMaxSlots - openPositions.length);
   const targetSplitCount = Math.min(candidateCount, availableSlots);
 

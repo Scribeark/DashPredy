@@ -79,6 +79,7 @@ interface Props {
   activeBrokerDrawdown?: BrokerDailyDrawdownProfile;
   activeBrokerDrawdownEval?: EvaluatedBrokerDrawdown;
   onUpdateBrokerDrawdown?: (patch: Partial<BrokerDailyDrawdownProfile>) => Promise<void>;
+  onResetDailyCap?: () => Promise<void>;
   botLimits?: BotLimitsConfig;
   onUpdateBotLimits?: (patch: Partial<BotLimitsConfig>) => Promise<void>;
 }
@@ -122,6 +123,7 @@ export default function SettingsControlPanel({
   activeBrokerDrawdown = DEFAULT_BROKER_DRAWDOWN,
   activeBrokerDrawdownEval,
   onUpdateBrokerDrawdown,
+  onResetDailyCap,
   botLimits = DEFAULT_BOT_LIMITS_CONFIG,
   onUpdateBotLimits,
 }: Props) {
@@ -514,9 +516,19 @@ export default function SettingsControlPanel({
                   Required on every connected brokerage account. If hit, only this account&apos;s bots stop for the day and automatically release when the next trading day begins.
                 </p>
               </div>
-              <span className="text-[10px] font-mono font-semibold uppercase px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
-                Always Active
-              </span>
+              <div className="flex items-center gap-2">
+                {activeBrokerConnected && onResetDailyCap && (
+                  <TactileButton
+                    onClick={onResetDailyCap}
+                    className="h-7 px-2.5 rounded-lg bg-blue-600/15 hover:bg-blue-600/25 border border-blue-500/35 text-blue-600 dark:text-sky-300 text-[11px] font-semibold cursor-pointer"
+                  >
+                    Reset Today&apos;s Cap
+                  </TactileButton>
+                )}
+                <span className="text-[10px] font-mono font-semibold uppercase px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                  Always Active
+                </span>
+              </div>
             </div>
 
             {activeBrokerConnected && onUpdateBrokerDrawdown && (

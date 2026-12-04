@@ -126,6 +126,24 @@ interface UserTickReport {
   };
 }
 
+/**
+ * Market-Leader Impulse Shield (BTCUSDT 15m):
+ * Prevents correlated altcoins from shorting into a violent BTC short-squeeze (+0.75%+ 15m surge)
+ * or longing into a violent BTC cascade flush (-0.75%+ 15m dump).
+ */
+function evaluateBtcLeaderShield(btcBars: CandleBar[]): "BULL_SHOCK" | "BEAR_SHOCK" | "NEUTRAL" {
+  if (!btcBars || btcBars.length < 6) return "NEUTRAL";
+  const last = btcBars[btcBars.length - 1];
+  const prev = btcBars[btcBars.length - 2];
+  const prev2 = btcBars[btcBars.length - 3];
+  const barMovePct = last.open > 0 ? ((last.close - last.open) / last.open) * 100 : 0;
+  const prevMovePct = prev.open > 0 ? ((prev.close - prev.open) / prev.open) * 100 : 0;
+  const twoBarPct = prev2.close > 0 ? ((last.close - prev2.close) / prev2.close) * 100 : 0;
+  if (barMovePct >= 0.7 || prevMovePct >= 0.85 || twoBarPct >= 1.1) return "BULL_SHOCK";
+  if (barMovePct <= -0.7 || prevMovePct <= -0.85 || twoBarPct <= -1.1) return "BEAR_SHOCK";
+  return "NEUTRAL";
+}
+
 async function runTickForUser(
   adminSb: SupabaseClient,
   userId: string,
@@ -346,9 +364,11 @@ async function runTickForUser(
           symbol: sym,
           side: p.side,
           size: p.size,
+          contractUnits: p.contractUnits,
           entryPrice: p.entryPrice,
           markPrice: p.markPrice,
           unrealisedPnl: p.unrealisedPnl,
+          estFeeUsd: p.estFeeUsd,
           stopLoss: p.stopLoss || 0,
           takeProfit: p.takeProfit || 0,
         };
@@ -505,15 +525,15 @@ async function runTickForUser(
       const iqRecentSymbols = new Set((recentApprovals || []).map((r) => String(r.symbol).toUpperCase()));
       const trackedOpenIq = [...iqRemainingOpen];
       let iqOpenCount = iqRemainingOpen.length;
-      const iqMaxOpenPos = !botLimits.enforceMaxOpenPositions
+      const iqMaxOpenPos = portfolioSplit.enabled
+        ? portfolioSplit.maxConcurrentSplits
+        : !botLimits.enforceMaxOpenPositions
         ? Number.POSITIVE_INFINITY
-        : portfolioSplit.enabled
-        ? Math.max(Number(settings?.max_open_positions ?? 4), portfolioSplit.maxConcurrentSplits)
         : Number(settings?.max_open_positions ?? 4);
-      const iqMaxExecThisTick = !botLimits.enforceMaxOpenPositions
-        ? 10
-        : portfolioSplit.enabled
-        ? Math.min(portfolioSplit.maxConcurrentSplits, Math.max(1, iqMaxOpenPos - iqOpenCount))
+      const iqMaxExecThisTick = portfolioSplit.enabled
+        ? Math.max(0, portfolioSplit.maxConcurrentSplits - iqOpenCount)
+        : !botLimits.enforceMaxOpenPositions
+        ? 4
         : 3;
 
       const fxDispatch =
@@ -598,12 +618,11 @@ async function runTickForUser(
                 portfolioSplit.enabled && iqFxSplitPlan
                   ? Math.min(iqFxSplitPlan.perTradeRiskUsd, remainingFxRisk, maxRiskUsdCap)
                   : fallbackRiskUsd;
-              const perTradeRiskUsd =
-                splitRiskUsd >= 5
+              const perTradeRiskUsd = portfolioSplit.enabled
+                ? splitRiskUsd >= 5
                   ? splitRiskUsd
-                  : !botLimits.enforceMaxOpenPositions
-                  ? fallbackRiskUsd
-                  : 0;
+                  : 0
+                : fallbackRiskUsd;
               if (perTradeRiskUsd < 5) {
                 report.skipped.push(`Shared FX risk pool exhausted ($${remainingFxRisk.toFixed(0)} remaining)`);
                 break;
@@ -842,10 +861,37 @@ async function runTickForUser(
             })
           : null;
         let remainingSplitRisk = iqSplitPlan ? iqSplitPlan.remainingRiskUsd : Number.POSITIVE_INFINITY;
+        let iqCryptoBuyThisTick = 0;
+        let iqCryptoSellThisTick = 0;
+        let iqBtcShield: "BULL_SHOCK" | "BEAR_SHOCK" | "NEUTRAL" = "NEUTRAL";
+        try {
+          const { bars: btcBars } = await fetchBrokerCandles("BTCUSDT", "15", 20, "auto");
+          iqBtcShield = evaluateBtcLeaderShield(btcBars);
+        } catch {}
 
         for (const sig of iqApproved) {
           if (iqOpenCount >= iqMaxOpenPos || report.executed.length >= iqMaxExecThisTick) break;
           const gw = resolveIqOptionGateway(sig.symbol);
+          if (gw === "marginal-crypto" && sig.symbol !== "BTCUSDT") {
+            if (iqBtcShield === "BULL_SHOCK" && sig.side === "SELL") {
+              report.skipped.push(`${sig.symbol}: BTC bullish impulse shield blocked counter-trend short`);
+              continue;
+            }
+            if (iqBtcShield === "BEAR_SHOCK" && sig.side === "BUY") {
+              report.skipped.push(`${sig.symbol}: BTC bearish flush shield blocked counter-trend long`);
+              continue;
+            }
+          }
+          if (gw === "marginal-crypto") {
+            if (sig.side === "BUY" && iqCryptoBuyThisTick >= 2) {
+              report.skipped.push(`${sig.symbol}: same-cycle correlated crypto BUY cap (2) reached`);
+              continue;
+            }
+            if (sig.side === "SELL" && iqCryptoSellThisTick >= 2) {
+              report.skipped.push(`${sig.symbol}: same-cycle correlated crypto SELL cap (2) reached`);
+              continue;
+            }
+          }
           const ownerBot = IQ_REV_STRATS.has(sig.strategyId)
             ? iqRevBot
             : gw !== "marginal-crypto"
@@ -901,12 +947,11 @@ async function runTickForUser(
               portfolioSplit.enabled && iqSplitPlan
                 ? Math.min(iqSplitPlan.perTradeRiskUsd, remainingSplitRisk, maxRiskUsdCap)
                 : fallbackRiskUsd;
-            const perTradeRiskUsd =
-              splitRiskUsd >= 5
+            const perTradeRiskUsd = portfolioSplit.enabled
+              ? splitRiskUsd >= 5
                 ? splitRiskUsd
-                : !botLimits.enforceMaxOpenPositions
-                ? fallbackRiskUsd
-                : 0;
+                : 0
+              : fallbackRiskUsd;
             if (perTradeRiskUsd < 5) {
               report.skipped.push(`Shared risk pool exhausted ($${remainingSplitRisk.toFixed(0)} remaining)`);
               break;
@@ -936,6 +981,10 @@ async function runTickForUser(
 
             if (placed.ok) {
               iqOpenCount++;
+              if (gw === "marginal-crypto") {
+                if (sig.side === "BUY") iqCryptoBuyThisTick++;
+                else iqCryptoSellThisTick++;
+              }
               iqOpenSymbols.add(sig.symbol);
               iqRecentSymbols.add(sig.symbol);
               trackedOpenIq.push({
@@ -1337,10 +1386,12 @@ async function runTickForUser(
     return cryptoBot.state !== "paused" || revBot.state !== "paused";
   });
 
+  let btcBarsForShield: CandleBar[] = [];
   const scanResults = await Promise.all(
     scanUniverse.map(async (sym) => {
       try {
         const { bars, source } = await fetchBrokerCandles(sym, "15", 130, feedSource);
+        if (sym === "BTCUSDT" && bars.length > 0) btcBarsForShield = bars;
         if (bars.length < 35) return null;
         return analyzeMarketWithStrategies(sym, source, bars, {
           aiMode: "a_plus",
@@ -1353,6 +1404,13 @@ async function runTickForUser(
       }
     })
   );
+  if (btcBarsForShield.length === 0) {
+    try {
+      const { bars } = await fetchBrokerCandles("BTCUSDT", "15", 20, feedSource);
+      btcBarsForShield = bars;
+    } catch {}
+  }
+  const btcLeaderShield = evaluateBtcLeaderShield(btcBarsForShield);
 
   const validSignals = scanResults
     .filter((s): s is NonNullable<typeof s> => s !== null)
@@ -1398,14 +1456,50 @@ async function runTickForUser(
   }
 
   let remainingSplitRiskUsd = splitPlan ? splitPlan.remainingRiskUsd : Number.POSITIVE_INFINITY;
-  const maxExecutionsThisTick = !botLimits.enforceMaxOpenPositions
-    ? 10
-    : portfolioSplit.enabled
-    ? Math.max(1, splitPlan?.targetSplitCount || 0)
+  const maxExecutionsThisTick = portfolioSplit.enabled
+    ? Math.max(0, splitPlan?.targetSplitCount || 0)
+    : !botLimits.enforceMaxOpenPositions
+    ? 3
     : 2;
+
+  let cryptoBuyExecThisTick = 0;
+  let cryptoSellExecThisTick = 0;
 
   for (const sig of validSignals) {
     if (sig.verdict !== "APPROVED" || sig.side === "NEUTRAL") continue;
+
+    const isAltCrypto = sig.symbol.endsWith("USDT") && !sig.symbol.startsWith("XAU") && sig.symbol !== "BTCUSDT";
+    if (isAltCrypto) {
+      if (btcLeaderShield === "BULL_SHOCK" && sig.side === "SELL") {
+        report.skipped.push(`${sig.symbol}: BTC bullish impulse shield blocked counter-trend short`);
+        continue;
+      }
+      if (btcLeaderShield === "BEAR_SHOCK" && sig.side === "BUY") {
+        report.skipped.push(`${sig.symbol}: BTC bearish flush shield blocked counter-trend long`);
+        continue;
+      }
+    }
+
+    const isCryptoPair = sig.symbol.endsWith("USDT") && !sig.symbol.startsWith("XAU");
+    if (isCryptoPair) {
+      if (sig.side === "BUY" && cryptoBuyExecThisTick >= 2) {
+        report.skipped.push(`${sig.symbol}: same-cycle correlated crypto BUY cap (2) reached`);
+        continue;
+      }
+      if (sig.side === "SELL" && cryptoSellExecThisTick >= 2) {
+        report.skipped.push(`${sig.symbol}: same-cycle correlated crypto SELL cap (2) reached`);
+        continue;
+      }
+      const openSameSideCrypto = remainingOpenPositions.filter(
+        (p) => p.symbol.endsWith("USDT") && !p.symbol.startsWith("XAU") && p.side === sig.side
+      ).length;
+      if (openSameSideCrypto >= 3) {
+        report.skipped.push(
+          `${sig.symbol}: directional beta cap (max 3 concurrent ${sig.side} crypto positions) reached`
+        );
+        continue;
+      }
+    }
 
     const ownerBot = resolveBotForSignal(sig.symbol, sig.strategyId);
     if (ownerBot.state === "paused") {
@@ -1451,20 +1545,23 @@ async function runTickForUser(
         report.skipped.push(`${sig.symbol}: Bot Auto-Trade permission disabled on ${report.brokerLabel}`);
         continue;
       }
-      if (botLimits.enforceMaxOpenPositions && currentOpenCount >= effectiveMaxOpenPos) {
-        report.skipped.push(`Max open positions (${effectiveMaxOpenPos}) reached`);
+      if (
+        (botLimits.enforceMaxOpenPositions || portfolioSplit.enabled) &&
+        currentOpenCount >= (portfolioSplit.enabled ? portfolioSplit.maxConcurrentSplits : effectiveMaxOpenPos)
+      ) {
+        report.skipped.push(
+          `Max concurrent positions (${portfolioSplit.enabled ? portfolioSplit.maxConcurrentSplits : effectiveMaxOpenPos}) reached`
+        );
         break;
       }
       if (report.executed.length >= maxExecutionsThisTick) break;
 
       if (
-        botLimits.enforceMaxOpenPositions &&
         portfolioSplit.enabled &&
-        splitPlan &&
-        (splitPlan.perTradeRiskUsd < 5 || remainingSplitRiskUsd < 5)
+        (!splitPlan || splitPlan.perTradeRiskUsd < 5 || remainingSplitRiskUsd < 5)
       ) {
         report.skipped.push(
-          `Shared ${portfolioSplit.totalRiskPct}% portfolio risk pool fully allocated ($${splitPlan.existingOpenRiskUsd.toFixed(0)} / $${splitPlan.totalPortfolioRiskUsd.toFixed(0)})`
+          `Shared ${portfolioSplit.totalRiskPct}% portfolio risk pool fully allocated ($${(splitPlan?.existingOpenRiskUsd || 0).toFixed(0)} / $${(splitPlan?.totalPortfolioRiskUsd || 0).toFixed(0)})`
         );
         break;
       }
@@ -1572,6 +1669,10 @@ async function runTickForUser(
 
         if (data.retCode === 0) {
           currentOpenCount++;
+          if (isCryptoPair) {
+            if (sig.side === "BUY") cryptoBuyExecThisTick++;
+            else cryptoSellExecThisTick++;
+          }
           openSymbols.add(sig.symbol);
           recentSymbols.add(sig.symbol);
           remainingOpenPositions.push({

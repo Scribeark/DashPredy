@@ -131,8 +131,8 @@ export function SegmentedControl<T extends string>({
   return (
     <div
       role="radiogroup"
-      className={`inline-flex items-center rounded-xl p-0.5 bg-black/[0.045] dark:bg-white/[0.055] border border-[var(--border)] ${
-        fullWidth ? "w-full" : ""
+      className={`inline-flex items-center rounded-xl p-0.5 bg-black/[0.045] dark:bg-white/[0.055] border border-[var(--border)] max-w-full min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
+        fullWidth ? "w-full flex" : ""
       } ${className}`}
     >
       {options.map((opt) => {
@@ -145,8 +145,8 @@ export function SegmentedControl<T extends string>({
             aria-checked={active}
             whileTap={{ scale: 0.96 }}
             onClick={() => onChange(opt.value)}
-            className={`relative rounded-[10px] font-semibold transition-colors cursor-pointer select-none inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${padCls} ${
-              fullWidth ? "flex-1" : ""
+            className={`relative rounded-[10px] font-semibold transition-colors cursor-pointer select-none inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 ${padCls} ${
+              fullWidth ? "flex-1 min-w-0" : ""
             } ${
               active
                 ? "text-white dark:text-white"
@@ -160,15 +160,15 @@ export function SegmentedControl<T extends string>({
                 className={`absolute inset-0 rounded-[10px] ${pillBg}`}
               />
             )}
-            <span className="relative z-10 inline-flex items-center gap-1.5">
+            <span className="relative z-10 inline-flex items-center gap-1.5 min-w-0">
               {opt.dotColor && (
                 <span
-                  className={`w-1.5 h-1.5 rounded-full ${
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
                     active ? "bg-white" : opt.dotColor
                   }`}
                 />
               )}
-              <span>{opt.label}</span>
+              <span className="truncate">{opt.label}</span>
               {opt.badge && (
                 <span
                   className={`text-[9px] font-mono px-1 py-0.2 rounded ${

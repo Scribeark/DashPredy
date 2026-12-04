@@ -20,6 +20,10 @@ export interface BrokerDailyDrawdownProfile {
   lockedAt: string | null;
   lockedLossUsd: number | null;
   lockedLossPct: number | null;
+  resetTradingDay?: string | null; // YYYY-MM-DD when user manually refreshed today's cap
+  resetBaselineRealizedPnl?: number | null; // Realized PnL prior to manual cap refresh
+  resetAt?: string | null;
+  autoResetStamp?: string | null;
 }
 
 export const DEFAULT_BROKER_DRAWDOWN: BrokerDailyDrawdownProfile = {
@@ -30,6 +34,10 @@ export const DEFAULT_BROKER_DRAWDOWN: BrokerDailyDrawdownProfile = {
   lockedAt: null,
   lockedLossUsd: null,
   lockedLossPct: null,
+  resetTradingDay: null,
+  resetBaselineRealizedPnl: null,
+  resetAt: null,
+  autoResetStamp: null,
 };
 
 export interface EvaluatedBrokerDrawdown {
@@ -128,6 +136,16 @@ export function extractBrokerDrawdown(
       obj.lockedLossPct != null && Number.isFinite(Number(obj.lockedLossPct))
         ? Number(obj.lockedLossPct)
         : null,
+    resetTradingDay:
+      typeof obj.resetTradingDay === "string" && obj.resetTradingDay.trim()
+        ? obj.resetTradingDay.trim()
+        : null,
+    resetBaselineRealizedPnl:
+      obj.resetBaselineRealizedPnl != null && Number.isFinite(Number(obj.resetBaselineRealizedPnl))
+        ? Number(obj.resetBaselineRealizedPnl)
+        : null,
+    resetAt: typeof obj.resetAt === "string" ? obj.resetAt : null,
+    autoResetStamp: typeof obj.autoResetStamp === "string" ? obj.autoResetStamp : null,
   };
 }
 
@@ -188,10 +206,18 @@ export function evaluateBrokerDailyDrawdown(params: {
       ? profile.limitUsd
       : pctCapUsd;
 
-  const netDailyPnl = (dailyRealizedPnl || 0) + (unrealisedPnl || 0);
+  // Honor manual same-day Daily Cap refresh: baseline out realized losses incurred before reset
+  const hasTodayReset =
+    Boolean(profile.resetTradingDay && profile.resetTradingDay === todayKey) &&
+    profile.resetBaselineRealizedPnl != null;
+  const adjustedRealizedPnl = hasTodayReset
+    ? (dailyRealizedPnl || 0) - Number(profile.resetBaselineRealizedPnl || 0)
+    : dailyRealizedPnl || 0;
+
+  const netDailyPnl = adjustedRealizedPnl + (unrealisedPnl || 0);
   const netDailyLossUsd = netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
   const openDrawdownUsd = (unrealisedPnl || 0) < 0 ? Math.abs(unrealisedPnl) : 0;
-  // Reflect true live account drawdown (worst of net daily loss or active open floating drawdown)
+  // Reflect true live account drawdown since start-of-day (or since manual cap refresh)
   const dailyLossUsd = Number(Math.max(netDailyLossUsd, openDrawdownUsd).toFixed(2));
   const dailyLossPct =
     baseEquity > 0 ? Number(((dailyLossUsd / baseEquity) * 100).toFixed(2)) : 0;
@@ -220,8 +246,10 @@ export function evaluateBrokerDailyDrawdown(params: {
   const hadPriorDayLock = Boolean(
     profile.lockedTradingDay && profile.lockedTradingDay !== todayKey
   );
+  const lockPredatesReset =
+    Boolean(profile.resetAt && profile.lockedAt && profile.lockedAt <= profile.resetAt);
   const lockedEarlierToday = Boolean(
-    profile.lockedTradingDay && profile.lockedTradingDay === todayKey
+    profile.lockedTradingDay && profile.lockedTradingDay === todayKey && !lockPredatesReset
   );
 
   const hitNow =

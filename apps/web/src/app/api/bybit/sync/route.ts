@@ -219,16 +219,14 @@ export async function GET() {
         maxRiskUsdCap: resolved.maxRiskUsdCap,
       });
     } catch (err) {
-      return NextResponse.json(
-        {
-          ok: false,
-          connected: true,
-          brokerType: "IQ_OPTION",
-          accountLabel: resolved.accountLabel,
-          error: err instanceof Error ? err.message : "IQ Option sync error",
-        },
-        { status: 500 }
-      );
+      return NextResponse.json({
+        ok: false,
+        transient: true,
+        connected: true,
+        brokerType: "IQ_OPTION",
+        accountLabel: resolved.accountLabel,
+        error: err instanceof Error ? err.message : "IQ Option sync busy",
+      });
     }
   }
 

@@ -120,6 +120,8 @@ interface BybitPosition {
   symbol: string;
   side: "BUY" | "SELL";
   size: number;
+  contractUnits?: number;
+  marginUsed?: number;
   entryPrice: number;
   markPrice: number;
   stopLoss: number;
@@ -127,6 +129,7 @@ interface BybitPosition {
   unrealisedPnl: number;
   grossUnrealisedPnl?: number;
   estFeeUsd?: number;
+  spreadOffsetUsd?: number;
   leverage: string;
   origin?: string;
   strategyName?: string;
@@ -153,6 +156,8 @@ interface BrokerSnapshot {
   totalEquity?: number;
   walletBalance?: number;
   availableBalance?: number;
+  usedMargin?: number;
+  marginLevel?: number;
   usdtBalance?: number;
   unrealisedPnl?: number;
   dailyRealizedPnl?: number;
@@ -454,6 +459,8 @@ export default function BotControlCenter({
   // Inline SL/TP editing for open positions & approvals
   const [editingPos, setEditingPos] = useState<{ symbol: string; sl: string; tp: string } | null>(null);
   const [posActionKey, setPosActionKey] = useState<string | null>(null);
+  const [wsLiveActive, setWsLiveActive] = useState(false);
+  const wsFreshTickRef = useRef<Map<string, { price: number; ts: number }>>(new Map());
   const [approvalEdits, setApprovalEdits] = useState<
     Record<string, { sl: string; tp: string; qty: string }>
   >({});
@@ -646,6 +653,39 @@ export default function BotControlCenter({
       }
       // Preserve last valid broker balance on transient upstream rate-limit/5xx poll errors
       if (res.ok && data.ok !== false) {
+        // Anti-regression guard: preserve sub-second WebSocket prices (< 2.4s old) so older HTTP snapshots never snap backwards
+        const nowTs = Date.now();
+        if (Array.isArray(data.positions) && data.positions.length > 0 && wsFreshTickRef.current.size > 0) {
+          let pnlDeltaSum = 0;
+          data.positions = data.positions.map((pos) => {
+            const symUp = pos.symbol.toUpperCase();
+            const wsKey = symUp === "XAUUSD" ? "XAUTUSDT" : symUp;
+            const fresh = wsFreshTickRef.current.get(wsKey);
+            if (!fresh || nowTs - fresh.ts > 2400) return pos;
+            const livePx = fresh.price;
+            const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
+            const units = pos.contractUnits && pos.contractUnits > 0 ? pos.contractUnits : pos.size;
+            const grossMove = diff * units;
+            const nextPnl =
+              data.brokerType === "BYBIT"
+                ? Number((grossMove - (pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121)).toFixed(2))
+                : Number((grossMove - (pos.spreadOffsetUsd ?? pos.estFeeUsd ?? 0)).toFixed(2));
+            pnlDeltaSum += nextPnl - pos.unrealisedPnl;
+            return {
+              ...pos,
+              markPrice: livePx,
+              grossUnrealisedPnl: Number(grossMove.toFixed(2)),
+              unrealisedPnl: nextPnl,
+            };
+          });
+          if (Math.abs(pnlDeltaSum) > 0.005) {
+            data.unrealisedPnl = Number(((data.unrealisedPnl || 0) + pnlDeltaSum).toFixed(2));
+            data.totalEquity = Number(((data.totalEquity || 0) + pnlDeltaSum).toFixed(2));
+            if (data.brokerType === "IQ_OPTION" && typeof data.availableBalance === "number") {
+              data.availableBalance = Number((data.availableBalance + pnlDeltaSum).toFixed(2));
+            }
+          }
+        }
         setBroker(data);
         const nowStr = new Date().toLocaleTimeString([], {
           hour: "2-digit",
@@ -1110,98 +1150,149 @@ export default function BotControlCenter({
     }
   }, [accounts, broker?.accountId]);
 
-  // Lightning-fast (~100ms) real-time WebSocket mark-price & fee-adjusted Net P&L stream strictly for Bybit open positions
-  const isBybitActive = broker?.brokerType === "BYBIT";
-  const openCryptoSymbolsKey = useMemo(() => {
-    if (!isBybitActive) return "";
-    const syms = Array.from(
-      new Set(
-        (broker?.positions || [])
-          .map((p) => p.symbol.toUpperCase())
-          .filter((s) => s.endsWith("USDT"))
-      )
-    ).sort();
-    return syms.join(",");
-  }, [isBybitActive, broker?.positions]);
+  // Persistent 60/120fps (`requestAnimationFrame`) direct Browser-to-Exchange WebSocket Hub
+  // Streams real-time tick-by-tick mark prices & RAM-computed Net P&L for BOTH Bybit & IQ Option positions
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsSubscribedRef = useRef<Set<string>>(new Set());
+  const streamSymbolsKey = useMemo(() => {
+    const set = new Set<string>();
+    for (const p of broker?.positions || []) {
+      const sym = p.symbol.toUpperCase();
+      if (sym.endsWith("USDT")) set.add(sym);
+      else if (sym === "XAUUSD") set.add("XAUTUSDT");
+    }
+    const curMkt = market?.symbol?.toUpperCase() || "";
+    if (curMkt.endsWith("USDT")) set.add(curMkt);
+    return Array.from(set).sort().join(",");
+  }, [broker?.positions, market?.symbol]);
 
   useEffect(() => {
-    if (!isBybitActive || !openCryptoSymbolsKey) return;
-    const syms = openCryptoSymbolsKey.split(",").filter(Boolean);
-    if (!syms.length) return;
-
-    let ws: WebSocket | null = null;
     let alive = true;
-    let lastPaintMs = 0;
-    const latestPriceMap = new Map<string, number>();
+    let rafId: number | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const pendingPrices = new Map<string, number>();
 
-    try {
-      ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
-      ws.onopen = () => {
-        if (!alive || !ws || ws.readyState !== WebSocket.OPEN) return;
-        ws.send(
-          JSON.stringify({
-            op: "subscribe",
-            args: syms.map((s) => `tickers.${s}`),
-          })
-        );
-      };
-      ws.onmessage = (evt) => {
-        if (!alive) return;
-        try {
-          const msg = JSON.parse(String(evt.data || "{}"));
-          const topic = String(msg?.topic || "");
-          if (!topic.startsWith("tickers.")) return;
-          const sym = topic.slice(8).toUpperCase();
-          const mark = Number(msg?.data?.markPrice || msg?.data?.lastPrice || 0);
-          if (!Number.isFinite(mark) || mark <= 0) return;
-          latestPriceMap.set(sym, mark);
+    const flushFrame = () => {
+      rafId = null;
+      if (!alive || pendingPrices.size === 0) return;
+      const batch = new Map(pendingPrices);
+      pendingPrices.clear();
 
-          // Paint at up to ~10 Hz (~100ms) for smooth real-time fee-adjusted Net P&L ticking
-          const now = Date.now();
-          if (now - lastPaintMs < 100) return;
-          lastPaintMs = now;
+      setBroker((prev) => {
+        if (!prev || !prev.positions?.length) return prev;
+        let changed = false;
+        let pnlDeltaTotal = 0;
+        const nextPositions = prev.positions.map((pos) => {
+          const symUp = pos.symbol.toUpperCase();
+          const wsSym = symUp === "XAUUSD" ? "XAUTUSDT" : symUp;
+          const livePx = batch.get(wsSym);
+          if (!livePx || livePx === pos.markPrice) return pos;
+          changed = true;
+          const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
+          const units = pos.contractUnits && pos.contractUnits > 0 ? pos.contractUnits : pos.size;
+          const grossPnl = diff * units;
+          const nextPnl =
+            prev.brokerType === "BYBIT"
+              ? Number((grossPnl - (pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121)).toFixed(2))
+              : Number((grossPnl - (pos.spreadOffsetUsd ?? pos.estFeeUsd ?? 0)).toFixed(2));
+          pnlDeltaTotal += nextPnl - pos.unrealisedPnl;
+          return {
+            ...pos,
+            markPrice: livePx,
+            grossUnrealisedPnl: Number(grossPnl.toFixed(2)),
+            unrealisedPnl: nextPnl,
+          };
+        });
+        if (!changed) return prev;
+        const nextUnrealised = Number(((prev.unrealisedPnl || 0) + pnlDeltaTotal).toFixed(2));
+        const nextEquity = Number(((prev.totalEquity || 0) + pnlDeltaTotal).toFixed(2));
+        const nextAvailable =
+          prev.brokerType === "IQ_OPTION" && typeof prev.availableBalance === "number"
+            ? Number((prev.availableBalance + pnlDeltaTotal).toFixed(2))
+            : prev.availableBalance;
+        return {
+          ...prev,
+          positions: nextPositions,
+          unrealisedPnl: nextUnrealised,
+          totalEquity: nextEquity,
+          availableBalance: nextAvailable,
+        };
+      });
+    };
 
-          setBroker((prev) => {
-            if (!prev || prev.brokerType !== "BYBIT" || !prev.positions?.length) return prev;
-            let changed = false;
-            let pnlDeltaTotal = 0;
-            const nextPositions = prev.positions.map((pos) => {
-              const livePx = latestPriceMap.get(pos.symbol.toUpperCase());
-              if (!livePx || livePx === pos.markPrice) return pos;
-              changed = true;
-              const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
-              const grossPnl = diff * pos.size;
-              const feeUsd = pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121;
-              const nextPnl = Number((grossPnl - feeUsd).toFixed(2));
-              pnlDeltaTotal += nextPnl - pos.unrealisedPnl;
-              return {
-                ...pos,
-                markPrice: livePx,
-                grossUnrealisedPnl: Number(grossPnl.toFixed(2)),
-                unrealisedPnl: nextPnl,
-              };
-            });
-            if (!changed) return prev;
-            const nextUnrealised = Number(((prev.unrealisedPnl || 0) + pnlDeltaTotal).toFixed(2));
-            const nextEquity = Number(((prev.totalEquity || 0) + pnlDeltaTotal).toFixed(2));
-            return {
-              ...prev,
-              positions: nextPositions,
-              unrealisedPnl: nextUnrealised,
-              totalEquity: nextEquity,
-            };
-          });
-        } catch {}
-      };
-    } catch {}
+    const connectWs = () => {
+      if (!alive) return;
+      try {
+        const ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
+        wsRef.current = ws;
+        wsSubscribedRef.current = new Set();
+
+        ws.onopen = () => {
+          if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          setWsLiveActive(true);
+          const syms = Array.from(wsDesiredSymbolsRef.current);
+          if (syms.length > 0) {
+            ws.send(JSON.stringify({ op: "subscribe", args: syms.map((s) => `tickers.${s}`) }));
+            syms.forEach((s) => wsSubscribedRef.current.add(s));
+          }
+        };
+
+        ws.onmessage = (evt) => {
+          if (!alive) return;
+          try {
+            const msg = JSON.parse(String(evt.data || "{}"));
+            const topic = String(msg?.topic || "");
+            if (!topic.startsWith("tickers.")) return;
+            const sym = topic.slice(8).toUpperCase();
+            const mark = Number(msg?.data?.markPrice || msg?.data?.lastPrice || 0);
+            if (!Number.isFinite(mark) || mark <= 0) return;
+            wsFreshTickRef.current.set(sym, { price: mark, ts: Date.now() });
+            pendingPrices.set(sym, mark);
+            if (rafId === null) {
+              rafId = window.requestAnimationFrame(flushFrame);
+            }
+          } catch {}
+        };
+
+        ws.onclose = () => {
+          setWsLiveActive(false);
+          if (alive) {
+            reconnectTimer = setTimeout(connectWs, 1500);
+          }
+        };
+      } catch {
+        setWsLiveActive(false);
+      }
+    };
+
+    connectWs();
 
     return () => {
       alive = false;
+      setWsLiveActive(false);
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      if (reconnectTimer) clearTimeout(reconnectTimer);
       try {
-        ws?.close();
+        wsRef.current?.close();
       } catch {}
+      wsRef.current = null;
     };
-  }, [isBybitActive, openCryptoSymbolsKey]);
+  }, []);
+
+  const wsDesiredSymbolsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const desired = streamSymbolsKey.split(",").filter(Boolean);
+    wsDesiredSymbolsRef.current = new Set(desired);
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    const toSub = desired.filter((s) => !wsSubscribedRef.current.has(s));
+    if (toSub.length > 0) {
+      try {
+        ws.send(JSON.stringify({ op: "subscribe", args: toSub.map((s) => `tickers.${s}`) }));
+        toSub.forEach((s) => wsSubscribedRef.current.add(s));
+      } catch {}
+    }
+  }, [streamSymbolsKey]);
 
   const updateBotConfig = async (id: string, patch: Partial<ManagedBot>) => {
     const nextBots = bots.map((b) => (b.id === id ? { ...b, ...patch } : b));
@@ -1633,6 +1724,54 @@ export default function BotControlCenter({
       }
     },
     [broker?.accountId, broker?.accountLabel, activeAccountRow?.id, activeBrokerDrawdown]
+  );
+
+  const resetBrokerDailyCap = useCallback(
+    async (accountId?: string, labelOverride?: string) => {
+      const targetId = accountId || broker?.accountId || activeAccountRow?.id;
+      if (!targetId) {
+        toast.error("Select a broker account first.");
+        return;
+      }
+      const isCurrentActive = targetId === (broker?.accountId || activeAccountRow?.id);
+      const res = await fetch("/api/accounts", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: targetId,
+          action: "resetDailyCap",
+          rolloverTz: settings.rollover_tz || "UTC",
+          ...(isCurrentActive && typeof broker?.dailyRealizedPnl === "number"
+            ? { currentDailyRealizedPnl: broker.dailyRealizedPnl }
+            : {}),
+        }),
+      });
+      const data = await res.json();
+      if (data.ok && data.account) {
+        setAccounts((prev) =>
+          prev.map((a) => (a.id === targetId ? { ...a, symbol_map: data.account.symbol_map } : a))
+        );
+        if (isCurrentActive) {
+          const nextDd = extractBrokerDrawdown(data.account.symbol_map);
+          setBroker((prev) => (prev ? { ...prev, dailyDrawdown: nextDd } : prev));
+          setShieldLocked(false);
+          syncBroker(true);
+        }
+        toast.success(
+          `Refreshed today's Daily Cap for ${labelOverride || broker?.accountLabel || "broker account"}`
+        );
+      } else {
+        toast.error(data.error || "Failed to reset Daily Cap");
+      }
+    },
+    [
+      broker?.accountId,
+      broker?.accountLabel,
+      broker?.dailyRealizedPnl,
+      activeAccountRow?.id,
+      settings.rollover_tz,
+      syncBroker,
+    ]
   );
 
   const brokerDrawdownEval = useMemo(
@@ -2097,17 +2236,28 @@ export default function BotControlCenter({
                   : "No Broker Connected"}
               </span>
             </span>
-            {broker?.latencyMs && (
-              <span className="text-[10px] font-mono text-[var(--text-subtle)] shrink-0">
-                {broker.latencyMs}ms
-              </span>
-            )}
+            <span className="text-[10px] font-mono text-[var(--text-subtle)] shrink-0 inline-flex items-center gap-1">
+              {wsLiveActive && isConnected && (
+                <span className="text-emerald-500 font-semibold" title="Direct 60fps WebSocket tick stream active">
+                  ⚡60fps
+                </span>
+              )}
+              {broker?.latencyMs ? `${broker.latencyMs}ms` : ""}
+            </span>
           </div>
           <div className="mt-1.5 space-y-0.5">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[10px] text-[var(--text-subtle)]">Balance</span>
+              <span className="text-[10px] text-[var(--text-subtle)]">
+                {broker?.brokerType === "IQ_OPTION" ? "Available" : "Balance"}
+              </span>
               <span className="text-sm font-mono font-bold tabular-nums">
-                {isConnected ? fmtUsd(broker?.walletBalance) : "Connect under Brokers"}
+                {isConnected
+                  ? fmtUsd(
+                      broker?.brokerType === "IQ_OPTION"
+                        ? broker?.availableBalance
+                        : broker?.walletBalance
+                    )
+                  : "Connect under Brokers"}
               </span>
             </div>
             {isConnected && (
@@ -2334,14 +2484,28 @@ export default function BotControlCenter({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
                 <div
                   className="glass-panel rounded-2xl p-5"
-                  data-tip="Account Balance — Current settled cash in your connected broker wallet, before open floating P&L"
+                  data-tip={
+                    broker?.brokerType === "IQ_OPTION"
+                      ? "Available Balance (Free Margin) — Matches IQ Option's top-right Available figure (Equity minus Used Margin)"
+                      : "Account Balance — Current settled collateral in your connected broker wallet, before open floating P&L"
+                  }
                 >
-                  <div className="text-xs text-[var(--text-muted)]">Account Balance</div>
-                  <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
-                    {isConnected ? fmtUsd(broker?.walletBalance) : "—"}
+                  <div className="text-xs text-[var(--text-muted)]">
+                    {broker?.brokerType === "IQ_OPTION" ? "Available Balance" : "Account Balance"}
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono">
-                    Available: {isConnected ? fmtUsd(broker?.availableBalance) : "—"}
+                  <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
+                    {isConnected
+                      ? fmtUsd(
+                          broker?.brokerType === "IQ_OPTION"
+                            ? broker?.availableBalance
+                            : broker?.walletBalance
+                        )
+                      : "—"}
+                  </div>
+                  <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
+                    {broker?.brokerType === "IQ_OPTION"
+                      ? `Settled Cash: ${isConnected ? fmtUsd(broker?.walletBalance) : "—"}`
+                      : `Available: ${isConnected ? fmtUsd(broker?.availableBalance) : "—"}`}
                   </div>
                 </div>
 
@@ -2350,6 +2514,8 @@ export default function BotControlCenter({
                   data-tip={
                     broker?.brokerType === "BYBIT"
                       ? "Margin Balance — Matches Bybit Unified Trading Account Margin Balance (Wallet Balance + Floating P&L across all collateral coins)"
+                      : broker?.brokerType === "IQ_OPTION"
+                      ? "Total Equity — Matches IQ Option Cross-Margin Equity, with locked Margin & Margin Level shown below"
                       : "Total Equity — Account Balance plus live unrealised P&L from open positions"
                   }
                 >
@@ -2365,6 +2531,8 @@ export default function BotControlCenter({
                         typeof broker?.usdtBalance === "number" &&
                         Math.abs((broker.walletBalance || 0) - broker.usdtBalance) > 100
                         ? `${formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)} · USDT ${fmtUsd(broker.usdtBalance)}`
+                        : broker?.brokerType === "IQ_OPTION" && typeof broker?.usedMargin === "number"
+                        ? `Margin: ${fmtUsd(broker.usedMargin)} (${broker.marginLevel ?? 0}%)`
                         : formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
                       : "No broker active"}
                   </div>
@@ -2455,10 +2623,31 @@ export default function BotControlCenter({
                       }}
                     />
                   </div>
-                  <div className="text-xs text-[var(--text-subtle)] mt-2 font-mono truncate">
-                    {dailyDrawdownHit
-                      ? `Resets in ${brokerDrawdownEval.resetsInLabel} (-$${dailyLossUsd.toFixed(0)})`
-                      : `${dailyLossUsd > 0 ? `-$${dailyLossUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "$0"} / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} · Resets 00:00`}
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-subtle)] mt-2 font-mono">
+                    <span className="truncate">
+                      {dailyDrawdownHit
+                        ? `Resets in ${brokerDrawdownEval.resetsInLabel} (-$${dailyLossUsd.toFixed(0)})`
+                        : `${dailyLossUsd > 0 ? `-$${dailyLossUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })}` : "$0"} / $${effectiveDailyCapUsd.toLocaleString("en-US", { maximumFractionDigits: 0 })} · Resets 00:00`}
+                    </span>
+                    {isConnected && (dailyDrawdownHit || dailyLossUsd > 0) && (
+                      <span
+                        role="button"
+                        tabIndex={0}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          resetBrokerDailyCap();
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.stopPropagation();
+                            resetBrokerDailyCap();
+                          }
+                        }}
+                        className="shrink-0 px-2 py-0.5 rounded-md bg-blue-600/15 hover:bg-blue-600/25 text-blue-600 dark:text-sky-300 text-[10px] font-sans font-semibold cursor-pointer"
+                      >
+                        Reset Cap
+                      </span>
+                    )}
                   </div>
                 </button>
               </div>
@@ -3590,10 +3779,11 @@ export default function BotControlCenter({
                                         )}
                                       </div>
                                       <div className="flex items-center justify-between text-[10px] text-[var(--text-subtle)] mt-1">
-                                        <span>
-                                          {ev.feeBreakevenPct > 0
-                                            ? `Fee-BE ${ev.feeBreakevenPct.toFixed(1)}%`
-                                            : "Net P&L"}
+                                        <span
+                                          className="font-mono text-amber-600 dark:text-amber-400 font-semibold"
+                                          title={`Minimum % of TP needed to clear broker fees/spread (BE @ ${ev.feeBreakevenPrice.toFixed(4)})`}
+                                        >
+                                          Fee-BE {ev.feeBreakevenPct.toFixed(1)}%
                                         </span>
                                         <span
                                           className={`font-mono font-semibold ${
@@ -3920,6 +4110,7 @@ export default function BotControlCenter({
                             <th className="text-right px-4 py-3 font-sans">Entry</th>
                             <th className="text-right px-4 py-3 font-sans">Live Mark</th>
                             <th className="text-right px-4 py-3 font-sans">Stop Loss / Take Profit</th>
+                            <th className="text-right px-4 py-3 font-sans">Fee / Spread BE</th>
                             <th className="text-right px-4 py-3 font-sans">Peak TP Progress</th>
                             <th className="text-right px-4 py-3 font-sans">Floating P&amp;L</th>
                             <th className="text-right px-5 py-3 font-sans">Actions</th>
@@ -3929,7 +4120,7 @@ export default function BotControlCenter({
                           {botPositions.length === 0 ? (
                             <tr>
                               <td
-                                colSpan={9}
+                                colSpan={10}
                                 className="px-5 py-10 text-center font-sans text-xs text-[var(--text-muted)]"
                               >
                                 No live bot-opened positions currently open on {brokerClean}.
@@ -3974,6 +4165,14 @@ export default function BotControlCenter({
                                     <span className="text-emerald-500">{p.takeProfit || "—"}</span>
                                   </td>
                                   <td className="px-4 py-3.5 text-right text-[11px]">
+                                    <div className="font-semibold text-amber-600 dark:text-amber-400">
+                                      {ev.feeBreakevenPct.toFixed(1)}% of TP
+                                    </div>
+                                    <div className="text-[10px] text-[var(--text-subtle)]">
+                                      @ {ev.feeBreakevenPrice > 100 ? ev.feeBreakevenPrice.toFixed(2) : ev.feeBreakevenPrice.toFixed(4)}
+                                    </div>
+                                  </td>
+                                  <td className="px-4 py-3.5 text-right text-[11px]">
                                     <div
                                       className={
                                         ev.peakProgressPct >= portfolioSplit.earlyProfitCapturePct
@@ -3983,11 +4182,6 @@ export default function BotControlCenter({
                                     >
                                       {ev.peakProgressPct > 0 ? `${ev.peakProgressPct.toFixed(1)}%` : "0.0%"} / {portfolioSplit.earlyProfitCapturePct}%
                                     </div>
-                                    {ev.feeBreakevenPct > 0 && (
-                                      <div className="text-[10px] text-[var(--text-subtle)]">
-                                        Fee-BE {ev.feeBreakevenPct.toFixed(1)}%
-                                      </div>
-                                    )}
                                   </td>
                                   <td
                                     className={`px-4 py-3.5 text-right font-bold ${
@@ -4458,7 +4652,7 @@ export default function BotControlCenter({
           {section === "backtest" && (
             <AnimatedSection sectionKey="sec-backtest" className="space-y-5">
               <section className="glass-panel rounded-2xl p-5 space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-3 items-end">
                   <div className="lg:col-span-2">
                     <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
                       Market Pair (44 Instruments)
@@ -4489,7 +4683,7 @@ export default function BotControlCenter({
                     />
                   </div>
 
-                  <div>
+                  <div className="lg:col-span-2 min-w-0">
                     <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1.5">
                       Timeframe
                     </label>
@@ -4690,13 +4884,17 @@ export default function BotControlCenter({
 
                   <form onSubmit={connectBrokerAccount} className="space-y-3">
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <div>
+                      <div className="min-w-0">
                         <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
                           Brokerage
                         </label>
                         <PremiumSelect
                           value={newBrokerType}
-                          onChange={setNewBrokerType}
+                          onChange={(val) => {
+                            setNewBrokerType(val);
+                            if (val === "PAPER") setNewBrokerEnv("PAPER");
+                            else if (newBrokerEnv === "PAPER") setNewBrokerEnv("DEMO");
+                          }}
                           options={brokerSelectOptions}
                           searchable
                           searchPlaceholder="Search broker..."
@@ -4705,21 +4903,30 @@ export default function BotControlCenter({
                         />
                       </div>
 
-                      <div>
+                      <div className="min-w-0">
                         <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
                           Environment
                         </label>
-                        <SegmentedControl
-                          value={newBrokerEnv}
-                          onChange={setNewBrokerEnv}
-                          options={[
-                            { value: "DEMO", label: "Demo" },
-                            { value: "LIVE", label: "Live" },
-                            { value: "PAPER", label: "Paper" },
-                          ]}
-                          fullWidth
-                          size="sm"
-                        />
+                        {newBrokerType === "PAPER" ? (
+                          <SegmentedControl
+                            value="PAPER"
+                            onChange={() => setNewBrokerEnv("PAPER")}
+                            options={[{ value: "PAPER", label: "Sandbox" }]}
+                            fullWidth
+                            size="sm"
+                          />
+                        ) : (
+                          <SegmentedControl
+                            value={newBrokerEnv === "LIVE" ? "LIVE" : "DEMO"}
+                            onChange={(env) => setNewBrokerEnv(env)}
+                            options={[
+                              { value: "DEMO", label: "Demo" },
+                              { value: "LIVE", label: "Live" },
+                            ]}
+                            fullWidth
+                            size="sm"
+                          />
+                        )}
                       </div>
                     </div>
 
@@ -4876,7 +5083,20 @@ export default function BotControlCenter({
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <TactileButton
+                                onClick={() =>
+                                  resetBrokerDailyCap(
+                                    acc.id,
+                                    formatBrokerDisplayName(acc.label, acc.broker_type)
+                                  )
+                                }
+                                className="h-7 px-2.5 rounded-lg bg-blue-600/12 hover:bg-blue-600/22 text-blue-600 dark:text-sky-300 text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer"
+                                title="Refresh today's Daily Drawdown Cap for this brokerage account"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                Reset Cap
+                              </TactileButton>
                               <TactileSwitch
                                 checked={Boolean(acc.is_active)}
                                 onChange={(next) => setBrokerActive(acc.id, next)}
@@ -5066,6 +5286,7 @@ export default function BotControlCenter({
               activeBrokerDrawdown={activeBrokerDrawdown}
               activeBrokerDrawdownEval={brokerDrawdownEval}
               onUpdateBrokerDrawdown={(patch) => updateActiveBrokerDrawdown(patch)}
+              onResetDailyCap={() => resetBrokerDailyCap()}
               botLimits={botLimits}
               onUpdateBotLimits={updateBotLimits}
             />

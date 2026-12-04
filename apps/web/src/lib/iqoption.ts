@@ -170,11 +170,15 @@ export interface IqOptionPosition {
   symbol: string;
   side: "BUY" | "SELL";
   size: number;
+  contractUnits: number;
+  marginUsed: number;
   entryPrice: number;
   markPrice: number;
   stopLoss: number;
   takeProfit: number;
   unrealisedPnl: number;
+  estFeeUsd: number;
+  spreadOffsetUsd: number;
   leverage: string;
   openedAt?: string;
 }
@@ -200,6 +204,8 @@ interface RawBalance {
   equity?: number;
   equity_usd?: number;
   free_margin?: number;
+  margin?: number;
+  margin_level?: number;
   pnl?: number;
   pnl_net?: number;
   currency?: string;
@@ -315,11 +321,42 @@ function normalizeIqPosition(
   const side = parseIqSide(raw);
   const sym = normalizeIqSymbol(raw, gateway);
   const rawCount = Number(raw.count ?? raw.amount ?? raw.qty ?? raw.volume ?? 0);
+  const marginUsed = Number(Number(raw.amount ?? raw.margin ?? 0).toFixed(2));
   // IQ Option marginal-forex reports `count` in base currency units (e.g. 24200 = 0.242 lots)
   const size =
     gateway === "marginal-forex" && rawCount >= 100
       ? Number((rawCount / 100000).toFixed(4))
       : rawCount;
+
+  const entryPrice = roundIqPrice(
+    Number(raw.open_price ?? raw.open_quote ?? raw.entry_price ?? 0),
+    sym,
+    gateway
+  );
+  const markPrice = roundIqPrice(
+    Number(
+      raw.current_price ?? raw.current_quote ?? raw.close_price ?? raw.close_quote ?? raw.open_price ?? 0
+    ),
+    sym,
+    gateway
+  );
+  const unrealisedPnl = Number(
+    Number(raw.expected_pnl ?? raw.pnl_net ?? raw.pnl ?? raw.unrealized_pnl ?? 0).toFixed(2)
+  );
+
+  // Compute exact embedded IQ Option spread/swap cost (`grossMoveUsd - expected_pnl`) + minimum spread floor
+  const contractUnits = rawCount > 0 ? rawCount : size;
+  const priceDiff = side === "BUY" ? markPrice - entryPrice : entryPrice - markPrice;
+  const grossMoveUsd =
+    sym.includes("JPY") && gateway === "marginal-forex" && entryPrice > 10
+      ? (priceDiff * contractUnits) / entryPrice
+      : priceDiff * contractUnits;
+  const spreadOffsetUsd = Number((grossMoveUsd - unrealisedPnl).toFixed(2));
+  const notionalUsd = Number(raw.volume_enrolled ?? 0) || contractUnits * entryPrice;
+  const minSpreadRate =
+    gateway === "marginal-forex" ? 0.00016 : gateway === "marginal-cfd" ? 0.00045 : 0.00085;
+  const minSpreadFloor = Math.max(0.15, notionalUsd * minSpreadRate);
+  const estFeeUsd = Number(Math.max(spreadOffsetUsd, minSpreadFloor).toFixed(2));
 
   return {
     id: String(raw.position_id ?? raw.id ?? `${gateway}-${sym}`),
@@ -327,14 +364,10 @@ function normalizeIqPosition(
     symbol: sym,
     side,
     size,
-    entryPrice: roundIqPrice(Number(raw.open_price ?? raw.open_quote ?? raw.entry_price ?? 0), sym, gateway),
-    markPrice: roundIqPrice(
-      Number(
-        raw.current_price ?? raw.current_quote ?? raw.close_price ?? raw.close_quote ?? raw.open_price ?? 0
-      ),
-      sym,
-      gateway
-    ),
+    contractUnits,
+    marginUsed,
+    entryPrice,
+    markPrice,
     stopLoss: roundIqPrice(
       Number(raw.stop_lose_price ?? raw.stop_loss_price ?? raw.stop_loss ?? 0),
       sym,
@@ -345,9 +378,9 @@ function normalizeIqPosition(
       sym,
       gateway
     ),
-    unrealisedPnl: Number(
-      Number(raw.expected_pnl ?? raw.pnl_net ?? raw.pnl ?? raw.unrealized_pnl ?? 0).toFixed(2)
-    ),
+    unrealisedPnl,
+    estFeeUsd,
+    spreadOffsetUsd,
     leverage: `${Number(raw.leverage || 1)}x`,
     openedAt: raw.open_time ? parseIqTimestamp(raw.open_time) : undefined,
   };
@@ -361,6 +394,8 @@ type IqSyncSnapshot = {
   totalEquity: number;
   walletBalance: number;
   availableBalance: number;
+  usedMargin: number;
+  marginLevel: number;
   usdtBalance: number;
   unrealisedPnl: number;
   dailyRealizedPnl: number;
@@ -387,9 +422,16 @@ async function syncIqOptionAccountFresh(
   env: "DEMO" | "LIVE"
 ): Promise<IqSyncSnapshot> {
   const t0 = Date.now();
-  const balData = await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
-    types: "ALL",
-  });
+  let balData: Record<string, unknown>;
+  try {
+    balData = await callIqOptionMcpTool("marginal-cfd", token, "list_balances", {
+      types: "ALL",
+    });
+  } catch {
+    balData = await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
+      types: "ALL",
+    });
+  }
   const balances = (balData.balances as RawBalance[]) || [];
   const chosen = pickBalance(balances, env);
   const balanceId = chosen?.balance_id || chosen?.id;
@@ -431,6 +473,18 @@ async function syncIqOptionAccountFresh(
   const equity = Number(Number(chosen?.equity ?? chosen?.equity_usd ?? chosen?.amount ?? 0).toFixed(2));
   const wallet = Number(Number(chosen?.amount ?? equity).toFixed(2));
   const freeMargin = Number(Number(chosen?.free_margin ?? wallet).toFixed(2));
+  const usedMargin = Number(
+    Number(
+      chosen?.margin ??
+        Math.max(
+          0,
+          positions.reduce((acc, p) => acc + (p.marginUsed || 0), 0)
+        )
+    ).toFixed(2)
+  );
+  const marginLevel = Number(
+    Number(chosen?.margin_level ?? (usedMargin > 0 ? (equity / usedMargin) * 100 : 0)).toFixed(1)
+  );
   const unrealisedPnl = Number(
     (
       Number(chosen?.pnl_net ?? chosen?.pnl ?? 0) ||
@@ -446,6 +500,8 @@ async function syncIqOptionAccountFresh(
     totalEquity: equity,
     walletBalance: wallet,
     availableBalance: freeMargin,
+    usedMargin,
+    marginLevel,
     usdtBalance: equity,
     unrealisedPnl,
     dailyRealizedPnl: 0,

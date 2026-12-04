@@ -309,25 +309,25 @@ export function evaluateStrategiesAtBar(
     }
   }
 
-  // 6. Donchian 20/55 Channel Breakout
-  if (allow("donchian_turtle_breakout")) {
-    if (last.close > swingHigh && trendStrength > 0.35) {
+  // 6. Donchian 20/55 Channel Breakout (requires volume expansion & non-exhausted stretch)
+  if (allow("donchian_turtle_breakout") && relVol >= 1.12 && Math.abs(distToEma20) <= 1.45) {
+    if (last.close > swingHigh && trendStrength > 0.35 && rsi <= 68) {
       hits.push({
         id: "donchian_turtle_breakout",
         name: "Donchian 20/55 Channel Breakout",
         category: "Breakout",
         side: "BUY",
         score: 74 + Math.min(10, Math.round(trendStrength * 4)),
-        reason: `Closed above 20-bar Donchian high (${swingHigh.toFixed(decimals)}) with trend confirmation.`,
+        reason: `Closed above 20-bar Donchian high (${swingHigh.toFixed(decimals)}) with ${relVol.toFixed(2)}× volume confirmation.`,
       });
-    } else if (last.close < swingLow && trendStrength < -0.35) {
+    } else if (last.close < swingLow && trendStrength < -0.35 && rsi >= 34) {
       hits.push({
         id: "donchian_turtle_breakout",
         name: "Donchian 20/55 Channel Breakout",
         category: "Breakout",
         side: "SELL",
         score: 74 + Math.min(10, Math.round(Math.abs(trendStrength) * 4)),
-        reason: `Closed below 20-bar Donchian low (${swingLow.toFixed(decimals)}) with trend confirmation.`,
+        reason: `Closed below 20-bar Donchian low (${swingLow.toFixed(decimals)}) with ${relVol.toFixed(2)}× volume confirmation.`,
       });
     }
   }
@@ -378,25 +378,25 @@ export function evaluateStrategiesAtBar(
     }
   }
 
-  // 9. EMA Ribbon Alignment (9/21/55)
-  if (allow("ema_ribbon_continuation")) {
-    if (ema9 > ema20 && ema20 > ema50 && last.close > ema9 && prev.close <= ind.ema9[idx - 1]) {
+  // 9. EMA Ribbon Alignment (9/21/55) — blocks exhausted late breakdown/breakout chases
+  if (allow("ema_ribbon_continuation") && relVol >= 1.05 && Math.abs(distToEma20) <= 1.3) {
+    if (ema9 > ema20 && ema20 > ema50 && last.close > ema9 && prev.close <= ind.ema9[idx - 1] && rsi <= 65) {
       hits.push({
         id: "ema_ribbon_continuation",
         name: "EMA Ribbon Alignment (9/21/55)",
         category: "Trend",
         side: "BUY",
-        score: 74 + (rsi < 66 ? 7 : 0),
-        reason: `Full bullish EMA ribbon stack (9 > 20 > 50) with fresh momentum cross above EMA9.`,
+        score: 74 + (rsi < 62 ? 7 : 2),
+        reason: `Full bullish EMA ribbon stack (9 > 20 > 50) with fresh volume-backed cross above EMA9.`,
       });
-    } else if (ema9 < ema20 && ema20 < ema50 && last.close < ema9 && prev.close >= ind.ema9[idx - 1]) {
+    } else if (ema9 < ema20 && ema20 < ema50 && last.close < ema9 && prev.close >= ind.ema9[idx - 1] && rsi >= 37) {
       hits.push({
         id: "ema_ribbon_continuation",
         name: "EMA Ribbon Alignment (9/21/55)",
         category: "Trend",
         side: "SELL",
-        score: 74 + (rsi > 34 ? 7 : 0),
-        reason: `Full bearish EMA ribbon stack (9 < 20 < 50) with fresh momentum cross below EMA9.`,
+        score: 74 + (rsi > 40 ? 7 : 2),
+        reason: `Full bearish EMA ribbon stack (9 < 20 < 50) with fresh volume-backed cross below EMA9.`,
       });
     }
   }
@@ -547,27 +547,38 @@ export function evaluateStrategiesAtBar(
     }
   }
 
-  // 16. London / NY Killzone ORB
-  if (allow("london_ny_killzone_orb") && ((utcHour >= 7 && utcHour <= 11) || (utcHour >= 12 && utcHour <= 16))) {
-    const orbHigh = Math.max(prev.high, prev2.high, bars[idx - 3].high);
-    const orbLow = Math.min(prev.low, prev2.low, bars[idx - 3].low);
-    if (last.close > orbHigh && trendStrength > 0.25) {
+  // 16. London / NY Killzone ORB (6-bar session opening range + volume expansion + anti-exhaustion)
+  if (
+    allow("london_ny_killzone_orb") &&
+    idx >= 7 &&
+    ((utcHour >= 7 && utcHour <= 10) || (utcHour >= 13 && utcHour <= 16)) &&
+    relVol >= 1.2 &&
+    body >= 0.45 * range &&
+    Math.abs(distToEma20) <= 1.35
+  ) {
+    let orbHigh = -Infinity;
+    let orbLow = Infinity;
+    for (let k = idx - 6; k <= idx - 1; k++) {
+      if (bars[k].high > orbHigh) orbHigh = bars[k].high;
+      if (bars[k].low < orbLow) orbLow = bars[k].low;
+    }
+    if (last.close > orbHigh && trendStrength > 0.3 && rsi <= 67) {
       hits.push({
         id: "london_ny_killzone_orb",
         name: "London / NY Killzone ORB",
         category: "Session",
         side: "BUY",
-        score: 76,
-        reason: `Active session killzone breakout above opening range (${orbHigh.toFixed(decimals)}).`,
+        score: 76 + (relVol >= 1.5 ? 5 : 1),
+        reason: `Session killzone breakout above 6-bar opening range (${orbHigh.toFixed(decimals)}) on ${relVol.toFixed(2)}× volume.`,
       });
-    } else if (last.close < orbLow && trendStrength < -0.25) {
+    } else if (last.close < orbLow && trendStrength < -0.3 && rsi >= 36) {
       hits.push({
         id: "london_ny_killzone_orb",
         name: "London / NY Killzone ORB",
         category: "Session",
         side: "SELL",
-        score: 76,
-        reason: `Active session killzone breakdown below opening range (${orbLow.toFixed(decimals)}).`,
+        score: 76 + (relVol >= 1.5 ? 5 : 1),
+        reason: `Session killzone breakdown below 6-bar opening range (${orbLow.toFixed(decimals)}) on ${relVol.toFixed(2)}× volume.`,
       });
     }
   }
@@ -857,6 +868,26 @@ export function analyzeMarketWithStrategies(
       rawScore -= 16; // Hard anti-trend penalty: never fade a runaway trend
     } else if (isTrendOrBreakout && adx14 < 17 && squeezeRatio >= 0.72) {
       rawScore -= 10; // Dead chop filter for trend/breakout entries
+    }
+
+    // Anti-exhaustion guard learned from 11:00 short-squeeze wipeout:
+    // Penalize non-reversion entries chasing 4+ consecutive same-color bars already stretched past 1.15 ATR
+    if (!isMeanReversion && idx >= 5) {
+      const prior4Bear =
+        bars[idx - 1].close < bars[idx - 1].open &&
+        bars[idx - 2].close < bars[idx - 2].open &&
+        bars[idx - 3].close < bars[idx - 3].open &&
+        bars[idx - 4].close < bars[idx - 4].open;
+      const prior4Bull =
+        bars[idx - 1].close > bars[idx - 1].open &&
+        bars[idx - 2].close > bars[idx - 2].open &&
+        bars[idx - 3].close > bars[idx - 3].open &&
+        bars[idx - 4].close > bars[idx - 4].open;
+      if (side === "SELL" && (prior4Bear || distToEma20 < -1.25)) {
+        rawScore -= 14;
+      } else if (side === "BUY" && (prior4Bull || distToEma20 > 1.25)) {
+        rawScore -= 14;
+      }
     }
 
     reason =

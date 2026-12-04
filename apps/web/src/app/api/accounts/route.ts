@@ -1,7 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
-import { encryptCredentials, maskApiKey } from "@/lib/crypto";
-import { mergeBrokerDrawdownIntoSymbolMap } from "@/lib/brokerDrawdown";
+import { decryptCredentials, encryptCredentials, maskApiKey } from "@/lib/crypto";
+import {
+  extractBrokerDrawdown,
+  getTradingDayKey,
+  mergeBrokerDrawdownIntoSymbolMap,
+} from "@/lib/brokerDrawdown";
+import { BybitEnv, syncBybitAccount } from "@/lib/bybit";
+import { fetchIqOptionClosedHistory } from "@/lib/iqoption";
+import { isFounderEmail } from "@/lib/auth";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -20,6 +27,58 @@ const ALLOWED_DB_TYPES = new Set([
 const SELECT_COLS =
   "id, label, broker_type, provider_tag, environment, account_currency, api_key_preview, permissions_verified, bridge_token, balance, equity, is_active, perm_read_balance, perm_manual_trade, perm_bot_auto_trade, perm_auto_flatten, max_lot_cap, max_risk_usd_cap, symbol_map, created_at";
 
+async function computeCurrentRealizedTodayUsd(
+  accRow: {
+    broker_type?: string;
+    environment?: string;
+    encrypted_credentials?: string | null;
+  },
+  isFounder: boolean
+): Promise<number> {
+  try {
+    if (accRow.broker_type === "BYBIT") {
+      let apiKey = "";
+      let apiSecret = "";
+      const environment: BybitEnv = accRow.environment === "LIVE" ? "LIVE" : "DEMO";
+      if (accRow.encrypted_credentials) {
+        const dec = decryptCredentials(accRow.encrypted_credentials);
+        if (dec?.apiKey && dec?.apiSecret) {
+          apiKey = dec.apiKey;
+          apiSecret = dec.apiSecret;
+        }
+      } else if (isFounder && environment === "DEMO") {
+        apiKey = (process.env.BYBIT_DEMO_API_KEY || "").trim();
+        apiSecret = (process.env.BYBIT_DEMO_API_SECRET || "").trim();
+      }
+      if (apiKey && apiSecret) {
+        const snap = await syncBybitAccount({ apiKey, apiSecret, environment });
+        return Number(snap.dailyRealizedPnl || 0);
+      }
+    } else if (accRow.broker_type === "IQ_OPTION") {
+      let token = "";
+      const env = accRow.environment === "LIVE" ? "LIVE" : "DEMO";
+      if (accRow.encrypted_credentials) {
+        const dec = decryptCredentials(accRow.encrypted_credentials);
+        if (dec?.apiKey) token = dec.apiKey;
+      } else if (isFounder && process.env.IQ_OPTION_MCP_TOKEN) {
+        token = process.env.IQ_OPTION_MCP_TOKEN.trim();
+      }
+      if (token) {
+        const startMs = Date.UTC(
+          new Date().getUTCFullYear(),
+          new Date().getUTCMonth(),
+          new Date().getUTCDate()
+        );
+        const closed = await fetchIqOptionClosedHistory(token, env);
+        return closed
+          .filter((c) => new Date(c.closedAt).getTime() >= startMs)
+          .reduce((a, c) => a + Number(c.realizedPnl || 0), 0);
+      }
+    }
+  } catch {}
+  return 0;
+}
+
 export async function GET() {
   const supabase = await createServerSupabaseClient();
   const {
@@ -29,13 +88,50 @@ export async function GET() {
 
   const { data, error } = await supabase
     .from("broker_accounts")
-    .select(SELECT_COLS)
+    .select(`${SELECT_COLS}, encrypted_credentials`)
     .eq("user_id", user.id)
     .order("is_active", { ascending: false })
     .order("created_at", { ascending: false });
 
   if (error) return NextResponse.json({ ok: false, error: error.message }, { status: 500 });
-  return NextResponse.json({ ok: true, accounts: data || [] });
+
+  const founder = isFounderEmail(user.email || "");
+  const todayUtc = getTradingDayKey("UTC");
+  const accountsOut = [];
+
+  for (const row of data || []) {
+    let symbolMap = row.symbol_map;
+    const dd = extractBrokerDrawdown(symbolMap);
+    // Requested one-time founder Bybit Daily Cap refresh for live testing on 2026-12-04
+    if (
+      founder &&
+      row.broker_type === "BYBIT" &&
+      todayUtc === "2026-12-04" &&
+      dd.autoResetStamp !== "2026-12-04-v53-refresh"
+    ) {
+      const realizedToday = await computeCurrentRealizedTodayUsd(row, founder);
+      symbolMap = mergeBrokerDrawdownIntoSymbolMap(symbolMap, {
+        lockedTradingDay: null,
+        lockedAt: null,
+        lockedLossUsd: null,
+        lockedLossPct: null,
+        resetTradingDay: todayUtc,
+        resetBaselineRealizedPnl: realizedToday,
+        resetAt: new Date().toISOString(),
+        autoResetStamp: "2026-12-04-v53-refresh",
+      });
+      await supabase
+        .from("broker_accounts")
+        .update({ symbol_map: symbolMap, updated_at: new Date().toISOString() })
+        .eq("id", row.id)
+        .eq("user_id", user.id);
+    }
+    const { encrypted_credentials: _omit, ...safeRow } = row;
+    void _omit;
+    accountsOut.push({ ...safeRow, symbol_map: symbolMap });
+  }
+
+  return NextResponse.json({ ok: true, accounts: accountsOut });
 }
 
 export async function POST(req: NextRequest) {
@@ -150,12 +246,13 @@ export async function PATCH(req: NextRequest) {
   if (body.symbolMap != null) patch.symbol_map = body.symbolMap;
 
   if (
+    body.action === "resetDailyCap" ||
     (body.dailyDrawdown && typeof body.dailyDrawdown === "object") ||
     (body.brokerConfig && typeof body.brokerConfig === "object")
   ) {
     const { data: existing } = await supabase
       .from("broker_accounts")
-      .select("symbol_map")
+      .select("symbol_map, broker_type, environment, encrypted_credentials")
       .eq("id", id)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -163,6 +260,25 @@ export async function PATCH(req: NextRequest) {
       existing?.symbol_map && typeof existing.symbol_map === "object"
         ? { ...(existing.symbol_map as Record<string, unknown>) }
         : {};
+    if (body.action === "resetDailyCap") {
+      const rolloverTz = typeof body.rolloverTz === "string" ? body.rolloverTz : "UTC";
+      const todayKey = getTradingDayKey(rolloverTz);
+      const realizedToday =
+        body.currentDailyRealizedPnl != null && Number.isFinite(Number(body.currentDailyRealizedPnl))
+          ? Number(body.currentDailyRealizedPnl)
+          : existing
+          ? await computeCurrentRealizedTodayUsd(existing, isFounderEmail(user.email || ""))
+          : 0;
+      nextMap = mergeBrokerDrawdownIntoSymbolMap(nextMap, {
+        lockedTradingDay: null,
+        lockedAt: null,
+        lockedLossUsd: null,
+        lockedLossPct: null,
+        resetTradingDay: todayKey,
+        resetBaselineRealizedPnl: realizedToday,
+        resetAt: new Date().toISOString(),
+      });
+    }
     if (body.dailyDrawdown && typeof body.dailyDrawdown === "object") {
       nextMap = mergeBrokerDrawdownIntoSymbolMap(nextMap, body.dailyDrawdown);
     }
