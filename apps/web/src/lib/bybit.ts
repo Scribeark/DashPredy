@@ -215,7 +215,10 @@ export async function syncBybitAccount(creds: BybitCreds) {
     ok: true,
     environment: creds.environment,
     latencyMs: balRes.latencyMs,
-    totalEquity: Number(acct.totalEquity || 0),
+    // Match Bybit Unified Trading Account's "Margin Balance" (Wallet Balance + Floating P&L after collateral haircut)
+    totalEquity: Number(acct.totalMarginBalance || acct.totalEquity || 0),
+    marginBalance: Number(acct.totalMarginBalance || acct.totalEquity || 0),
+    rawTotalEquity: Number(acct.totalEquity || 0),
     walletBalance: Number(acct.totalWalletBalance || 0),
     availableBalance: Number(acct.totalAvailableBalance || 0),
     usdtBalance: Number(usdtCoin?.walletBalance || acct.totalWalletBalance || 0),

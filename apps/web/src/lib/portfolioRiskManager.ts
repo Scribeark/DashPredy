@@ -40,6 +40,7 @@ export interface MonitoredPosition {
   entryPrice: number;
   markPrice: number;
   unrealisedPnl: number;
+  estFeeUsd?: number;
   stopLoss: number;
   takeProfit: number;
 }
@@ -51,6 +52,8 @@ export interface PeakProfitEvaluation {
   targetTpDistance: number;
   currentFavorableDistance: number;
   peakProgressPct: number;
+  feeBreakevenPct: number;
+  feeBreakevenPrice: number;
   unrealisedPnl: number;
   shouldCaptureProfit: boolean;
   reason: string;
@@ -159,6 +162,16 @@ export function evaluatePeakProfitCapture(
     targetTpDistance > 0 ? (currentFavorableDistance / targetTpDistance) * 100 : 0;
   const peakProgressPct = Number(rawProgress.toFixed(1));
 
+  // Minimum % of Take Profit required to clear estimated round-trip broker fees (> $0.00 net)
+  const estFee = Number(pos.estFeeUsd || 0);
+  const fullTpDollar = targetTpDistance * Math.max(0, pos.size);
+  const feeBreakevenPct =
+    estFee > 0 && fullTpDollar > 0
+      ? Number(Math.min(100, (estFee / fullTpDollar) * 100).toFixed(1))
+      : 0;
+  const feeOffsetPrice = estFee > 0 && pos.size > 0 ? estFee / pos.size : 0;
+  const feeBreakevenPrice = isLong ? entry + feeOffsetPrice : entry - feeOffsetPrice;
+
   const shouldCaptureProfit =
     config.enabled &&
     targetTpDistance > 0 &&
@@ -178,6 +191,8 @@ export function evaluatePeakProfitCapture(
     targetTpDistance,
     currentFavorableDistance,
     peakProgressPct,
+    feeBreakevenPct,
+    feeBreakevenPrice,
     unrealisedPnl: pos.unrealisedPnl,
     shouldCaptureProfit,
     reason,

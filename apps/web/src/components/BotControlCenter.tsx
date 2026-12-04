@@ -453,6 +453,7 @@ export default function BotControlCenter({
 
   // Inline SL/TP editing for open positions & approvals
   const [editingPos, setEditingPos] = useState<{ symbol: string; sl: string; tp: string } | null>(null);
+  const [posActionKey, setPosActionKey] = useState<string | null>(null);
   const [approvalEdits, setApprovalEdits] = useState<
     Record<string, { sl: string; tp: string; qty: string }>
   >({});
@@ -1339,31 +1340,60 @@ export default function BotControlCenter({
   };
 
   const moveBreakeven = async (pos: BybitPosition) => {
-    const res = await fetch("/api/bybit/breakeven", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        symbol: pos.symbol,
-        positionId: pos.id,
-        entryPrice: pos.entryPrice,
-      }),
-    });
-    const data = await res.json();
-    if (!data.ok) return toast.error(data.error || "Failed to move stop");
-    toast.success(`${pos.symbol} stop moved to entry (${pos.entryPrice})`);
-    syncBroker(true);
+    const key = `be:${pos.id || `${pos.symbol}-${pos.side}`}`;
+    const isLong = pos.side === "BUY";
+    const feeOffset = pos.estFeeUsd && pos.estFeeUsd > 0 && pos.size > 0 ? pos.estFeeUsd / pos.size : 0;
+    const feeBePrice = isLong ? pos.entryPrice + feeOffset : pos.entryPrice - feeOffset;
+    const pastFeeBe = feeOffset > 0 && (isLong ? pos.markPrice > feeBePrice : pos.markPrice < feeBePrice);
+    const pastEntry = isLong ? pos.markPrice > pos.entryPrice : pos.markPrice < pos.entryPrice;
+
+    if (!pastEntry) {
+      toast.info(`${pos.symbol} must move past entry before setting Stop Loss to Break Even.`);
+      return;
+    }
+
+    const targetStop = pastFeeBe ? feeBePrice : pos.entryPrice;
+    setPosActionKey(key);
+    try {
+      const res = await fetch("/api/bybit/breakeven", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: pos.symbol,
+          positionId: pos.id,
+          stopLoss: targetStop,
+          entryPrice: pos.entryPrice,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) return toast.error(data.error || "Failed to move stop");
+      toast.success(
+        pastFeeBe
+          ? `${pos.symbol} stop moved to Fee-Safe Break Even (${data.stopLoss || targetStop.toFixed(4)})`
+          : `${pos.symbol} stop moved to Entry (${data.stopLoss || pos.entryPrice})`
+      );
+      syncBroker(true);
+    } finally {
+      setPosActionKey(null);
+    }
   };
 
   const closePosition = async (pos: BybitPosition) => {
-    const res = await fetch("/api/bybit/close", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ symbol: pos.symbol, positionId: pos.id }),
-    });
-    const data = await res.json();
-    if (!data.ok) return toast.error(data.error || "Failed to close position");
-    toast.success(`Closed ${pos.symbol}`);
-    setTimeout(() => syncBroker(true), 600);
+    const key = `close:${pos.id || `${pos.symbol}-${pos.side}`}`;
+    setPosActionKey(key);
+    try {
+      const res = await fetch("/api/bybit/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: pos.symbol, positionId: pos.id }),
+      });
+      const data = await res.json();
+      if (!data.ok) return toast.error(data.error || "Failed to close position");
+      toast.success(`Closed ${pos.symbol}`);
+      setTimeout(() => syncBroker(true), 600);
+    } finally {
+      setPosActionKey(null);
+    }
   };
 
   const emergencyFlatten = async () => {
@@ -2082,7 +2112,9 @@ export default function BotControlCenter({
             </div>
             {isConnected && (
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[10px] text-[var(--text-subtle)]">Equity</span>
+                <span className="text-[10px] text-[var(--text-subtle)]">
+                  {broker?.brokerType === "BYBIT" ? "Margin Bal" : "Equity"}
+                </span>
                 <span className="text-[11px] font-mono font-medium text-[var(--text-muted)] tabular-nums">
                   {fmtUsd(broker?.totalEquity)}
                 </span>
@@ -2315,15 +2347,25 @@ export default function BotControlCenter({
 
                 <div
                   className="glass-panel rounded-2xl p-5"
-                  data-tip="Total Equity — Account Balance plus live unrealised P&L from open positions"
+                  data-tip={
+                    broker?.brokerType === "BYBIT"
+                      ? "Margin Balance — Matches Bybit Unified Trading Account Margin Balance (Wallet Balance + Floating P&L across all collateral coins)"
+                      : "Total Equity — Account Balance plus live unrealised P&L from open positions"
+                  }
                 >
-                  <div className="text-xs text-[var(--text-muted)]">Total Equity</div>
+                  <div className="text-xs text-[var(--text-muted)]">
+                    {broker?.brokerType === "BYBIT" ? "Margin Balance" : "Total Equity"}
+                  </div>
                   <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
                     {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
                     {isConnected
-                      ? formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
+                      ? broker?.brokerType === "BYBIT" &&
+                        typeof broker?.usdtBalance === "number" &&
+                        Math.abs((broker.walletBalance || 0) - broker.usdtBalance) > 100
+                        ? `${formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)} · USDT ${fmtUsd(broker.usdtBalance)}`
+                        : formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
                       : "No broker active"}
                   </div>
                 </div>
@@ -3330,9 +3372,10 @@ export default function BotControlCenter({
                     const totalPoolUsd = accountSizeUsd * (portfolioSplit.totalRiskPct / 100);
                     const usedRiskUsd = computeOpenPositionsRiskUsd(openPositions);
                     const usedRiskPct = totalPoolUsd > 0 ? Math.min(100, (usedRiskUsd / totalPoolUsd) * 100) : 0;
-                    const posEvals = openPositions.map((p) =>
-                      evaluatePeakProfitCapture(p, portfolioSplit, null, settings.default_rr || 2.5)
-                    );
+                    const posEvals = openPositions.map((p) => ({
+                      pos: p,
+                      ev: evaluatePeakProfitCapture(p, portfolioSplit, null, settings.default_rr || 2.5),
+                    }));
                     return (
                       <div className="glass-panel rounded-2xl p-5 space-y-4 border border-emerald-500/20">
                         <div className="flex flex-wrap items-start justify-between gap-4">
@@ -3483,53 +3526,108 @@ export default function BotControlCenter({
                               </span>
                             </div>
                             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
-                              {posEvals.map((ev) => {
+                              {posEvals.map(({ pos, ev }) => {
+                                const capPct = Math.max(1, portfolioSplit.earlyProfitCapturePct);
                                 const barFill = Math.min(
                                   100,
-                                  Math.max(
-                                    0,
-                                    (ev.peakProgressPct / Math.max(1, portfolioSplit.earlyProfitCapturePct)) * 100
-                                  )
+                                  Math.max(0, (ev.peakProgressPct / capPct) * 100)
                                 );
+                                const feeMarkerLeft =
+                                  ev.feeBreakevenPct > 0 && ev.feeBreakevenPct < capPct
+                                    ? Math.min(96, Math.max(4, (ev.feeBreakevenPct / capPct) * 100))
+                                    : null;
+                                const posKeyBase = pos.id || `${pos.symbol}-${pos.side}`;
+                                const beBusy = posActionKey === `be:${posKeyBase}`;
+                                const closeBusy = posActionKey === `close:${posKeyBase}`;
+                                const isLong = pos.side === "BUY";
+                                const canMoveBe = isLong
+                                  ? pos.markPrice > pos.entryPrice
+                                  : pos.markPrice < pos.entryPrice;
                                 return (
                                   <div
-                                    key={`${ev.symbol}-${ev.side}`}
-                                    className="rounded-xl px-3 py-2 bg-[var(--surface-elevated)]/80 border border-[var(--border-subtle)]"
+                                    key={`${posKeyBase}`}
+                                    className="rounded-xl px-3 py-2.5 bg-[var(--surface-elevated)]/80 border border-[var(--border-subtle)] flex flex-col justify-between gap-1.5"
                                   >
-                                    <div className="flex items-center justify-between text-xs">
-                                      <span className="font-mono font-bold">{ev.symbol}</span>
-                                      <span
-                                        className={`font-mono font-semibold text-[11px] ${
-                                          ev.shouldCaptureProfit
-                                            ? "text-emerald-600 dark:text-emerald-400"
-                                            : ev.peakProgressPct > 0
-                                            ? "text-blue-600 dark:text-sky-400"
-                                            : "text-[var(--text-muted)]"
-                                        }`}
-                                      >
-                                        {ev.peakProgressPct > 0 ? `${ev.peakProgressPct.toFixed(1)}%` : "0.0%"} / {portfolioSplit.earlyProfitCapturePct}%
-                                      </span>
+                                    <div>
+                                      <div className="flex items-center justify-between text-xs">
+                                        <span className="font-mono font-bold flex items-center gap-1.5">
+                                          {ev.symbol}
+                                          <span
+                                            className={`text-[9px] px-1.5 py-0.2 rounded font-semibold ${
+                                              ev.side === "BUY"
+                                                ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+                                                : "bg-rose-500/12 text-rose-600 dark:text-rose-400"
+                                            }`}
+                                          >
+                                            {ev.side}
+                                          </span>
+                                        </span>
+                                        <span
+                                          className={`font-mono font-semibold text-[11px] ${
+                                            ev.shouldCaptureProfit
+                                              ? "text-emerald-600 dark:text-emerald-400"
+                                              : ev.peakProgressPct > 0
+                                              ? "text-blue-600 dark:text-sky-400"
+                                              : "text-[var(--text-muted)]"
+                                          }`}
+                                        >
+                                          {ev.peakProgressPct > 0 ? `${ev.peakProgressPct.toFixed(1)}%` : "0.0%"} / {portfolioSplit.earlyProfitCapturePct}%
+                                        </span>
+                                      </div>
+                                      <div className="relative w-full h-1.5 rounded-full bg-slate-500/15 overflow-hidden mt-1.5">
+                                        <div
+                                          className={`h-full rounded-full transition-all duration-300 ${
+                                            ev.shouldCaptureProfit ? "bg-emerald-500" : "bg-blue-500"
+                                          }`}
+                                          style={{ width: `${barFill}%` }}
+                                        />
+                                        {feeMarkerLeft !== null && (
+                                          <div
+                                            title={`Fee-Breakeven threshold: ${ev.feeBreakevenPct.toFixed(1)}% of TP`}
+                                            className="absolute top-0 bottom-0 w-0.5 bg-amber-400"
+                                            style={{ left: `${feeMarkerLeft}%` }}
+                                          />
+                                        )}
+                                      </div>
+                                      <div className="flex items-center justify-between text-[10px] text-[var(--text-subtle)] mt-1">
+                                        <span>
+                                          {ev.feeBreakevenPct > 0
+                                            ? `Fee-BE ${ev.feeBreakevenPct.toFixed(1)}%`
+                                            : "Net P&L"}
+                                        </span>
+                                        <span
+                                          className={`font-mono font-semibold ${
+                                            ev.unrealisedPnl >= 0
+                                              ? "text-emerald-600 dark:text-emerald-400"
+                                              : "text-rose-600 dark:text-rose-400"
+                                          }`}
+                                        >
+                                          {ev.unrealisedPnl >= 0 ? "+" : ""}
+                                          {fmtUsd(ev.unrealisedPnl)}
+                                        </span>
+                                      </div>
                                     </div>
-                                    <div className="w-full h-1.5 rounded-full bg-slate-500/15 overflow-hidden mt-1.5">
-                                      <div
-                                        className={`h-full rounded-full transition-all duration-300 ${
-                                          ev.shouldCaptureProfit ? "bg-emerald-500" : "bg-blue-500"
-                                        }`}
-                                        style={{ width: `${barFill}%` }}
-                                      />
-                                    </div>
-                                    <div className="flex items-center justify-between text-[10px] text-[var(--text-subtle)] mt-1">
-                                      <span>{ev.side}</span>
-                                      <span
-                                        className={`font-mono ${
-                                          ev.unrealisedPnl >= 0
-                                            ? "text-emerald-600 dark:text-emerald-400"
-                                            : "text-rose-600 dark:text-rose-400"
-                                        }`}
+                                    <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--border-subtle)]/70">
+                                      <TactileButton
+                                        onClick={() => moveBreakeven(pos)}
+                                        disabled={beBusy || closeBusy || !canMoveBe}
+                                        data-tip={
+                                          canMoveBe
+                                            ? "Move Stop Loss to Fee-Safe Break Even now before hitting the target %"
+                                            : "Available once trade moves into profit past entry"
+                                        }
+                                        className="flex-1 h-6 px-2 rounded-lg glass-pill text-[10px] font-semibold text-blue-600 dark:text-sky-300 disabled:opacity-40 cursor-pointer"
                                       >
-                                        {ev.unrealisedPnl >= 0 ? "+" : ""}
-                                        {fmtUsd(ev.unrealisedPnl)}
-                                      </span>
+                                        {beBusy ? "Moving..." : "Break Even"}
+                                      </TactileButton>
+                                      <TactileButton
+                                        onClick={() => closePosition(pos)}
+                                        disabled={closeBusy || beBusy}
+                                        data-tip="Close this trade immediately at market before waiting for the target %"
+                                        className="flex-1 h-6 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[10px] font-semibold disabled:opacity-40 cursor-pointer"
+                                      >
+                                        {closeBusy ? "Closing..." : "Close"}
+                                      </TactileButton>
                                     </div>
                                   </div>
                                 );
@@ -3876,7 +3974,7 @@ export default function BotControlCenter({
                                     <span className="text-emerald-500">{p.takeProfit || "—"}</span>
                                   </td>
                                   <td className="px-4 py-3.5 text-right text-[11px]">
-                                    <span
+                                    <div
                                       className={
                                         ev.peakProgressPct >= portfolioSplit.earlyProfitCapturePct
                                           ? "text-emerald-600 dark:text-emerald-400 font-bold"
@@ -3884,7 +3982,12 @@ export default function BotControlCenter({
                                       }
                                     >
                                       {ev.peakProgressPct > 0 ? `${ev.peakProgressPct.toFixed(1)}%` : "0.0%"} / {portfolioSplit.earlyProfitCapturePct}%
-                                    </span>
+                                    </div>
+                                    {ev.feeBreakevenPct > 0 && (
+                                      <div className="text-[10px] text-[var(--text-subtle)]">
+                                        Fee-BE {ev.feeBreakevenPct.toFixed(1)}%
+                                      </div>
+                                    )}
                                   </td>
                                   <td
                                     className={`px-4 py-3.5 text-right font-bold ${
