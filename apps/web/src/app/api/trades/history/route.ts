@@ -203,7 +203,7 @@ export async function GET() {
       return originBySymbol.get(sym);
     };
 
-    let iqLiveAuthoritative = false;
+    let liveBrokerAuthoritative = false;
 
     // 1. Live active broker OPEN & CLOSED trades
     if (resolved.connected && resolved.creds && resolved.brokerType === "BYBIT") {
@@ -216,6 +216,7 @@ export async function GET() {
             resolved.creds
           ).catch(() => ({ data: { retCode: -1, result: { list: [] } } })),
         ]);
+        liveBrokerAuthoritative = true;
 
         // Live OPEN positions on Bybit
         for (const p of acct.positions || []) {
@@ -283,7 +284,7 @@ export async function GET() {
         }
       } catch {}
     } else if (resolved.connected && resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
-      iqLiveAuthoritative = true;
+      liveBrokerAuthoritative = true;
       const iqEnv = resolved.iqOptionEnv || "DEMO";
       const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, iqEnv).catch(() => null);
       const iqClosed = await fetchIqOptionClosedHistory(
@@ -345,7 +346,7 @@ export async function GET() {
 
     // 2. Append persisted DB trade_history rows ONLY when live broker ledger isn't authoritative
     //    (prevents stale DB "OPEN" $0.00 rows from shadowing real broker positions & closed trades)
-    if (!iqLiveAuthoritative) {
+    if (!liveBrokerAuthoritative) {
       for (const h of historyRows) {
         const sym = String(h.symbol || "").toUpperCase();
         const side = String(h.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";

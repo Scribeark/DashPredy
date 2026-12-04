@@ -2,8 +2,8 @@ name: DashPredy 24/7 Cloud Auto-Trading Bot
 
 on:
   schedule:
-    # Runs continuously 24/7 in the cloud every 5 minutes (even when your Mac is off)
-    - cron: "*/5 * * * *"
+    # Runs continuously 24/7 in the cloud every 1 minute (even when your Mac is off)
+    - cron: "* * * * *"
   workflow_dispatch:
 
 concurrency:

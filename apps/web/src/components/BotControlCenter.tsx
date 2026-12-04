@@ -104,7 +104,7 @@ type NavSection =
 type BotState = "active" | "monitor" | "paused";
 type BotDispatchMode = "inherit" | "auto" | "approve" | "notify_only";
 type WatchlistRoutingMode = "inherit" | "auto" | "approve" | "muted";
-type BotsSubTab = "bots" | "library" | "builder";
+type BotsSubTab = "bots" | "open_orders" | "library" | "builder";
 
 interface Props {
   initialEmail: string;
@@ -126,6 +126,18 @@ interface BybitPosition {
   takeProfit: number;
   unrealisedPnl: number;
   leverage: string;
+  origin?: string;
+  strategyName?: string;
+}
+
+interface DailyBrokerStats {
+  winUsd: number;
+  lossUsd: number;
+  netUsd: number;
+  winCount: number;
+  lossCount: number;
+  totalClosed: number;
+  winRatePct: number;
 }
 
 interface BrokerSnapshot {
@@ -142,6 +154,7 @@ interface BrokerSnapshot {
   usdtBalance?: number;
   unrealisedPnl?: number;
   dailyRealizedPnl?: number;
+  dailyStats?: DailyBrokerStats;
   latencyMs?: number;
   positions?: BybitPosition[];
   message?: string;
@@ -1016,16 +1029,171 @@ export default function BotControlCenter({
     next: UserSettingsState,
     customBlob?: Record<string, unknown>
   ) => {
+    const botBlob = customBlob || buildBotStatesBlob(bots);
     const payload: Record<string, unknown> = {
       ...next,
-      bot_states: customBlob || buildBotStatesBlob(bots),
+      bot_states: botBlob,
     };
-    await fetch("/api/settings", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
+    const activeAccId = broker?.accountId || accounts.find((a) => a.is_active)?.id;
+    await Promise.all([
+      fetch("/api/settings", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }),
+      activeAccId
+        ? fetch("/api/accounts", {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              id: activeAccId,
+              brokerConfig: {
+                bot_submission_mode: next.bot_submission_mode,
+                bot_states: botBlob,
+              },
+            }),
+          }).catch(() => {})
+        : Promise.resolve(),
+    ]);
   };
+
+  // Per-brokerage isolated controls: load that specific broker's saved bot states, limits, 3% split & mode when switching brokers
+  const loadedBrokerCfgIdRef = useRef<string>("");
+  useEffect(() => {
+    const activeRow =
+      accounts.find((a) => a.id === broker?.accountId) || accounts.find((a) => a.is_active);
+    if (!activeRow?.id || loadedBrokerCfgIdRef.current === activeRow.id) return;
+    loadedBrokerCfgIdRef.current = activeRow.id;
+
+    const sm = activeRow.symbol_map;
+    const cfg =
+      sm && typeof sm === "object" && sm._brokerConfig && typeof sm._brokerConfig === "object"
+        ? (sm._brokerConfig as Record<string, unknown>)
+        : null;
+    if (!cfg) return;
+
+    if (typeof cfg.bot_submission_mode === "string") {
+      setSettings((prev) => ({
+        ...prev,
+        bot_submission_mode: cfg.bot_submission_mode as UserSettingsState["bot_submission_mode"],
+      }));
+    }
+    const bs =
+      cfg.bot_states && typeof cfg.bot_states === "object"
+        ? (cfg.bot_states as Record<string, unknown>)
+        : null;
+    if (bs) {
+      if (Array.isArray(bs._enabledStrategies) && bs._enabledStrategies.length > 0) {
+        setEnabledStrategies(bs._enabledStrategies.map(String));
+      }
+      if (bs._portfolioSplit && typeof bs._portfolioSplit === "object") {
+        setPortfolioSplit(normalizePortfolioSplitConfig(bs._portfolioSplit));
+      }
+      if (bs._botLimits && typeof bs._botLimits === "object") {
+        setBotLimits(normalizeBotLimitsConfig(bs._botLimits));
+      }
+      setBots((prev) =>
+        prev.map((b) => {
+          const saved = bs[b.id] as { state?: BotState; dispatchMode?: BotDispatchMode } | undefined;
+          return saved
+            ? {
+                ...b,
+                state: saved.state || b.state,
+                dispatchMode: saved.dispatchMode || "inherit",
+              }
+            : b;
+        })
+      );
+    }
+  }, [accounts, broker?.accountId]);
+
+  // Lightning-fast (~100ms) real-time WebSocket mark-price & floating P&L stream for open crypto positions
+  const openCryptoSymbolsKey = useMemo(() => {
+    const syms = Array.from(
+      new Set(
+        (broker?.positions || [])
+          .map((p) => p.symbol.toUpperCase())
+          .filter((s) => s.endsWith("USDT"))
+      )
+    ).sort();
+    return syms.join(",");
+  }, [broker?.positions]);
+
+  useEffect(() => {
+    if (!openCryptoSymbolsKey) return;
+    const syms = openCryptoSymbolsKey.split(",").filter(Boolean);
+    if (!syms.length) return;
+
+    let ws: WebSocket | null = null;
+    let alive = true;
+    let lastPaintMs = 0;
+    const latestPriceMap = new Map<string, number>();
+
+    try {
+      ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
+      ws.onopen = () => {
+        if (!alive || !ws || ws.readyState !== WebSocket.OPEN) return;
+        ws.send(
+          JSON.stringify({
+            op: "subscribe",
+            args: syms.map((s) => `tickers.${s}`),
+          })
+        );
+      };
+      ws.onmessage = (evt) => {
+        if (!alive) return;
+        try {
+          const msg = JSON.parse(String(evt.data || "{}"));
+          const topic = String(msg?.topic || "");
+          if (!topic.startsWith("tickers.")) return;
+          const sym = topic.slice(8).toUpperCase();
+          const mark = Number(msg?.data?.markPrice || msg?.data?.lastPrice || 0);
+          if (!Number.isFinite(mark) || mark <= 0) return;
+          latestPriceMap.set(sym, mark);
+
+          // Paint at up to ~10 Hz (~100ms) for smooth real-time P&L ticking
+          const now = Date.now();
+          if (now - lastPaintMs < 100) return;
+          lastPaintMs = now;
+
+          setBroker((prev) => {
+            if (!prev || !prev.positions?.length) return prev;
+            let changed = false;
+            let pnlDeltaTotal = 0;
+            const nextPositions = prev.positions.map((pos) => {
+              const livePx = latestPriceMap.get(pos.symbol.toUpperCase());
+              if (!livePx || livePx === pos.markPrice) return pos;
+              changed = true;
+              const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
+              const nextPnl = Number((diff * pos.size).toFixed(2));
+              pnlDeltaTotal += nextPnl - pos.unrealisedPnl;
+              return {
+                ...pos,
+                markPrice: livePx,
+                unrealisedPnl: nextPnl,
+              };
+            });
+            if (!changed) return prev;
+            const nextUnrealised = Number(((prev.unrealisedPnl || 0) + pnlDeltaTotal).toFixed(2));
+            const nextEquity = Number(((prev.totalEquity || 0) + pnlDeltaTotal).toFixed(2));
+            return {
+              ...prev,
+              positions: nextPositions,
+              unrealisedPnl: nextUnrealised,
+              totalEquity: nextEquity,
+            };
+          });
+        } catch {}
+      };
+    } catch {}
+
+    return () => {
+      alive = false;
+      try {
+        ws?.close();
+      } catch {}
+    };
+  }, [openCryptoSymbolsKey]);
 
   const updateBotConfig = async (id: string, patch: Partial<ManagedBot>) => {
     const nextBots = bots.map((b) => (b.id === id ? { ...b, ...patch } : b));
@@ -2246,6 +2414,95 @@ export default function BotControlCenter({
                 </button>
               </div>
 
+              {/* Per-Brokerage Daily Performance Row (Daily Wins $, Daily Losses $, Daily Net Win/Loss) */}
+              {(() => {
+                const ds = broker?.dailyStats;
+                const winUsd = ds?.winUsd || 0;
+                const lossUsd = ds?.lossUsd || 0;
+                const netUsd = ds?.netUsd || 0;
+                const winCount = ds?.winCount || 0;
+                const lossCount = ds?.lossCount || 0;
+                const winRatePct = ds?.winRatePct || 0;
+                const brokerClean = isConnected
+                  ? formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
+                  : "No broker active";
+                return (
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    <div
+                      className="glass-panel rounded-2xl p-5"
+                      data-tip={`Total realized profit from today's winning trades on ${brokerClean}`}
+                    >
+                      <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                        <span>Daily Wins</span>
+                        <span className="font-mono text-[11px] text-emerald-600 dark:text-emerald-400">
+                          {winCount} win{winCount === 1 ? "" : "s"}
+                        </span>
+                      </div>
+                      <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {isConnected
+                          ? settings.hide_balances
+                            ? "••••"
+                            : `+$${winUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : "—"}
+                      </div>
+                      <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
+                        {brokerClean} · Today
+                      </div>
+                    </div>
+
+                    <div
+                      className="glass-panel rounded-2xl p-5"
+                      data-tip={`Total realized loss from today's losing trades on ${brokerClean}`}
+                    >
+                      <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                        <span>Daily Losses</span>
+                        <span className="font-mono text-[11px] text-rose-600 dark:text-rose-400">
+                          {lossCount} loss{lossCount === 1 ? "" : "es"}
+                        </span>
+                      </div>
+                      <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums text-rose-600 dark:text-rose-400">
+                        {isConnected
+                          ? settings.hide_balances
+                            ? "••••"
+                            : `-$${lossUsd.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : "—"}
+                      </div>
+                      <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
+                        {brokerClean} · Today
+                      </div>
+                    </div>
+
+                    <div
+                      className="glass-panel rounded-2xl p-5"
+                      data-tip={`Net daily realized Win / Loss P&L and Win Rate strictly for ${brokerClean}`}
+                    >
+                      <div className="flex items-center justify-between text-xs text-[var(--text-muted)]">
+                        <span>Daily Win / Loss</span>
+                        <span className="font-mono text-[11px] text-[var(--text-subtle)]">
+                          {winCount}W / {lossCount}L ({winRatePct}%)
+                        </span>
+                      </div>
+                      <div
+                        className={`text-2xl font-mono font-bold mt-1.5 tabular-nums ${
+                          netUsd >= 0
+                            ? "text-emerald-600 dark:text-emerald-400"
+                            : "text-rose-600 dark:text-rose-400"
+                        }`}
+                      >
+                        {isConnected
+                          ? settings.hide_balances
+                            ? "••••"
+                            : `${netUsd >= 0 ? "+" : "-"}$${Math.abs(netUsd).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+                          : "—"}
+                      </div>
+                      <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
+                        {brokerClean} · Net Realized Today
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Pending Signal Approvals (Editable SL/TP/Qty before execution) */}
               <section className="glass-panel rounded-2xl p-5 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2585,7 +2842,7 @@ export default function BotControlCenter({
                 <div className="w-full pt-2 mt-1 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
                   <span className="inline-flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-                    <strong>24/7 Cloud Bot Active</strong> (runs every 5m online even when your laptop is off + every 60s while open)
+                    <strong>24/7 Cloud Bot Active</strong> (runs every 1m online even when your laptop is off + every 60s while open)
                   </span>
                   <span className="font-mono">
                     {lastBotTick
@@ -2990,6 +3247,15 @@ export default function BotControlCenter({
                   onChange={(v) => setBotsTab(v as BotsSubTab)}
                   options={[
                     { value: "bots", label: "Active Bots", badge: `${activeBotsCount}` },
+                    {
+                      value: "open_orders",
+                      label: "Bot Open Orders",
+                      badge: `${
+                        (broker?.positions || []).filter(
+                          (p) => p.origin === "TRADING_BOT" || p.origin === "AI"
+                        ).length
+                      }`,
+                    },
                     { value: "library", label: "Strategy Library", badge: `${STRATEGY_CATALOG.length}` },
                     { value: "builder", label: "Custom Strategy Rules", badge: `${customStrategies.length}` },
                   ]}
@@ -3454,6 +3720,165 @@ export default function BotControlCenter({
                   </div>
                 </div>
               )}
+
+              {/* SUB-TAB A2: BOT OPEN ORDERS (Live Open Positions Created by Trading Bots on Active Broker) */}
+              {botsTab === "open_orders" && (() => {
+                const botPositions = (broker?.positions || []).filter(
+                  (p) => p.origin === "TRADING_BOT" || p.origin === "AI"
+                );
+                const botFloatingPnl = botPositions.reduce(
+                  (acc, p) => acc + (p.unrealisedPnl || 0),
+                  0
+                );
+                const brokerClean = isConnected
+                  ? formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
+                  : "No active broker";
+                return (
+                  <section className="glass-panel rounded-2xl overflow-hidden">
+                    <div className="px-5 py-4 border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-3">
+                      <div>
+                        <h3 className="text-sm font-bold flex items-center gap-2">
+                          <Bot className="w-4 h-4 text-blue-500" />
+                          Bot Open Orders ({botPositions.length})
+                          <span className="text-[11px] font-mono font-medium px-2 py-0.5 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-700 dark:text-sky-300">
+                            {brokerClean}
+                          </span>
+                        </h3>
+                        <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                          Live open positions automatically opened by your Trading Bots on {brokerClean}.
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        <span
+                          className={`text-xs font-mono font-bold ${
+                            botFloatingPnl >= 0
+                              ? "text-emerald-600 dark:text-emerald-400"
+                              : "text-rose-600 dark:text-rose-400"
+                          }`}
+                        >
+                          Bot Floating P&amp;L: {botFloatingPnl >= 0 ? "+" : "-"}$
+                          {Math.abs(botFloatingPnl).toFixed(2)}
+                        </span>
+                        <TactileButton
+                          onClick={() => syncBroker(false)}
+                          className="text-xs font-semibold text-blue-600 dark:text-sky-400 cursor-pointer inline-flex items-center gap-1"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${syncing ? "animate-spin" : ""}`} />
+                          Refresh
+                        </TactileButton>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs font-mono tabular-nums">
+                        <thead className="text-[10px] uppercase text-[var(--text-subtle)] border-b border-[var(--border)]">
+                          <tr>
+                            <th className="text-left px-5 py-3 font-sans">Symbol / Strategy</th>
+                            <th className="text-left px-4 py-3 font-sans">Side</th>
+                            <th className="text-right px-4 py-3 font-sans">Qty</th>
+                            <th className="text-right px-4 py-3 font-sans">Entry</th>
+                            <th className="text-right px-4 py-3 font-sans">Live Mark</th>
+                            <th className="text-right px-4 py-3 font-sans">Stop Loss / Take Profit</th>
+                            <th className="text-right px-4 py-3 font-sans">Peak TP Progress</th>
+                            <th className="text-right px-4 py-3 font-sans">Floating P&amp;L</th>
+                            <th className="text-right px-5 py-3 font-sans">Actions</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]">
+                          {botPositions.length === 0 ? (
+                            <tr>
+                              <td
+                                colSpan={9}
+                                className="px-5 py-10 text-center font-sans text-xs text-[var(--text-muted)]"
+                              >
+                                No live bot-opened positions currently open on {brokerClean}.
+                              </td>
+                            </tr>
+                          ) : (
+                            botPositions.map((p, idx) => {
+                              const ev = evaluatePeakProfitCapture(
+                                p,
+                                portfolioSplit,
+                                undefined,
+                                settings.default_rr || 2.5
+                              );
+                              return (
+                                <tr
+                                  key={p.id || `${p.symbol}-${p.side}-${p.entryPrice}-${idx}`}
+                                  className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors"
+                                >
+                                  <td className="px-5 py-3.5">
+                                    <div className="font-bold">{p.symbol}</div>
+                                    <div className="text-[10px] font-sans text-[var(--text-muted)] truncate max-w-[190px]">
+                                      {p.strategyName || "Trading Bot"}
+                                    </div>
+                                  </td>
+                                  <td className="px-4 py-3.5">
+                                    <span
+                                      className={`font-bold ${
+                                        p.side === "BUY"
+                                          ? "text-emerald-600 dark:text-emerald-400"
+                                          : "text-rose-600 dark:text-rose-400"
+                                      }`}
+                                    >
+                                      {p.side}
+                                    </span>
+                                  </td>
+                                  <td className="px-4 py-3.5 text-right">{p.size}</td>
+                                  <td className="px-4 py-3.5 text-right">{p.entryPrice}</td>
+                                  <td className="px-4 py-3.5 text-right">{p.markPrice}</td>
+                                  <td className="px-4 py-3.5 text-right text-[11px]">
+                                    <span className="text-rose-500">{p.stopLoss || "—"}</span>
+                                    <span className="text-[var(--text-subtle)]"> / </span>
+                                    <span className="text-emerald-500">{p.takeProfit || "—"}</span>
+                                  </td>
+                                  <td className="px-4 py-3.5 text-right text-[11px]">
+                                    <span
+                                      className={
+                                        ev.peakProgressPct >= portfolioSplit.earlyProfitCapturePct
+                                          ? "text-emerald-600 dark:text-emerald-400 font-bold"
+                                          : "text-[var(--text-muted)]"
+                                      }
+                                    >
+                                      {ev.peakProgressPct > 0 ? `${ev.peakProgressPct.toFixed(1)}%` : "0.0%"} / {portfolioSplit.earlyProfitCapturePct}%
+                                    </span>
+                                  </td>
+                                  <td
+                                    className={`px-4 py-3.5 text-right font-bold ${
+                                      p.unrealisedPnl >= 0
+                                        ? "text-emerald-600 dark:text-emerald-400"
+                                        : "text-rose-600 dark:text-rose-400"
+                                    }`}
+                                  >
+                                    {p.unrealisedPnl >= 0 ? "+" : "-"}$
+                                    {Math.abs(p.unrealisedPnl).toFixed(2)}
+                                  </td>
+                                  <td className="px-5 py-3.5 text-right">
+                                    <div className="inline-flex items-center gap-1.5 font-sans">
+                                      <TactileButton
+                                        onClick={() => moveBreakeven(p)}
+                                        className="h-7 px-2.5 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        BE
+                                      </TactileButton>
+                                      <TactileButton
+                                        onClick={() => closePosition(p)}
+                                        className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Close
+                                      </TactileButton>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })
+                          )}
+                        </tbody>
+                      </table>
+                    </div>
+                  </section>
+                );
+              })()}
 
               {/* SUB-TAB B: FULL 18-STRATEGY LIBRARY (All Visible & Switchable!) */}
               {botsTab === "library" && (

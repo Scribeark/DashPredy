@@ -149,17 +149,34 @@ export async function PATCH(req: NextRequest) {
   if (body.maxRiskUsdCap != null) patch.max_risk_usd_cap = Number(body.maxRiskUsdCap);
   if (body.symbolMap != null) patch.symbol_map = body.symbolMap;
 
-  if (body.dailyDrawdown && typeof body.dailyDrawdown === "object") {
+  if (
+    (body.dailyDrawdown && typeof body.dailyDrawdown === "object") ||
+    (body.brokerConfig && typeof body.brokerConfig === "object")
+  ) {
     const { data: existing } = await supabase
       .from("broker_accounts")
       .select("symbol_map")
       .eq("id", id)
       .eq("user_id", user.id)
       .maybeSingle();
-    patch.symbol_map = mergeBrokerDrawdownIntoSymbolMap(
-      existing?.symbol_map,
-      body.dailyDrawdown
-    );
+    let nextMap: Record<string, unknown> =
+      existing?.symbol_map && typeof existing.symbol_map === "object"
+        ? { ...(existing.symbol_map as Record<string, unknown>) }
+        : {};
+    if (body.dailyDrawdown && typeof body.dailyDrawdown === "object") {
+      nextMap = mergeBrokerDrawdownIntoSymbolMap(nextMap, body.dailyDrawdown);
+    }
+    if (body.brokerConfig && typeof body.brokerConfig === "object") {
+      const prevCfg =
+        nextMap._brokerConfig && typeof nextMap._brokerConfig === "object"
+          ? (nextMap._brokerConfig as Record<string, unknown>)
+          : {};
+      nextMap._brokerConfig = {
+        ...prevCfg,
+        ...(body.brokerConfig as Record<string, unknown>),
+      };
+    }
+    patch.symbol_map = nextMap;
   }
 
   const { data, error } = await supabase

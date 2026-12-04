@@ -181,7 +181,25 @@ async function runTickForUser(
   const activeBroker = brokerRows?.[0] || null;
   const founder = isFounderEmail(email);
 
-  const botStates = (settings?.bot_states || {}) as Record<string, unknown>;
+  // Per-brokerage isolated controls (within the single signed-in account):
+  // overlay activeBroker.symbol_map._brokerConfig on top of user_settings defaults
+  const brokerSymbolMap =
+    activeBroker?.symbol_map && typeof activeBroker.symbol_map === "object"
+      ? (activeBroker.symbol_map as Record<string, unknown>)
+      : {};
+  const brokerCfg =
+    brokerSymbolMap._brokerConfig && typeof brokerSymbolMap._brokerConfig === "object"
+      ? (brokerSymbolMap._brokerConfig as Record<string, unknown>)
+      : {};
+  const brokerBotBlob =
+    brokerCfg.bot_states && typeof brokerCfg.bot_states === "object"
+      ? (brokerCfg.bot_states as Record<string, unknown>)
+      : {};
+
+  const botStates: Record<string, unknown> = {
+    ...((settings?.bot_states || {}) as Record<string, unknown>),
+    ...brokerBotBlob,
+  };
   const portfolioSplit: PortfolioSplitConfig = normalizePortfolioSplitConfig(
     botStates._portfolioSplit
   );
@@ -195,7 +213,10 @@ async function runTickForUser(
     }
   }
 
-  const globalMode: string = settings?.bot_submission_mode || "approve";
+  const globalMode: string =
+    typeof brokerCfg.bot_submission_mode === "string"
+      ? brokerCfg.bot_submission_mode
+      : settings?.bot_submission_mode || "approve";
   report.mode = globalMode;
 
   // Check if user has any auto-trade intent (either global auto, or at least 1 pair set to auto, or approve)
