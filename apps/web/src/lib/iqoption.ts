@@ -744,6 +744,16 @@ function resolveAllowedLeverage(
   return Math.max(minLev, Math.min(maxLev, Math.round(requestedLeverage)));
 }
 
+const iqAssetsCache = new Map<string, { assets: Record<string, unknown>[]; expiresAt: number }>();
+const iqInstrumentCache = new Map<string, { res: Record<string, unknown>; expiresAt: number }>();
+
+function countDecimals(step: number): number {
+  const s = step.toString();
+  if (s.includes("e-")) return Number(s.split("e-")[1]) || 0;
+  const idx = s.indexOf(".");
+  return idx >= 0 ? s.length - idx - 1 : 0;
+}
+
 /**
  * Places a live Forex, Crypto, or CFD market order on IQ Option using exact broker
  * instrument specs (`list_assets` -> `get_instruments` -> `place_market_order`).
@@ -788,10 +798,20 @@ export async function openIqOptionOrder(params: {
 
   try {
     const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
-    const assetsRes = await callIqOptionMcpTool(gateway, token, "list_assets", {
-      only_enabled: true,
-    });
-    const assets = (assetsRes.assets as Record<string, unknown>[]) || [];
+    const assetsCacheKey = `${gateway}:${token.trim().slice(0, 8)}`;
+    const cachedAssets = iqAssetsCache.get(assetsCacheKey);
+    let assets: Record<string, unknown>[];
+    if (cachedAssets && cachedAssets.expiresAt > Date.now()) {
+      assets = cachedAssets.assets;
+    } else {
+      const assetsRes = await callIqOptionMcpTool(gateway, token, "list_assets", {
+        only_enabled: true,
+      });
+      assets = (assetsRes.assets as Record<string, unknown>[]) || [];
+      if (assets.length > 0) {
+        iqAssetsCache.set(assetsCacheKey, { assets, expiresAt: Date.now() + 10 * 60 * 1000 });
+      }
+    }
     const matchedAsset = matchIqOptionAsset(assets, symbol, gateway);
 
     const assetId = Number(matchedAsset?.asset_id || matchedAsset?.active_id || matchedAsset?.id || 0);
@@ -802,9 +822,17 @@ export async function openIqOptionOrder(params: {
       return { ok: false, error: `${symbol} market is currently closed on IQ Option.` };
     }
 
-    const instRes = await callIqOptionMcpTool(gateway, token, "get_instruments", {
-      asset_id: assetId,
-    });
+    const instCacheKey = `${gateway}:${assetId}`;
+    const cachedInst = iqInstrumentCache.get(instCacheKey);
+    let instRes: Record<string, unknown>;
+    if (cachedInst && cachedInst.expiresAt > Date.now()) {
+      instRes = cachedInst.res;
+    } else {
+      instRes = await callIqOptionMcpTool(gateway, token, "get_instruments", {
+        asset_id: assetId,
+      });
+      iqInstrumentCache.set(instCacheKey, { res: instRes, expiresAt: Date.now() + 10 * 60 * 1000 });
+    }
     const instruments = (instRes.instruments as Record<string, unknown>[]) || [];
     const inst = instruments[0];
     const instrumentId = String(inst?.instrument_id || inst?.id || "");
@@ -812,9 +840,9 @@ export async function openIqOptionOrder(params: {
       return { ok: false, error: `No tradable instrument returned for ${symbol}.` };
     }
 
-    const minQty = Number(inst?.min_quantity ?? matchedAsset.min_quantity ?? 0.001);
-    const qtyStep = Number(inst?.quantity_step ?? matchedAsset.quantity_step ?? 0.001);
-    const maxQty = Number(inst?.max_quantity ?? 50);
+    const minQty = Math.max(0.0001, Number(inst?.min_quantity ?? matchedAsset.min_quantity ?? 0.001));
+    const qtyStep = Math.max(0.0001, Number(inst?.quantity_step ?? matchedAsset.quantity_step ?? minQty));
+    const maxQty = Number(inst?.max_quantity ?? Math.max(minQty * 1000, 100000));
     const lotSize = Number(inst?.lot_size ?? (gateway === "marginal-forex" ? 100000 : 1));
     const leverage = resolveAllowedLeverage(instRes, matchedAsset, accountEquityUsd, requestedLeverage);
 
@@ -826,32 +854,37 @@ export async function openIqOptionOrder(params: {
       rawLots = riskUsd / Math.max(0.5, slPips * pipValuePerLotUsd);
     } else {
       // Crypto / CFD: 1 lot = lotSize units of base asset
-      const riskPerLotUsd = Math.max(0.01, priceDist * lotSize);
+      const riskPerLotUsd = Math.max(0.0001, priceDist * lotSize);
       rawLots = riskUsd / riskPerLotUsd;
     }
 
     // Cap notional margin usage to safe fraction of equity (<= 25% free margin per order)
-    const unitNotional = Math.max(0.01, entryPrice * lotSize);
+    const unitNotional = Math.max(0.0001, entryPrice * lotSize);
     const maxMarginLots = (accountEquityUsd * 0.25 * leverage) / unitNotional;
-    const stepped = Math.floor(Math.min(rawLots, maxMarginLots) / qtyStep) * qtyStep;
-    const lots = Number(Math.min(maxQty, Math.max(minQty, stepped)).toFixed(4));
+    const targetLots = Math.min(maxQty, Math.max(minQty, Math.min(rawLots, maxMarginLots)));
+    const minSteps = Math.ceil((minQty - 1e-12) / qtyStep);
+    const maxSteps = Math.max(minSteps, Math.floor((maxQty + 1e-12) / qtyStep));
+    const rawSteps = Math.floor((targetLots + 1e-12) / qtyStep);
+    const finalSteps = Math.min(maxSteps, Math.max(minSteps, rawSteps));
+    const stepDecimals = Math.min(6, countDecimals(qtyStep));
+    const lots = Number((finalSteps * qtyStep).toFixed(stepDecimals));
 
     const precision = Number(
       matchedAsset.price_precision ?? (gateway === "marginal-forex" ? (cleanSym.includes("JPY") ? 3 : 5) : 2)
     );
     const decimals = Math.min(5, Math.max(2, precision + (gateway === "marginal-forex" ? 1 : 0)));
     const stopLevels = (inst?.stop_levels as { stop_loss?: number; take_profit?: number } | undefined) || {};
-    const minSlGap = Number(stopLevels.stop_loss || 0);
-    const minTpGap = Number(stopLevels.take_profit || 0);
+    const minSlGap = Math.max(Number(stopLevels.stop_loss || 0) * 2.5, entryPrice * 0.003);
+    const minTpGap = Math.max(Number(stopLevels.take_profit || 0) * 2.5, entryPrice * 0.004);
 
     const adjSl =
       side === "BUY"
-        ? Math.min(slPrice, entryPrice - minSlGap * 1.5)
-        : Math.max(slPrice, entryPrice + minSlGap * 1.5);
+        ? Math.min(slPrice, entryPrice - minSlGap)
+        : Math.max(slPrice, entryPrice + minSlGap);
     const adjTp =
       side === "BUY"
-        ? Math.max(tpPrice, entryPrice + minTpGap * 1.5)
-        : Math.min(tpPrice, entryPrice - minTpGap * 1.5);
+        ? Math.max(tpPrice, entryPrice + minTpGap)
+        : Math.min(tpPrice, entryPrice - minTpGap);
 
     const slRounded = Number(adjSl.toFixed(decimals));
     const tpRounded = Number(adjTp.toFixed(decimals));
