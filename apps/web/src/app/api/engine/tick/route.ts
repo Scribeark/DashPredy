@@ -45,6 +45,13 @@ import {
   evaluateForexAiUniverse,
   FOREX_AI_PAIRS,
 } from "@/lib/forexAiEngine";
+import {
+  closeUniversalBrokerPositions,
+  executeUniversalBrokerOrder,
+  getBrokerAccountingStyle,
+  modifyUniversalBrokerStops,
+  syncUniversalBrokerAccount,
+} from "@/lib/universalBroker";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -1083,12 +1090,374 @@ async function runTickForUser(
     return report;
   }
 
+  // Universal Broker Cloud Engine: powers Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Kraken, Paper Sandbox, etc.
   if (!creds) {
-    report.skipped.push(
-      activeBroker
-        ? `Active broker ${activeBroker.label} (${activeBroker.broker_type}) is not a direct cloud Bybit connection.`
-        : "No active broker connected."
-    );
+    if (!activeBroker?.id) {
+      report.skipped.push("No active broker connected.");
+      return report;
+    }
+    try {
+      const uniBrokerTag = String(
+        activeBroker.provider_tag || activeBroker.broker_type || "PAPER"
+      ).toUpperCase();
+      const decGeneric = activeBroker.encrypted_credentials
+        ? decryptCredentials(activeBroker.encrypted_credentials)
+        : null;
+      const uniSnap = await syncUniversalBrokerAccount({
+        supabase: adminSb,
+        userId,
+        accountId: activeBroker.id,
+        brokerType: activeBroker.broker_type,
+        providerTag: uniBrokerTag,
+        environment: activeBroker.environment || "DEMO",
+        savedBalance: Number(activeBroker.balance || 0),
+        symbolMap: brokerSymbolMap,
+        creds: decGeneric,
+      });
+
+      const uniRolloverTz = String(settings?.rollover_tz || "UTC");
+      const uniDdProfile = extractBrokerDrawdown(activeBroker.symbol_map);
+      const uniDdEval = evaluateBrokerDailyDrawdown({
+        profile: uniDdProfile,
+        equity: uniSnap.totalEquity,
+        walletBalance: uniSnap.walletBalance,
+        dailyRealizedPnl: uniSnap.dailyRealizedPnl || 0,
+        unrealisedPnl: uniSnap.unrealisedPnl || 0,
+        rolloverTz: uniRolloverTz,
+      });
+      report.dailyLossUsd = uniDdEval.dailyLossUsd;
+      report.dailyLossPct = uniDdEval.dailyLossPct;
+
+      if (uniDdEval.autoReleased) {
+        const releasedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+          lockedTradingDay: null,
+          lockedAt: null,
+          lockedLossUsd: null,
+          lockedLossPct: null,
+        });
+        await adminSb
+          .from("broker_accounts")
+          .update({ symbol_map: releasedMap, updated_at: new Date().toISOString() })
+          .eq("id", activeBroker.id)
+          .eq("user_id", userId);
+      }
+
+      if (uniDdEval.isLockedToday) {
+        report.haltedByDailyDrawdown = true;
+        report.skipped.push(
+          `${activeBroker.label} daily drawdown limit hit (-$${uniDdEval.dailyLossUsd.toFixed(2)} / -${uniDdEval.dailyLossPct.toFixed(2)}%). Halted until next trading day (${uniDdEval.resetsInLabel}).`
+        );
+        if (uniDdProfile.lockedTradingDay !== uniDdEval.todayKey) {
+          const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+            lockedTradingDay: uniDdEval.todayKey,
+            lockedAt: new Date().toISOString(),
+            lockedLossUsd: uniDdEval.dailyLossUsd,
+            lockedLossPct: uniDdEval.dailyLossPct,
+          });
+          await adminSb
+            .from("broker_accounts")
+            .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
+            .eq("id", activeBroker.id)
+            .eq("user_id", userId);
+        }
+        return report;
+      }
+
+      const uniEquity = uniSnap.totalEquity > 0 ? uniSnap.totalEquity : uniSnap.walletBalance;
+      const uniAutoBeR = Number(settings?.auto_be_trigger_r ?? 1.5);
+      const uniTrailingOn = Boolean(settings?.trailing_sl_enabled);
+      const uniTrailingPct = Number(settings?.trailing_sl_pct ?? 0.8) / 100;
+      const uniRemainingOpen: MonitoredPosition[] = [];
+
+      // 1) Manage open positions across this broker: 30% Profit Capture (net of fees/spread), Auto-BE, Trailing SL
+      for (const p of uniSnap.positions || []) {
+        let closedEarly = false;
+        const sym = p.symbol.toUpperCase();
+        const monPos: MonitoredPosition = {
+          symbol: sym,
+          side: p.side,
+          size: p.size,
+          contractUnits: p.contractUnits,
+          entryPrice: p.entryPrice,
+          markPrice: p.markPrice,
+          unrealisedPnl: p.unrealisedPnl,
+          estFeeUsd: p.estFeeUsd,
+          stopLoss: p.stopLoss || 0,
+          takeProfit: p.takeProfit || 0,
+        };
+
+        if (portfolioSplit.enabled) {
+          const evalRes = evaluatePeakProfitCapture(
+            monPos,
+            portfolioSplit,
+            dbTpBySymbol.get(sym),
+            targetRR
+          );
+          if (evalRes.shouldCaptureProfit) {
+            const closed = await closeUniversalBrokerPositions({
+              supabase: adminSb,
+              userId,
+              accountId: activeBroker.id,
+              brokerType: uniBrokerTag,
+              positionId: p.id,
+              closeNote: evalRes.reason,
+            });
+            if (closed.closedCount > 0) {
+              closedEarly = true;
+              report.capturedProfits.push({
+                symbol: sym,
+                side: p.side,
+                pnlUsd: p.unrealisedPnl,
+                peakProgressPct: evalRes.peakProgressPct,
+              });
+              report.managedPositions.push(
+                `${sym}: captured +$${p.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
+              );
+            }
+          }
+        }
+
+        if (!closedEarly) {
+          uniRemainingOpen.push(monPos);
+          if (p.entryPrice > 0 && p.markPrice > 0 && p.stopLoss > 0) {
+            const slDist = Math.abs(p.entryPrice - p.stopLoss);
+            const profitMove = p.side === "BUY" ? p.markPrice - p.entryPrice : p.entryPrice - p.markPrice;
+            const rMult = slDist > 0 ? profitMove / slDist : 0;
+            const feeOffset =
+              p.estFeeUsd > 0 && p.contractUnits > 0 ? p.estFeeUsd / p.contractUnits : p.entryPrice * 0.0006;
+            const bePx = p.side === "BUY" ? p.entryPrice + feeOffset : p.entryPrice - feeOffset;
+            const alreadyBe = p.side === "BUY" ? p.stopLoss >= bePx : p.stopLoss <= bePx;
+            let bestSl = p.stopLoss;
+            if (uniAutoBeR > 0 && rMult >= uniAutoBeR && !alreadyBe) bestSl = bePx;
+            if (uniTrailingOn && rMult >= 1.0) {
+              const trail = p.side === "BUY" ? p.markPrice * (1 - uniTrailingPct) : p.markPrice * (1 + uniTrailingPct);
+              if (p.side === "BUY" ? trail > bestSl : trail < bestSl) bestSl = trail;
+            }
+            if (bestSl !== p.stopLoss) {
+              await modifyUniversalBrokerStops({
+                supabase: adminSb,
+                userId,
+                accountId: activeBroker.id,
+                positionId: p.id,
+                symbol: sym,
+                stopLoss: Number(bestSl.toFixed(5)),
+              });
+              report.managedPositions.push(`${sym}: updated SL to ${bestSl.toFixed(4)}`);
+            }
+          }
+        }
+      }
+
+      // 2) Scan universe appropriate to this broker's accounting / asset classes
+      const isCrossFxBroker = getBrokerAccountingStyle(activeBroker.broker_type, uniBrokerTag) === "CROSS_MARGIN_FX";
+      const uniCryptoBot = (botStates.crypto_momentum as { state?: string; dispatchMode?: string } | undefined) || {
+        state: "active",
+        dispatchMode: "inherit",
+      };
+      const uniGoldBot = (botStates.gold_fx_smc as { state?: string; dispatchMode?: string } | undefined) || {
+        state: "active",
+        dispatchMode: "inherit",
+      };
+      const uniRevBot = (botStates.mean_reversion_guard as { state?: string; dispatchMode?: string } | undefined) || {
+        state: "paused",
+        dispatchMode: "inherit",
+      };
+      const uniFxBot = (botStates.forex_ai_alpha as { state?: string; dispatchMode?: string } | undefined) || {
+        state: "active",
+        dispatchMode: "inherit",
+      };
+
+      const uniEnabledStrats =
+        Array.isArray(botStates._enabledStrategies) && botStates._enabledStrategies.length
+          ? botStates._enabledStrategies.map(String)
+          : STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id);
+
+      const uniUniverse: string[] = [];
+      if (uniCryptoBot.state !== "paused" || uniRevBot.state !== "paused") {
+        uniUniverse.push(
+          "BTCUSDT",
+          "ETHUSDT",
+          "SOLUSDT",
+          "BNBUSDT",
+          "XRPUSDT",
+          "ADAUSDT",
+          "AVAXUSDT",
+          "LINKUSDT",
+          "DOGEUSDT",
+          "LTCUSDT"
+        );
+      }
+      if (uniGoldBot.state !== "paused" || uniFxBot.state !== "paused") {
+        if (isCrossFxBroker) {
+          uniUniverse.push("XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "NAS100", "US30");
+        } else {
+          uniUniverse.push("XAUTUSDT");
+        }
+      }
+
+      const uniOpenSyms = new Set(uniRemainingOpen.map((p) => p.symbol));
+      const uniRecentSyms = new Set((recentApprovals || []).map((r) => String(r.symbol).toUpperCase()));
+      const filteredUniUniverse = Array.from(new Set(uniUniverse)).filter((s) => !uniOpenSyms.has(s));
+
+      let uniBtcBars: CandleBar[] = [];
+      const uniScanResults = await Promise.all(
+        filteredUniUniverse.map(async (sym) => {
+          try {
+            const { bars, source } = await fetchBrokerCandles(sym, "15", 130, "auto");
+            if (sym === "BTCUSDT" && bars.length > 0) uniBtcBars = bars;
+            if (bars.length < 35) return null;
+            return analyzeMarketWithStrategies(sym, source, bars, {
+              aiMode: "a_plus",
+              targetRR,
+              enabledStrategyIds: uniEnabledStrats,
+              customRules: (customRules || []) as CustomRuleInput[],
+            });
+          } catch {
+            return null;
+          }
+        })
+      );
+      report.scanned = filteredUniUniverse.length;
+      if (uniBtcBars.length === 0) {
+        try {
+          const { bars } = await fetchBrokerCandles("BTCUSDT", "15", 20, "auto");
+          uniBtcBars = bars;
+        } catch {}
+      }
+      const uniBtcShield = evaluateBtcLeaderShield(uniBtcBars);
+
+      const uniApproved = uniScanResults
+        .filter(
+          (s): s is NonNullable<typeof s> =>
+            s !== null &&
+            s.verdict === "APPROVED" &&
+            s.side !== "NEUTRAL" &&
+            !uniOpenSyms.has(s.symbol) &&
+            (options.forceExecuteSplit || !uniRecentSyms.has(s.symbol))
+        )
+        .sort((a, b) => b.aiConfidence - a.aiConfidence);
+
+      const uniMaxOpen = portfolioSplit.enabled
+        ? portfolioSplit.maxConcurrentSplits
+        : !botLimits.enforceMaxOpenPositions
+        ? Number.POSITIVE_INFINITY
+        : Number(settings?.max_open_positions ?? 4);
+      const uniSplitPlan = portfolioSplit.enabled
+        ? computeSplitBudgetPlan({
+            equity: uniEquity,
+            openPositions: uniRemainingOpen,
+            candidateCount: Math.max(1, uniApproved.length),
+            config: portfolioSplit,
+            maxOpenPositionsSetting: uniMaxOpen,
+            maxRiskUsdCapPerTrade: maxRiskUsdCap,
+          })
+        : null;
+      let uniRemainingPoolUsd = uniSplitPlan ? uniSplitPlan.remainingRiskUsd : Number.POSITIVE_INFINITY;
+      let uniOpenCount = uniRemainingOpen.length;
+      let uniCryptoBuyTick = 0;
+      let uniCryptoSellTick = 0;
+
+      for (const sig of uniApproved) {
+        if (uniOpenCount >= uniMaxOpen) break;
+        if (portfolioSplit.enabled && uniRemainingPoolUsd < 5) {
+          report.skipped.push(`Shared ${portfolioSplit.totalRiskPct}% risk pool fully allocated`);
+          break;
+        }
+
+        const isCrypto = sig.symbol.endsWith("USDT") && !sig.symbol.startsWith("XAU");
+        if (isCrypto && sig.symbol !== "BTCUSDT") {
+          if (uniBtcShield === "BULL_SHOCK" && sig.side === "SELL") {
+            report.skipped.push(`${sig.symbol}: BTC bullish impulse shield blocked counter-trend short`);
+            continue;
+          }
+          if (uniBtcShield === "BEAR_SHOCK" && sig.side === "BUY") {
+            report.skipped.push(`${sig.symbol}: BTC bearish flush shield blocked counter-trend long`);
+            continue;
+          }
+        }
+        if (isCrypto) {
+          if (sig.side === "BUY" && uniCryptoBuyTick >= 2) continue;
+          if (sig.side === "SELL" && uniCryptoSellTick >= 2) continue;
+          const sameSideOpen = uniRemainingOpen.filter(
+            (p) => p.symbol.endsWith("USDT") && !p.symbol.startsWith("XAU") && p.side === sig.side
+          ).length;
+          if (sameSideOpen >= 3) continue;
+        }
+
+        if (botLimits.enforceCorrelationGuard) {
+          const isFx = !sig.symbol.endsWith("USDT") && !sig.symbol.startsWith("XAU") && !sig.symbol.startsWith("XAG");
+          const check = isFx
+            ? checkFxCurrencyLegGuard(uniRemainingOpen, sig.symbol, sig.side as "BUY" | "SELL")
+            : checkCorrelationClusterGuard(uniRemainingOpen, sig.symbol, sig.side as "BUY" | "SELL");
+          if (!check.allowed) {
+            report.skipped.push(check.reason || `${sig.symbol}: correlation guard`);
+            continue;
+          }
+        }
+
+        const wl = wlMap.get(sig.symbol);
+        const effMode = wl?.routing_mode && wl.routing_mode !== "inherit" ? wl.routing_mode : globalMode;
+        if (effMode === "muted" || effMode === "notify_only") continue;
+
+        const slPx = wl?.custom_sl_price || sig.stopLoss;
+        const tpPx = wl?.custom_tp_price || sig.takeProfit;
+        const shouldExec =
+          botPermAllowed &&
+          (effMode === "auto" || (Boolean(options.forceExecuteSplit) && portfolioSplit.enabled));
+
+        if (shouldExec) {
+          const fallbackRisk = Math.min(
+            uniEquity * (Math.min(3, Math.max(0.1, Number(settings?.default_risk_pct || 0.5))) / 100),
+            maxRiskUsdCap
+          );
+          const perTradeRisk = portfolioSplit.enabled
+            ? uniSplitPlan && uniSplitPlan.perTradeRiskUsd >= 5
+              ? Math.min(uniSplitPlan.perTradeRiskUsd, uniRemainingPoolUsd, maxRiskUsdCap)
+              : 0
+            : fallbackRisk;
+          if (perTradeRisk < 5) break;
+
+          const placed = await executeUniversalBrokerOrder({
+            supabase: adminSb,
+            userId,
+            accountId: activeBroker.id,
+            accountLabel: activeBroker.label,
+            brokerType: uniBrokerTag,
+            symbol: sig.symbol,
+            side: sig.side as "BUY" | "SELL",
+            riskUsd: perTradeRisk,
+            entryPrice: sig.entry,
+            slPrice: slPx,
+            tpPrice: tpPx,
+            origin: "TRADING_BOT",
+            strategyName: sig.setup,
+            aiConfidence: sig.aiConfidence,
+            notes: sig.reason,
+          });
+          if (placed.ok) {
+            uniOpenCount++;
+            uniOpenSyms.add(sig.symbol);
+            uniRemainingPoolUsd = Math.max(0, uniRemainingPoolUsd - perTradeRisk);
+            if (isCrypto) {
+              if (sig.side === "BUY") uniCryptoBuyTick++;
+              else uniCryptoSellTick++;
+            }
+            report.executed.push({
+              symbol: sig.symbol,
+              side: sig.side,
+              qty: String(placed.qty || 0.01),
+              setup: sig.setup,
+              confidence: sig.aiConfidence,
+              riskUsd: Number(perTradeRisk.toFixed(2)),
+            });
+          }
+        }
+      }
+    } catch (err) {
+      report.skipped.push(
+        `${activeBroker.label} engine: ${err instanceof Error ? err.message : "sync error"}`
+      );
+    }
     return report;
   }
 

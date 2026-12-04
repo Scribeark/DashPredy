@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
+import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { bybitPost, getBybitInstrumentSpec, roundPriceToTick } from "@/lib/bybit";
 import {
   syncIqOptionAccount,
   updateIqOptionStopLoss,
   updateIqOptionTakeProfit,
 } from "@/lib/iqoption";
+import { modifyUniversalBrokerStops } from "@/lib/universalBroker";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -52,10 +54,33 @@ export async function POST(req: NextRequest) {
     }
 
     if (!resolved.creds) {
-      return NextResponse.json(
-        { ok: false, error: resolved.error || "Broker connection required." },
-        { status: 403 }
-      );
+      if (!resolved.userId || !resolved.accountId) {
+        return NextResponse.json(
+          { ok: false, error: resolved.error || "Broker connection required." },
+          { status: 403 }
+        );
+      }
+      const supabase = await createServerSupabaseClient();
+      const nextSl =
+        Number(body.stopLoss) > 0
+          ? Number(body.stopLoss)
+          : Number(body.entryPrice) > 0
+          ? Number(body.entryPrice)
+          : undefined;
+      const nextTp = Number(body.takeProfit) > 0 ? Number(body.takeProfit) : undefined;
+      const res = await modifyUniversalBrokerStops({
+        supabase,
+        userId: resolved.userId,
+        accountId: resolved.accountId,
+        positionId: body.positionId ? String(body.positionId) : null,
+        symbol,
+        stopLoss: nextSl,
+        takeProfit: nextTp,
+      });
+      if (!res.ok) {
+        return NextResponse.json({ ok: false, error: res.error || "Failed to update stops" }, { status: 400 });
+      }
+      return NextResponse.json({ ok: true, symbol, stopLoss: res.stopLoss, takeProfit: res.takeProfit });
     }
     const spec = await getBybitInstrumentSpec(symbol, resolved.creds.environment);
 

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { bybitPost, syncBybitAccount } from "@/lib/bybit";
 import { closeIqOptionPosition, syncIqOptionAccount } from "@/lib/iqoption";
+import { closeUniversalBrokerPositions } from "@/lib/universalBroker";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -63,10 +64,22 @@ export async function POST(req: NextRequest) {
     }
 
     if (!resolved.creds) {
-      return NextResponse.json(
-        { ok: false, error: resolved.error || "Active broker does not support direct close." },
-        { status: 403 }
-      );
+      if (!resolved.userId || !resolved.accountId) {
+        return NextResponse.json(
+          { ok: false, error: resolved.error || "Active broker does not support direct close." },
+          { status: 403 }
+        );
+      }
+      const uniClosed = await closeUniversalBrokerPositions({
+        supabase,
+        userId: resolved.userId,
+        accountId: resolved.accountId,
+        brokerType: resolved.providerTag || resolved.brokerType || "PAPER",
+        positionId: body.positionId ? String(body.positionId) : null,
+        symbol: body.symbol ? String(body.symbol) : null,
+        flattenAll,
+      });
+      return NextResponse.json({ ok: true, closedCount: uniClosed.closedCount });
     }
 
     const creds = resolved.creds;

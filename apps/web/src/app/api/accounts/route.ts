@@ -28,7 +28,10 @@ const SELECT_COLS =
   "id, label, broker_type, provider_tag, environment, account_currency, api_key_preview, permissions_verified, bridge_token, balance, equity, is_active, perm_read_balance, perm_manual_trade, perm_bot_auto_trade, perm_auto_flatten, max_lot_cap, max_risk_usd_cap, symbol_map, created_at";
 
 async function computeCurrentRealizedTodayUsd(
+  supabase: Awaited<ReturnType<typeof createServerSupabaseClient>>,
+  userId: string,
   accRow: {
+    id?: string;
     broker_type?: string;
     environment?: string;
     encrypted_credentials?: string | null;
@@ -36,6 +39,11 @@ async function computeCurrentRealizedTodayUsd(
   isFounder: boolean
 ): Promise<number> {
   try {
+    const startMs = Date.UTC(
+      new Date().getUTCFullYear(),
+      new Date().getUTCMonth(),
+      new Date().getUTCDate()
+    );
     if (accRow.broker_type === "BYBIT") {
       let apiKey = "";
       let apiSecret = "";
@@ -64,16 +72,20 @@ async function computeCurrentRealizedTodayUsd(
         token = process.env.IQ_OPTION_MCP_TOKEN.trim();
       }
       if (token) {
-        const startMs = Date.UTC(
-          new Date().getUTCFullYear(),
-          new Date().getUTCMonth(),
-          new Date().getUTCDate()
-        );
         const closed = await fetchIqOptionClosedHistory(token, env);
         return closed
           .filter((c) => new Date(c.closedAt).getTime() >= startMs)
           .reduce((a, c) => a + Number(c.realizedPnl || 0), 0);
       }
+    } else if (accRow.id) {
+      const { data: closedRows } = await supabase
+        .from("trade_history")
+        .select("realized_pnl")
+        .eq("user_id", userId)
+        .eq("broker_account_id", accRow.id)
+        .eq("status", "CLOSED")
+        .gte("closed_at", new Date(startMs).toISOString());
+      return (closedRows || []).reduce((a, r) => a + Number(r.realized_pnl || 0), 0);
     }
   } catch {}
   return 0;
@@ -109,7 +121,7 @@ export async function GET() {
       todayUtc === "2026-12-04" &&
       dd.autoResetStamp !== "2026-12-04-v53-refresh"
     ) {
-      const realizedToday = await computeCurrentRealizedTodayUsd(row, founder);
+      const realizedToday = await computeCurrentRealizedTodayUsd(supabase, user.id, row, founder);
       symbolMap = mergeBrokerDrawdownIntoSymbolMap(symbolMap, {
         lockedTradingDay: null,
         lockedAt: null,
@@ -252,7 +264,7 @@ export async function PATCH(req: NextRequest) {
   ) {
     const { data: existing } = await supabase
       .from("broker_accounts")
-      .select("symbol_map, broker_type, environment, encrypted_credentials")
+      .select("id, symbol_map, broker_type, environment, encrypted_credentials")
       .eq("id", id)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -267,7 +279,7 @@ export async function PATCH(req: NextRequest) {
         body.currentDailyRealizedPnl != null && Number.isFinite(Number(body.currentDailyRealizedPnl))
           ? Number(body.currentDailyRealizedPnl)
           : existing
-          ? await computeCurrentRealizedTodayUsd(existing, isFounderEmail(user.email || ""))
+          ? await computeCurrentRealizedTodayUsd(supabase, user.id, existing, isFounderEmail(user.email || ""))
           : 0;
       nextMap = mergeBrokerDrawdownIntoSymbolMap(nextMap, {
         lockedTradingDay: null,

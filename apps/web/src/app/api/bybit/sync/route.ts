@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { bybitGet, BybitCreds, syncBybitAccount } from "@/lib/bybit";
 import { fetchIqOptionClosedHistory, syncIqOptionAccount } from "@/lib/iqoption";
+import { getBrokerAccountingStyle, syncUniversalBrokerAccount } from "@/lib/universalBroker";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -202,6 +203,7 @@ export async function GET() {
       });
       return NextResponse.json({
         ...iqSnap,
+        accountingStyle: "CROSS_MARGIN_FX",
         positions: enrichedPositions,
         dailyRealizedPnl: dailyStats.netUsd,
         dailyStats,
@@ -230,8 +232,37 @@ export async function GET() {
     }
   }
 
-  // User has another non-Bybit broker active (e.g. OKX/Binance/Paper/MT5) -> Bybit is silent!
+  // User has another non-Bybit/non-IQ broker active (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Paper, etc.)
   if (!resolved.creds) {
+    try {
+      const supabase = await createServerSupabaseClient();
+      if (resolved.userId && resolved.accountId) {
+        const uniSnap = await syncUniversalBrokerAccount({
+          supabase,
+          userId: resolved.userId,
+          accountId: resolved.accountId,
+          brokerType: resolved.brokerType || "PAPER",
+          providerTag: resolved.providerTag || resolved.brokerType,
+          environment: resolved.environment || "DEMO",
+          savedBalance: resolved.savedBalance,
+          symbolMap: resolved.symbolMap,
+          creds: resolved.decryptedCreds,
+        });
+        return NextResponse.json({
+          ...uniSnap,
+          connected: true,
+          accountId: resolved.accountId,
+          brokerType: resolved.brokerType,
+          providerTag: resolved.providerTag || resolved.brokerType,
+          accountLabel: resolved.accountLabel || "Active Broker",
+          dailyDrawdown: resolved.dailyDrawdown,
+          permissions: resolved.permissions,
+          maxLotCap: resolved.maxLotCap,
+          maxRiskUsdCap: resolved.maxRiskUsdCap,
+        });
+      }
+    } catch {}
+
     const fallbackBal =
       resolved.savedBalance && resolved.savedBalance > 0
         ? resolved.savedBalance
@@ -242,6 +273,7 @@ export async function GET() {
       resolved.savedEquity && resolved.savedEquity > 0 ? resolved.savedEquity : fallbackBal;
     return NextResponse.json({
       ok: true,
+      accountingStyle: getBrokerAccountingStyle(resolved.brokerType, resolved.providerTag),
       connected: true,
       accountId: resolved.accountId,
       brokerType: resolved.brokerType,
@@ -254,12 +286,13 @@ export async function GET() {
       totalEquity: fallbackEq,
       walletBalance: fallbackBal,
       availableBalance: fallbackBal,
+      usedMargin: 0,
+      marginLevel: 0,
       usdtBalance: fallbackBal,
       unrealisedPnl: 0,
       dailyRealizedPnl: 0,
       dailyStats: EMPTY_DAILY_STATS,
       positions: [],
-      message: resolved.error,
     });
   }
 
@@ -280,6 +313,7 @@ export async function GET() {
     });
     return NextResponse.json({
       ...snapshot,
+      accountingStyle: "UTA_MARGIN",
       positions: enrichedPositions,
       dailyRealizedPnl: dailyStats.netUsd,
       dailyStats,

@@ -21,6 +21,8 @@ export interface ResolvedUserBybit {
   environment?: string;
   savedBalance?: number;
   savedEquity?: number;
+  symbolMap?: Record<string, unknown> | null;
+  decryptedCreds?: { apiKey?: string; apiSecret?: string; passphrase?: string } | null;
   dailyDrawdown?: BrokerDailyDrawdownProfile;
   creds?: BybitCreds;
   iqOptionToken?: string;
@@ -221,9 +223,13 @@ export async function resolveUserBybit(
       }
     }
 
-    // Active broker is NOT Bybit -> Bybit is strictly SILENT!
+    // Active broker is any other supported brokerage (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Kraken, Paper, etc.)
+    // Bybit stays strictly SILENT, while Universal Broker Engine powers this active brokerage cleanly!
+    const decGeneric = activeRow.encrypted_credentials
+      ? decryptCredentials(activeRow.encrypted_credentials)
+      : null;
     return {
-      ok: false,
+      ok: true,
       connected: true,
       userId: user.id,
       email: user.email,
@@ -234,11 +240,15 @@ export async function resolveUserBybit(
       environment: activeRow.environment || "DEMO",
       savedBalance,
       savedEquity,
+      symbolMap:
+        activeRow.symbol_map && typeof activeRow.symbol_map === "object"
+          ? (activeRow.symbol_map as Record<string, unknown>)
+          : null,
+      decryptedCreds: decGeneric,
       dailyDrawdown,
       maxLotCap: Number(activeRow.max_lot_cap || 10),
       maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
       permissions: perms,
-      error: `${activeRow.label} (${effectiveProviderTag}) is your active broker.`,
     };
   }
 

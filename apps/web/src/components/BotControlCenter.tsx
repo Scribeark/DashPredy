@@ -148,6 +148,7 @@ interface DailyBrokerStats {
 interface BrokerSnapshot {
   ok: boolean;
   connected: boolean;
+  accountingStyle?: "UTA_MARGIN" | "CROSS_MARGIN_FX";
   accountId?: string;
   brokerType?: string;
   providerTag?: string;
@@ -461,6 +462,7 @@ export default function BotControlCenter({
   const [posActionKey, setPosActionKey] = useState<string | null>(null);
   const [wsLiveActive, setWsLiveActive] = useState(false);
   const wsFreshTickRef = useRef<Map<string, { price: number; ts: number }>>(new Map());
+  const wsBasisOffsetRef = useRef<Map<string, number>>(new Map());
   const [approvalEdits, setApprovalEdits] = useState<
     Record<string, { sl: string; tp: string; qty: string }>
   >({});
@@ -653,36 +655,58 @@ export default function BotControlCenter({
       }
       // Preserve last valid broker balance on transient upstream rate-limit/5xx poll errors
       if (res.ok && data.ok !== false) {
-        // Anti-regression guard: preserve sub-second WebSocket prices (< 2.4s old) so older HTTP snapshots never snap backwards
+        const isCrossFx =
+          data.accountingStyle === "CROSS_MARGIN_FX" ||
+          (!data.accountingStyle &&
+            !["BYBIT", "BINANCE", "OKX", "BITGET", "KUCOIN", "KRAKEN", "COINBASE", "GATEIO", "MEXC"].includes(
+              String(data.providerTag || data.brokerType || "").toUpperCase()
+            ));
+        // Anti-regression + basis-anchoring guard across ALL brokerages (Crypto, Forex, Gold & Silver)
         const nowTs = Date.now();
         if (Array.isArray(data.positions) && data.positions.length > 0 && wsFreshTickRef.current.size > 0) {
           let pnlDeltaSum = 0;
           data.positions = data.positions.map((pos) => {
             const symUp = pos.symbol.toUpperCase();
-            const wsKey = symUp === "XAUUSD" ? "XAUTUSDT" : symUp;
-            const fresh = wsFreshTickRef.current.get(wsKey);
-            if (!fresh || nowTs - fresh.ts > 2400) return pos;
-            const livePx = fresh.price;
+            const fresh = wsFreshTickRef.current.get(symUp);
+            if (!fresh) return pos;
+            // Calibrate broker-specific quote basis vs public stream when sync arrives
+            if (data.brokerType !== "BYBIT" && pos.markPrice > 0 && fresh.price > 0) {
+              const prevBasis = wsBasisOffsetRef.current.get(symUp);
+              const rawBasis = pos.markPrice - fresh.price;
+              // Smoothly anchor basis if reasonable (< 1.5% difference)
+              if (Math.abs(rawBasis) < pos.markPrice * 0.015) {
+                wsBasisOffsetRef.current.set(
+                  symUp,
+                  prevBasis != null ? prevBasis * 0.7 + rawBasis * 0.3 : rawBasis
+                );
+              }
+            }
+            if (nowTs - fresh.ts > 2400) return pos;
+            const basis = data.brokerType === "BYBIT" ? 0 : wsBasisOffsetRef.current.get(symUp) || 0;
+            const dec = symUp.includes("JPY") && !symUp.endsWith("USDT") ? 3 : pos.entryPrice < 10 ? 5 : 2;
+            const livePx = Number((fresh.price + basis).toFixed(dec));
             const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
             const units = pos.contractUnits && pos.contractUnits > 0 ? pos.contractUnits : pos.size;
-            const grossMove = diff * units;
-            const nextPnl =
-              data.brokerType === "BYBIT"
-                ? Number((grossMove - (pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121)).toFixed(2))
-                : Number((grossMove - (pos.spreadOffsetUsd ?? pos.estFeeUsd ?? 0)).toFixed(2));
+            const rawGross =
+              symUp.includes("JPY") && !symUp.endsWith("USDT") && pos.entryPrice > 10
+                ? (diff * units) / pos.entryPrice
+                : diff * units;
+            const nextPnl = Number(
+              (rawGross - (pos.spreadOffsetUsd ?? pos.estFeeUsd ?? 0)).toFixed(2)
+            );
             pnlDeltaSum += nextPnl - pos.unrealisedPnl;
             return {
               ...pos,
               markPrice: livePx,
-              grossUnrealisedPnl: Number(grossMove.toFixed(2)),
+              grossUnrealisedPnl: Number(rawGross.toFixed(2)),
               unrealisedPnl: nextPnl,
             };
           });
           if (Math.abs(pnlDeltaSum) > 0.005) {
             data.unrealisedPnl = Number(((data.unrealisedPnl || 0) + pnlDeltaSum).toFixed(2));
             data.totalEquity = Number(((data.totalEquity || 0) + pnlDeltaSum).toFixed(2));
-            if (data.brokerType === "IQ_OPTION" && typeof data.availableBalance === "number") {
-              data.availableBalance = Number((data.availableBalance + pnlDeltaSum).toFixed(2));
+            if (isCrossFx && typeof data.availableBalance === "number") {
+              data.availableBalance = Number(Math.max(0, data.availableBalance + pnlDeltaSum).toFixed(2));
             }
           }
         }
@@ -1150,27 +1174,39 @@ export default function BotControlCenter({
     }
   }, [accounts, broker?.accountId]);
 
-  // Persistent 60/120fps (`requestAnimationFrame`) direct Browser-to-Exchange WebSocket Hub
-  // Streams real-time tick-by-tick mark prices & RAM-computed Net P&L for BOTH Bybit & IQ Option positions
-  const wsRef = useRef<WebSocket | null>(null);
-  const wsSubscribedRef = useRef<Set<string>>(new Set());
+  // Universal Multi-Venue 60/120fps (`requestAnimationFrame`) Browser WebSocket Hub
+  // Applies to EVERY connected brokerage (Bybit, IQ Option, Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Paper, etc.):
+  //   1) Bybit Linear WS -> All Crypto USDT perpetuals
+  //   2) OKX V5 Swap WS  -> 24/7 Gold (XAUUSD / XAUTUSDT) & Silver (XAGUSD) + Crypto backup
+  //   3) Kraken V2 WS    -> Live G10 Spot Forex (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD, EURJPY, GBPJPY)
+  const wsBybitRef = useRef<WebSocket | null>(null);
+  const wsBybitSubRef = useRef<Set<string>>(new Set());
+  const wsKrakenRef = useRef<WebSocket | null>(null);
+  const wsKrakenSubRef = useRef<Set<string>>(new Set());
+
   const streamSymbolsKey = useMemo(() => {
     const set = new Set<string>();
     for (const p of broker?.positions || []) {
-      const sym = p.symbol.toUpperCase();
-      if (sym.endsWith("USDT")) set.add(sym);
-      else if (sym === "XAUUSD") set.add("XAUTUSDT");
+      set.add(p.symbol.toUpperCase());
     }
-    const curMkt = market?.symbol?.toUpperCase() || "";
-    if (curMkt.endsWith("USDT")) set.add(curMkt);
+    if (market?.symbol) set.add(market.symbol.toUpperCase());
     return Array.from(set).sort().join(",");
   }, [broker?.positions, market?.symbol]);
 
   useEffect(() => {
     let alive = true;
     let rafId: number | null = null;
-    let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    const timers: ReturnType<typeof setTimeout>[] = [];
     const pendingPrices = new Map<string, number>();
+
+    const recordTick = (canonicalSym: string, rawPx: number) => {
+      if (!Number.isFinite(rawPx) || rawPx <= 0) return;
+      wsFreshTickRef.current.set(canonicalSym, { price: rawPx, ts: Date.now() });
+      pendingPrices.set(canonicalSym, rawPx);
+      if (rafId === null) {
+        rafId = window.requestAnimationFrame(flushFrame);
+      }
+    };
 
     const flushFrame = () => {
       rafId = null;
@@ -1180,21 +1216,43 @@ export default function BotControlCenter({
 
       setBroker((prev) => {
         if (!prev || !prev.positions?.length) return prev;
+        const isCrossFx =
+          prev.accountingStyle === "CROSS_MARGIN_FX" ||
+          (!prev.accountingStyle &&
+            !["BYBIT", "BINANCE", "OKX", "BITGET", "KUCOIN", "KRAKEN", "COINBASE", "GATEIO", "MEXC"].includes(
+              String(prev.providerTag || prev.brokerType || "").toUpperCase()
+            ));
         let changed = false;
         let pnlDeltaTotal = 0;
         const nextPositions = prev.positions.map((pos) => {
           const symUp = pos.symbol.toUpperCase();
-          const wsSym = symUp === "XAUUSD" ? "XAUTUSDT" : symUp;
-          const livePx = batch.get(wsSym);
-          if (!livePx || livePx === pos.markPrice) return pos;
+          const rawStreamPx = batch.get(symUp);
+          if (!rawStreamPx) return pos;
+          let basis = 0;
+          if (prev.brokerType !== "BYBIT") {
+            const knownBasis = wsBasisOffsetRef.current.get(symUp);
+            if (knownBasis != null) {
+              basis = knownBasis;
+            } else if (pos.markPrice > 0 && Math.abs(pos.markPrice - rawStreamPx) < pos.markPrice * 0.015) {
+              basis = pos.markPrice - rawStreamPx;
+              wsBasisOffsetRef.current.set(symUp, basis);
+            }
+          }
+          const dec = symUp.includes("JPY") && !symUp.endsWith("USDT") ? 3 : pos.entryPrice < 10 ? 5 : 2;
+          const livePx = Number((rawStreamPx + basis).toFixed(dec));
+          if (livePx === pos.markPrice) return pos;
           changed = true;
           const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
           const units = pos.contractUnits && pos.contractUnits > 0 ? pos.contractUnits : pos.size;
-          const grossPnl = diff * units;
-          const nextPnl =
+          const grossPnl =
+            symUp.includes("JPY") && !symUp.endsWith("USDT") && pos.entryPrice > 10
+              ? (diff * units) / pos.entryPrice
+              : diff * units;
+          const feeDeduction =
             prev.brokerType === "BYBIT"
-              ? Number((grossPnl - (pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121)).toFixed(2))
-              : Number((grossPnl - (pos.spreadOffsetUsd ?? pos.estFeeUsd ?? 0)).toFixed(2));
+              ? pos.estFeeUsd ?? pos.entryPrice * pos.size * 0.00121
+              : pos.spreadOffsetUsd ?? pos.estFeeUsd ?? 0;
+          const nextPnl = Number((grossPnl - feeDeduction).toFixed(2));
           pnlDeltaTotal += nextPnl - pos.unrealisedPnl;
           return {
             ...pos,
@@ -1207,8 +1265,8 @@ export default function BotControlCenter({
         const nextUnrealised = Number(((prev.unrealisedPnl || 0) + pnlDeltaTotal).toFixed(2));
         const nextEquity = Number(((prev.totalEquity || 0) + pnlDeltaTotal).toFixed(2));
         const nextAvailable =
-          prev.brokerType === "IQ_OPTION" && typeof prev.availableBalance === "number"
-            ? Number((prev.availableBalance + pnlDeltaTotal).toFixed(2))
+          isCrossFx && typeof prev.availableBalance === "number"
+            ? Number(Math.max(0, prev.availableBalance + pnlDeltaTotal).toFixed(2))
             : prev.availableBalance;
         return {
           ...prev,
@@ -1220,23 +1278,22 @@ export default function BotControlCenter({
       });
     };
 
-    const connectWs = () => {
+    // 1) Bybit Public Linear Stream (Crypto USDT Perpetuals)
+    const connectBybit = () => {
       if (!alive) return;
       try {
         const ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
-        wsRef.current = ws;
-        wsSubscribedRef.current = new Set();
-
+        wsBybitRef.current = ws;
+        wsBybitSubRef.current = new Set();
         ws.onopen = () => {
           if (!alive || ws.readyState !== WebSocket.OPEN) return;
           setWsLiveActive(true);
-          const syms = Array.from(wsDesiredSymbolsRef.current);
-          if (syms.length > 0) {
-            ws.send(JSON.stringify({ op: "subscribe", args: syms.map((s) => `tickers.${s}`) }));
-            syms.forEach((s) => wsSubscribedRef.current.add(s));
+          const cryptoSyms = Array.from(wsDesiredSymbolsRef.current).filter((s) => s.endsWith("USDT"));
+          if (cryptoSyms.length > 0) {
+            ws.send(JSON.stringify({ op: "subscribe", args: cryptoSyms.map((s) => `tickers.${s}`) }));
+            cryptoSyms.forEach((s) => wsBybitSubRef.current.add(s));
           }
         };
-
         ws.onmessage = (evt) => {
           if (!alive) return;
           try {
@@ -1245,37 +1302,135 @@ export default function BotControlCenter({
             if (!topic.startsWith("tickers.")) return;
             const sym = topic.slice(8).toUpperCase();
             const mark = Number(msg?.data?.markPrice || msg?.data?.lastPrice || 0);
-            if (!Number.isFinite(mark) || mark <= 0) return;
-            wsFreshTickRef.current.set(sym, { price: mark, ts: Date.now() });
-            pendingPrices.set(sym, mark);
-            if (rafId === null) {
-              rafId = window.requestAnimationFrame(flushFrame);
+            recordTick(sym, mark);
+            if (sym === "XAUTUSDT") recordTick("XAUUSD", mark);
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (alive) timers.push(setTimeout(connectBybit, 1800));
+        };
+      } catch {}
+    };
+
+    // 2) OKX V5 Public Stream (24/7 Gold XAUUSD, Silver XAGUSD & Major Crypto Backup)
+    let okxWs: WebSocket | null = null;
+    const connectOkx = () => {
+      if (!alive) return;
+      try {
+        okxWs = new WebSocket("wss://ws.okx.com:8443/ws/v5/public");
+        okxWs.onopen = () => {
+          if (!alive || !okxWs || okxWs.readyState !== WebSocket.OPEN) return;
+          setWsLiveActive(true);
+          okxWs.send(
+            JSON.stringify({
+              op: "subscribe",
+              args: [
+                { channel: "tickers", instId: "XAU-USDT-SWAP" },
+                { channel: "tickers", instId: "XAG-USDT-SWAP" },
+                { channel: "tickers", instId: "BTC-USDT-SWAP" },
+                { channel: "tickers", instId: "ETH-USDT-SWAP" },
+                { channel: "tickers", instId: "SOL-USDT-SWAP" },
+                { channel: "tickers", instId: "XRP-USDT-SWAP" },
+              ],
+            })
+          );
+        };
+        okxWs.onmessage = (evt) => {
+          if (!alive) return;
+          try {
+            const msg = JSON.parse(String(evt.data || "{}"));
+            if (!Array.isArray(msg?.data)) return;
+            for (const d of msg.data) {
+              const px = Number(d.last || d.markPx || 0);
+              if (!Number.isFinite(px) || px <= 0) continue;
+              if (d.instId === "XAU-USDT-SWAP") {
+                recordTick("XAUUSD", px);
+                recordTick("XAUTUSDT", px);
+              } else if (d.instId === "XAG-USDT-SWAP") {
+                recordTick("XAGUSD", px);
+              } else if (typeof d.instId === "string" && d.instId.endsWith("-USDT-SWAP")) {
+                const sym = `${d.instId.split("-")[0]}USDT`;
+                const existing = wsFreshTickRef.current.get(sym);
+                if (!existing || Date.now() - existing.ts > 900) {
+                  recordTick(sym, px);
+                }
+              }
             }
           } catch {}
         };
-
-        ws.onclose = () => {
-          setWsLiveActive(false);
-          if (alive) {
-            reconnectTimer = setTimeout(connectWs, 1500);
-          }
+        okxWs.onclose = () => {
+          if (alive) timers.push(setTimeout(connectOkx, 2200));
         };
-      } catch {
-        setWsLiveActive(false);
-      }
+      } catch {}
     };
 
-    connectWs();
+    // 3) Kraken V2 Public Stream (Live G10 Spot Forex for IQ Option, OANDA, MT5/MT4, cTrader, Deriv, Paper)
+    const connectKrakenFx = () => {
+      if (!alive) return;
+      try {
+        const ws = new WebSocket("wss://ws.kraken.com/v2");
+        wsKrakenRef.current = ws;
+        wsKrakenSubRef.current = new Set();
+        const fxPairs = [
+          "EUR/USD",
+          "GBP/USD",
+          "USD/JPY",
+          "AUD/USD",
+          "USD/CAD",
+          "USD/CHF",
+          "EUR/JPY",
+          "GBP/JPY",
+        ];
+        ws.onopen = () => {
+          if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          setWsLiveActive(true);
+          ws.send(
+            JSON.stringify({
+              method: "subscribe",
+              params: { channel: "ticker", symbol: fxPairs },
+            })
+          );
+          fxPairs.forEach((s) => wsKrakenSubRef.current.add(s));
+        };
+        ws.onmessage = (evt) => {
+          if (!alive) return;
+          try {
+            const msg = JSON.parse(String(evt.data || "{}"));
+            if (msg?.channel === "ticker" && Array.isArray(msg.data)) {
+              for (const d of msg.data) {
+                const sym = String(d.symbol || "").replace("/", "").toUpperCase();
+                const px = Number(d.last || d.bid || 0);
+                if (sym && px > 0) recordTick(sym, px);
+              }
+            }
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (alive) timers.push(setTimeout(connectKrakenFx, 2200));
+        };
+      } catch {}
+    };
+
+    connectBybit();
+    connectOkx();
+    connectKrakenFx();
 
     return () => {
       alive = false;
       setWsLiveActive(false);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
-      if (reconnectTimer) clearTimeout(reconnectTimer);
+      timers.forEach((t) => clearTimeout(t));
       try {
-        wsRef.current?.close();
+        wsBybitRef.current?.close();
       } catch {}
-      wsRef.current = null;
+      try {
+        okxWs?.close();
+      } catch {}
+      try {
+        wsKrakenRef.current?.close();
+      } catch {}
+      wsBybitRef.current = null;
+      wsKrakenRef.current = null;
     };
   }, []);
 
@@ -1283,13 +1438,13 @@ export default function BotControlCenter({
   useEffect(() => {
     const desired = streamSymbolsKey.split(",").filter(Boolean);
     wsDesiredSymbolsRef.current = new Set(desired);
-    const ws = wsRef.current;
+    const ws = wsBybitRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    const toSub = desired.filter((s) => !wsSubscribedRef.current.has(s));
+    const toSub = desired.filter((s) => s.endsWith("USDT") && !wsBybitSubRef.current.has(s));
     if (toSub.length > 0) {
       try {
         ws.send(JSON.stringify({ op: "subscribe", args: toSub.map((s) => `tickers.${s}`) }));
-        toSub.forEach((s) => wsSubscribedRef.current.add(s));
+        toSub.forEach((s) => wsBybitSubRef.current.add(s));
       } catch {}
     }
   }, [streamSymbolsKey]);
@@ -1671,6 +1826,12 @@ export default function BotControlCenter({
   };
 
   const isConnected = Boolean(broker?.connected);
+  const isUtaMarginBroker =
+    broker?.accountingStyle === "UTA_MARGIN" ||
+    (!broker?.accountingStyle &&
+      ["BYBIT", "BINANCE", "OKX", "BITGET", "KUCOIN", "KRAKEN", "COINBASE", "GATEIO", "MEXC"].includes(
+        String(broker?.providerTag || broker?.brokerType || "").toUpperCase()
+      ));
   const equityVal = broker?.usdtBalance || broker?.totalEquity || 0;
   const openCount = broker?.positions?.length || 0;
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
@@ -2248,22 +2409,18 @@ export default function BotControlCenter({
           <div className="mt-1.5 space-y-0.5">
             <div className="flex items-baseline justify-between gap-2">
               <span className="text-[10px] text-[var(--text-subtle)]">
-                {broker?.brokerType === "IQ_OPTION" ? "Available" : "Balance"}
+                {isUtaMarginBroker ? "Balance" : "Available"}
               </span>
               <span className="text-sm font-mono font-bold tabular-nums">
                 {isConnected
-                  ? fmtUsd(
-                      broker?.brokerType === "IQ_OPTION"
-                        ? broker?.availableBalance
-                        : broker?.walletBalance
-                    )
+                  ? fmtUsd(isUtaMarginBroker ? broker?.walletBalance : broker?.availableBalance)
                   : "Connect under Brokers"}
               </span>
             </div>
             {isConnected && (
               <div className="flex items-baseline justify-between gap-2">
                 <span className="text-[10px] text-[var(--text-subtle)]">
-                  {broker?.brokerType === "BYBIT" ? "Margin Bal" : "Equity"}
+                  {isUtaMarginBroker ? "Margin Bal" : "Equity"}
                 </span>
                 <span className="text-[11px] font-mono font-medium text-[var(--text-muted)] tabular-nums">
                   {fmtUsd(broker?.totalEquity)}
@@ -2485,53 +2642,47 @@ export default function BotControlCenter({
                 <div
                   className="glass-panel rounded-2xl p-5"
                   data-tip={
-                    broker?.brokerType === "IQ_OPTION"
-                      ? "Available Balance (Free Margin) — Matches IQ Option's top-right Available figure (Equity minus Used Margin)"
-                      : "Account Balance — Current settled collateral in your connected broker wallet, before open floating P&L"
+                    isUtaMarginBroker
+                      ? "Account Balance — Current settled collateral in your connected exchange wallet, with Available Margin shown below"
+                      : "Available Balance (Free Margin) — Matches your broker's top-level Available figure (Equity minus Used Margin)"
                   }
                 >
                   <div className="text-xs text-[var(--text-muted)]">
-                    {broker?.brokerType === "IQ_OPTION" ? "Available Balance" : "Account Balance"}
+                    {isUtaMarginBroker ? "Account Balance" : "Available Balance"}
                   </div>
                   <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
                     {isConnected
-                      ? fmtUsd(
-                          broker?.brokerType === "IQ_OPTION"
-                            ? broker?.availableBalance
-                            : broker?.walletBalance
-                        )
+                      ? fmtUsd(isUtaMarginBroker ? broker?.walletBalance : broker?.availableBalance)
                       : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
-                    {broker?.brokerType === "IQ_OPTION"
-                      ? `Settled Cash: ${isConnected ? fmtUsd(broker?.walletBalance) : "—"}`
-                      : `Available: ${isConnected ? fmtUsd(broker?.availableBalance) : "—"}`}
+                    {isUtaMarginBroker
+                      ? `Available: ${isConnected ? fmtUsd(broker?.availableBalance) : "—"}`
+                      : `Settled Cash: ${isConnected ? fmtUsd(broker?.walletBalance) : "—"}`}
                   </div>
                 </div>
 
                 <div
                   className="glass-panel rounded-2xl p-5"
                   data-tip={
-                    broker?.brokerType === "BYBIT"
-                      ? "Margin Balance — Matches Bybit Unified Trading Account Margin Balance (Wallet Balance + Floating P&L across all collateral coins)"
-                      : broker?.brokerType === "IQ_OPTION"
-                      ? "Total Equity — Matches IQ Option Cross-Margin Equity, with locked Margin & Margin Level shown below"
-                      : "Total Equity — Account Balance plus live unrealised P&L from open positions"
+                    isUtaMarginBroker
+                      ? "Margin Balance — Matches Unified Trading Account Margin Balance (Wallet Balance + Floating P&L across collateral)"
+                      : "Total Equity — Matches Cross-Margin Equity, with locked Margin & Margin Level shown below"
                   }
                 >
                   <div className="text-xs text-[var(--text-muted)]">
-                    {broker?.brokerType === "BYBIT" ? "Margin Balance" : "Total Equity"}
+                    {isUtaMarginBroker ? "Margin Balance" : "Total Equity"}
                   </div>
                   <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
                     {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
                     {isConnected
-                      ? broker?.brokerType === "BYBIT" &&
+                      ? isUtaMarginBroker &&
                         typeof broker?.usdtBalance === "number" &&
                         Math.abs((broker.walletBalance || 0) - broker.usdtBalance) > 100
                         ? `${formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)} · USDT ${fmtUsd(broker.usdtBalance)}`
-                        : broker?.brokerType === "IQ_OPTION" && typeof broker?.usedMargin === "number"
+                        : !isUtaMarginBroker && typeof broker?.usedMargin === "number"
                         ? `Margin: ${fmtUsd(broker.usedMargin)} (${broker.marginLevel ?? 0}%)`
                         : formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
                       : "No broker active"}
@@ -4102,18 +4253,18 @@ export default function BotControlCenter({
 
                     <div className="overflow-x-auto">
                       <table className="w-full text-xs font-mono tabular-nums">
-                        <thead className="text-[10px] uppercase text-[var(--text-subtle)] border-b border-[var(--border)]">
+                        <thead className="text-[10px] uppercase text-[var(--text-subtle)] border-b border-[var(--border)] whitespace-nowrap">
                           <tr>
-                            <th className="text-left px-5 py-3 font-sans">Symbol / Strategy</th>
-                            <th className="text-left px-4 py-3 font-sans">Side</th>
-                            <th className="text-right px-4 py-3 font-sans">Qty</th>
-                            <th className="text-right px-4 py-3 font-sans">Entry</th>
-                            <th className="text-right px-4 py-3 font-sans">Live Mark</th>
-                            <th className="text-right px-4 py-3 font-sans">Stop Loss / Take Profit</th>
-                            <th className="text-right px-4 py-3 font-sans">Fee / Spread BE</th>
-                            <th className="text-right px-4 py-3 font-sans">Peak TP Progress</th>
-                            <th className="text-right px-4 py-3 font-sans">Floating P&amp;L</th>
-                            <th className="text-right px-5 py-3 font-sans">Actions</th>
+                            <th className="text-left px-4 py-3 font-sans">Symbol / Strategy</th>
+                            <th className="text-left px-2.5 py-3 font-sans">Side</th>
+                            <th className="text-right px-2.5 py-3 font-sans">Qty</th>
+                            <th className="text-right px-2.5 py-3 font-sans">Entry</th>
+                            <th className="text-right px-2.5 py-3 font-sans">Live Mark</th>
+                            <th className="text-right px-2.5 py-3 font-sans">SL / TP</th>
+                            <th className="text-right px-2.5 py-3 font-sans">Fee-BE</th>
+                            <th className="text-right px-2.5 py-3 font-sans">TP Progress</th>
+                            <th className="text-right px-2.5 py-3 font-sans">Net P&amp;L</th>
+                            <th className="text-right px-4 py-3 font-sans">Actions</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-[var(--border)]">
@@ -4139,13 +4290,13 @@ export default function BotControlCenter({
                                   key={p.id || `${p.symbol}-${p.side}-${p.entryPrice}-${idx}`}
                                   className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors"
                                 >
-                                  <td className="px-5 py-3.5">
+                                  <td className="px-4 py-3">
                                     <div className="font-bold">{p.symbol}</div>
-                                    <div className="text-[10px] font-sans text-[var(--text-muted)] truncate max-w-[190px]">
+                                    <div className="text-[10px] font-sans text-[var(--text-muted)] truncate max-w-[140px]">
                                       {p.strategyName || "Trading Bot"}
                                     </div>
                                   </td>
-                                  <td className="px-4 py-3.5">
+                                  <td className="px-2.5 py-3">
                                     <span
                                       className={`font-bold ${
                                         p.side === "BUY"
@@ -4156,23 +4307,23 @@ export default function BotControlCenter({
                                       {p.side}
                                     </span>
                                   </td>
-                                  <td className="px-4 py-3.5 text-right">{p.size}</td>
-                                  <td className="px-4 py-3.5 text-right">{p.entryPrice}</td>
-                                  <td className="px-4 py-3.5 text-right">{p.markPrice}</td>
-                                  <td className="px-4 py-3.5 text-right text-[11px]">
+                                  <td className="px-2.5 py-3 text-right whitespace-nowrap">{p.size}</td>
+                                  <td className="px-2.5 py-3 text-right whitespace-nowrap">{p.entryPrice}</td>
+                                  <td className="px-2.5 py-3 text-right whitespace-nowrap">{p.markPrice}</td>
+                                  <td className="px-2.5 py-3 text-right text-[11px] whitespace-nowrap">
                                     <span className="text-rose-500">{p.stopLoss || "—"}</span>
                                     <span className="text-[var(--text-subtle)]"> / </span>
                                     <span className="text-emerald-500">{p.takeProfit || "—"}</span>
                                   </td>
-                                  <td className="px-4 py-3.5 text-right text-[11px]">
+                                  <td className="px-2.5 py-3 text-right text-[11px] whitespace-nowrap">
                                     <div className="font-semibold text-amber-600 dark:text-amber-400">
-                                      {ev.feeBreakevenPct.toFixed(1)}% of TP
+                                      {ev.feeBreakevenPct.toFixed(1)}%
                                     </div>
                                     <div className="text-[10px] text-[var(--text-subtle)]">
                                       @ {ev.feeBreakevenPrice > 100 ? ev.feeBreakevenPrice.toFixed(2) : ev.feeBreakevenPrice.toFixed(4)}
                                     </div>
                                   </td>
-                                  <td className="px-4 py-3.5 text-right text-[11px]">
+                                  <td className="px-2.5 py-3 text-right text-[11px] whitespace-nowrap">
                                     <div
                                       className={
                                         ev.peakProgressPct >= portfolioSplit.earlyProfitCapturePct
@@ -4184,7 +4335,7 @@ export default function BotControlCenter({
                                     </div>
                                   </td>
                                   <td
-                                    className={`px-4 py-3.5 text-right font-bold ${
+                                    className={`px-2.5 py-3 text-right font-bold whitespace-nowrap ${
                                       p.unrealisedPnl >= 0
                                         ? "text-emerald-600 dark:text-emerald-400"
                                         : "text-rose-600 dark:text-rose-400"
@@ -4193,17 +4344,17 @@ export default function BotControlCenter({
                                     {p.unrealisedPnl >= 0 ? "+" : "-"}$
                                     {Math.abs(p.unrealisedPnl).toFixed(2)}
                                   </td>
-                                  <td className="px-5 py-3.5 text-right">
-                                    <div className="inline-flex items-center gap-1.5 font-sans">
+                                  <td className="px-4 py-3 text-right whitespace-nowrap">
+                                    <div className="inline-flex items-center gap-1 font-sans">
                                       <TactileButton
                                         onClick={() => moveBreakeven(p)}
-                                        className="h-7 px-2.5 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
+                                        className="h-7 px-2 rounded-lg glass-pill text-[11px] font-semibold cursor-pointer"
                                       >
                                         BE
                                       </TactileButton>
                                       <TactileButton
                                         onClick={() => closePosition(p)}
-                                        className="h-7 px-2.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold cursor-pointer"
+                                        className="h-7 px-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 text-rose-600 dark:text-rose-300 text-[11px] font-semibold cursor-pointer"
                                       >
                                         Close
                                       </TactileButton>
