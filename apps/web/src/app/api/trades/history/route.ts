@@ -283,63 +283,64 @@ export async function GET() {
         }
       } catch {}
     } else if (resolved.connected && resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
-      try {
-        const [iqSnap, iqClosed] = await Promise.all([
-          syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO"),
-          fetchIqOptionClosedHistory(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO"),
-        ]);
-        iqLiveAuthoritative = true;
+      iqLiveAuthoritative = true;
+      const iqEnv = resolved.iqOptionEnv || "DEMO";
+      const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, iqEnv).catch(() => null);
+      const iqClosed = await fetchIqOptionClosedHistory(
+        resolved.iqOptionToken,
+        iqEnv,
+        iqSnap?.balanceId
+      ).catch(() => []);
 
-        for (const p of iqSnap.positions || []) {
-          const sym = p.symbol.toUpperCase();
-          const meta = findDbMeta(p.id, sym, p.side, p.openedAt);
-          seenKeys.add(`OPEN:IQ_OPTION:${p.id}`);
-          items.push({
-            id: `open-iq-${p.id}`,
-            symbol: sym,
-            side: p.side,
-            status: "OPEN",
-            origin: meta?.origin || "TRADING_BOT",
-            strategyName: meta?.strategy || "IQ Option",
-            brokerLabel: "IQ Option",
-            brokerType: "IQ_OPTION",
-            qty: p.size,
-            entryPrice: p.entryPrice,
-            exitOrMarkPrice: p.markPrice,
-            slPrice: p.stopLoss || null,
-            tpPrice: p.takeProfit || null,
-            pnlUsd: p.unrealisedPnl,
-            aiConfidence: meta?.aiConfidence ?? null,
-            openedAt: p.openedAt || new Date().toISOString(),
-            closedAt: null,
-          });
-        }
+      for (const p of iqSnap?.positions || []) {
+        const sym = p.symbol.toUpperCase();
+        const meta = findDbMeta(p.id, sym, p.side, p.openedAt);
+        seenKeys.add(`OPEN:IQ_OPTION:${p.id}`);
+        items.push({
+          id: `open-iq-${p.id}`,
+          symbol: sym,
+          side: p.side,
+          status: "OPEN",
+          origin: meta?.origin || "TRADING_BOT",
+          strategyName: meta?.strategy || "IQ Option",
+          brokerLabel: "IQ Option",
+          brokerType: "IQ_OPTION",
+          qty: p.size,
+          entryPrice: p.entryPrice,
+          exitOrMarkPrice: p.markPrice,
+          slPrice: p.stopLoss || null,
+          tpPrice: p.takeProfit || null,
+          pnlUsd: p.unrealisedPnl,
+          aiConfidence: meta?.aiConfidence ?? null,
+          openedAt: p.openedAt || new Date().toISOString(),
+          closedAt: null,
+        });
+      }
 
-        for (const c of iqClosed) {
-          const sym = c.symbol.toUpperCase();
-          const meta = findDbMeta(c.id, sym, c.side, c.openedAt);
-          seenKeys.add(`CLOSED:IQ_OPTION:${c.id}`);
-          items.push({
-            id: `closed-iq-${c.id}`,
-            symbol: sym,
-            side: c.side,
-            status: "CLOSED",
-            origin: meta?.origin || "TRADING_BOT",
-            strategyName: meta?.strategy || "IQ Option",
-            brokerLabel: "IQ Option",
-            brokerType: "IQ_OPTION",
-            qty: c.qty,
-            entryPrice: c.entryPrice,
-            exitOrMarkPrice: c.exitPrice,
-            slPrice: null,
-            tpPrice: null,
-            pnlUsd: c.realizedPnl,
-            aiConfidence: meta?.aiConfidence ?? null,
-            openedAt: c.openedAt,
-            closedAt: c.closedAt,
-          });
-        }
-      } catch {}
+      for (const c of iqClosed) {
+        const sym = c.symbol.toUpperCase();
+        const meta = findDbMeta(c.id, sym, c.side, c.openedAt);
+        seenKeys.add(`CLOSED:IQ_OPTION:${c.id}`);
+        items.push({
+          id: `closed-iq-${c.id}`,
+          symbol: sym,
+          side: c.side,
+          status: "CLOSED",
+          origin: meta?.origin || "TRADING_BOT",
+          strategyName: meta?.strategy || "IQ Option",
+          brokerLabel: "IQ Option",
+          brokerType: "IQ_OPTION",
+          qty: c.qty,
+          entryPrice: c.entryPrice,
+          exitOrMarkPrice: c.exitPrice,
+          slPrice: null,
+          tpPrice: null,
+          pnlUsd: c.realizedPnl,
+          aiConfidence: meta?.aiConfidence ?? null,
+          openedAt: c.openedAt,
+          closedAt: c.closedAt,
+        });
+      }
     }
 
     // 2. Append persisted DB trade_history rows ONLY when live broker ledger isn't authoritative

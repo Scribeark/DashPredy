@@ -293,6 +293,21 @@ function parseIqSide(raw: Record<string, unknown>): "BUY" | "SELL" {
   return "BUY";
 }
 
+function roundIqPrice(val: number, sym: string, gateway: IqOptionGatewayKey): number {
+  if (!Number.isFinite(val) || val === 0) return 0;
+  const dec =
+    gateway === "marginal-forex"
+      ? sym.includes("JPY")
+        ? 3
+        : 5
+      : Math.abs(val) >= 100
+      ? 2
+      : Math.abs(val) >= 1
+      ? 4
+      : 5;
+  return Number(val.toFixed(dec));
+}
+
 function normalizeIqPosition(
   raw: Record<string, unknown>,
   gateway: IqOptionGatewayKey
@@ -312,25 +327,64 @@ function normalizeIqPosition(
     symbol: sym,
     side,
     size,
-    entryPrice: Number(raw.open_price ?? raw.open_quote ?? raw.entry_price ?? 0),
-    markPrice: Number(
-      raw.current_price ?? raw.current_quote ?? raw.close_price ?? raw.close_quote ?? raw.open_price ?? 0
+    entryPrice: roundIqPrice(Number(raw.open_price ?? raw.open_quote ?? raw.entry_price ?? 0), sym, gateway),
+    markPrice: roundIqPrice(
+      Number(
+        raw.current_price ?? raw.current_quote ?? raw.close_price ?? raw.close_quote ?? raw.open_price ?? 0
+      ),
+      sym,
+      gateway
     ),
-    stopLoss: Number(
-      raw.stop_lose_price ?? raw.stop_loss_price ?? raw.stop_loss ?? 0
+    stopLoss: roundIqPrice(
+      Number(raw.stop_lose_price ?? raw.stop_loss_price ?? raw.stop_loss ?? 0),
+      sym,
+      gateway
     ),
-    takeProfit: Number(
-      raw.take_profit_price ?? raw.take_profit ?? 0
+    takeProfit: roundIqPrice(
+      Number(raw.take_profit_price ?? raw.take_profit ?? 0),
+      sym,
+      gateway
     ),
     unrealisedPnl: Number(
-      raw.expected_pnl ?? raw.pnl_net ?? raw.pnl ?? raw.unrealized_pnl ?? 0
+      Number(raw.expected_pnl ?? raw.pnl_net ?? raw.pnl ?? raw.unrealized_pnl ?? 0).toFixed(2)
     ),
     leverage: `${Number(raw.leverage || 1)}x`,
     openedAt: raw.open_time ? parseIqTimestamp(raw.open_time) : undefined,
   };
 }
 
-export async function syncIqOptionAccount(token: string, env: "DEMO" | "LIVE" = "DEMO") {
+type IqSyncSnapshot = {
+  ok: true;
+  balanceId: number | undefined;
+  balanceType: string;
+  currency: string;
+  totalEquity: number;
+  walletBalance: number;
+  availableBalance: number;
+  usdtBalance: number;
+  unrealisedPnl: number;
+  dailyRealizedPnl: number;
+  positions: IqOptionPosition[];
+  gatewaysConnected: number;
+  latencyMs: number;
+};
+
+// In-flight deduplication + short hot caches so 1s Overview + 3s Trade History polls never collide
+const iqSyncCache = new Map<string, { data: IqSyncSnapshot; expiresAt: number }>();
+const iqSyncInFlight = new Map<string, Promise<IqSyncSnapshot>>();
+const iqBalanceIdCache = new Map<string, { balanceId: number; expiresAt: number }>();
+const iqClosedCache = new Map<string, { data: IqOptionClosedTrade[]; expiresAt: number }>();
+const iqClosedInFlight = new Map<string, Promise<IqOptionClosedTrade[]>>();
+
+function iqCacheKey(token: string, env: "DEMO" | "LIVE"): string {
+  const clean = token.trim();
+  return `${env}:${clean.slice(0, 8)}:${clean.slice(-6)}`;
+}
+
+async function syncIqOptionAccountFresh(
+  token: string,
+  env: "DEMO" | "LIVE"
+): Promise<IqSyncSnapshot> {
   const t0 = Date.now();
   const balData = await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
     types: "ALL",
@@ -338,6 +392,12 @@ export async function syncIqOptionAccount(token: string, env: "DEMO" | "LIVE" = 
   const balances = (balData.balances as RawBalance[]) || [];
   const chosen = pickBalance(balances, env);
   const balanceId = chosen?.balance_id || chosen?.id;
+  if (balanceId) {
+    iqBalanceIdCache.set(iqCacheKey(token, env), {
+      balanceId,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+  }
 
   const positions: IqOptionPosition[] = [];
   if (balanceId) {
@@ -362,12 +422,15 @@ export async function syncIqOptionAccount(token: string, env: "DEMO" | "LIVE" = 
     for (const list of posResults) positions.push(...list);
   }
 
-  const equity = Number(chosen?.equity ?? chosen?.equity_usd ?? chosen?.amount ?? 0);
-  const wallet = Number(chosen?.amount ?? equity);
-  const freeMargin = Number(chosen?.free_margin ?? wallet);
-  const unrealisedPnl =
-    Number(chosen?.pnl_net ?? chosen?.pnl ?? 0) ||
-    positions.reduce((acc, p) => acc + p.unrealisedPnl, 0);
+  const equity = Number(Number(chosen?.equity ?? chosen?.equity_usd ?? chosen?.amount ?? 0).toFixed(2));
+  const wallet = Number(Number(chosen?.amount ?? equity).toFixed(2));
+  const freeMargin = Number(Number(chosen?.free_margin ?? wallet).toFixed(2));
+  const unrealisedPnl = Number(
+    (
+      Number(chosen?.pnl_net ?? chosen?.pnl ?? 0) ||
+      positions.reduce((acc, p) => acc + p.unrealisedPnl, 0)
+    ).toFixed(2)
+  );
 
   return {
     ok: true,
@@ -386,69 +449,132 @@ export async function syncIqOptionAccount(token: string, env: "DEMO" | "LIVE" = 
   };
 }
 
-export async function fetchIqOptionClosedHistory(
+export async function syncIqOptionAccount(
   token: string,
   env: "DEMO" | "LIVE" = "DEMO"
-): Promise<IqOptionClosedTrade[]> {
-  const balData = await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
-    types: "ALL",
-  });
-  const balances = (balData.balances as RawBalance[]) || [];
-  const chosen = pickBalance(balances, env);
-  const balanceId = chosen?.balance_id || chosen?.id;
-  if (!balanceId) return [];
+): Promise<IqSyncSnapshot> {
+  const key = iqCacheKey(token, env);
+  const now = Date.now();
+  const cached = iqSyncCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
+  }
+  const existing = iqSyncInFlight.get(key);
+  if (existing) return existing;
 
-  const gateways: IqOptionGatewayKey[] = [
-    "marginal-forex",
-    "marginal-crypto",
-    "marginal-cfd",
-    "binary-options",
-    "digital-options",
-  ];
-
-  const all: IqOptionClosedTrade[] = [];
-  const results = await Promise.all(
-    gateways.map(async (gw) => {
-      try {
-        const data = await callIqOptionMcpTool(gw, token, "get_trade_history", {
-          balance_id: balanceId,
-        });
-        const rows =
-          (data.history as Record<string, unknown>[]) ||
-          (data.positions as Record<string, unknown>[]) ||
-          (data.trades as Record<string, unknown>[]) ||
-          [];
-        return rows.map((r): IqOptionClosedTrade => {
-          const side = parseIqSide(r);
-          const sym = normalizeIqSymbol(r, gw);
-          const rawCount = Number(r.count ?? r.amount ?? r.invest ?? r.volume ?? 0);
-          const qty =
-            gw === "marginal-forex" && rawCount >= 100
-              ? Number((rawCount / 100000).toFixed(4))
-              : rawCount;
-          const openedAt = parseIqTimestamp(r.open_time ?? r.created_at);
-          const closedAt = parseIqTimestamp(r.close_time ?? r.closed_at ?? r.open_time);
-          return {
-            id: String(r.position_id ?? r.id ?? `${gw}-${sym}-${closedAt}`),
-            gateway: gw,
-            symbol: sym,
-            side,
-            qty,
-            entryPrice: Number(r.open_price ?? r.open_quote ?? 0),
-            exitPrice: Number(r.close_price ?? r.close_quote ?? 0),
-            realizedPnl: Number(r.pnl_net ?? r.pnl ?? r.close_profit ?? 0),
-            openedAt,
-            closedAt,
-          };
-        });
-      } catch {
-        return [];
-      }
+  const p = syncIqOptionAccountFresh(token, env)
+    .then((snap) => {
+      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 900 });
+      return snap;
     })
-  );
+    .catch((err) => {
+      // Serve last valid snapshot for up to 15s on transient upstream hiccups
+      if (cached && cached.expiresAt + 15_000 > Date.now()) {
+        return cached.data;
+      }
+      throw err;
+    })
+    .finally(() => {
+      iqSyncInFlight.delete(key);
+    });
+  iqSyncInFlight.set(key, p);
+  return p;
+}
 
-  for (const list of results) all.push(...list);
-  return all.sort((a, b) => new Date(b.closedAt).getTime() - new Date(a.closedAt).getTime());
+export async function fetchIqOptionClosedHistory(
+  token: string,
+  env: "DEMO" | "LIVE" = "DEMO",
+  knownBalanceId?: number
+): Promise<IqOptionClosedTrade[]> {
+  const key = iqCacheKey(token, env);
+  const now = Date.now();
+  const cached = iqClosedCache.get(key);
+  if (cached && cached.expiresAt > now) return cached.data;
+  const inflight = iqClosedInFlight.get(key);
+  if (inflight) return inflight;
+
+  const run = (async (): Promise<IqOptionClosedTrade[]> => {
+    let balanceId = knownBalanceId;
+    if (!balanceId) {
+      const balCached = iqBalanceIdCache.get(key);
+      if (balCached && balCached.expiresAt > Date.now()) {
+        balanceId = balCached.balanceId;
+      } else {
+        const balData = await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
+          types: "ALL",
+        });
+        const balances = (balData.balances as RawBalance[]) || [];
+        const chosen = pickBalance(balances, env);
+        balanceId = chosen?.balance_id || chosen?.id;
+        if (balanceId) {
+          iqBalanceIdCache.set(key, {
+            balanceId,
+            expiresAt: Date.now() + 15 * 60 * 1000,
+          });
+        }
+      }
+    }
+    if (!balanceId) return [];
+
+    const gateways: IqOptionGatewayKey[] = [
+      "marginal-forex",
+      "marginal-crypto",
+      "marginal-cfd",
+    ];
+
+    const all: IqOptionClosedTrade[] = [];
+    const results = await Promise.all(
+      gateways.map(async (gw) => {
+        try {
+          const data = await callIqOptionMcpTool(gw, token, "get_trade_history", {
+            balance_id: balanceId,
+          });
+          const rows =
+            (data.history as Record<string, unknown>[]) ||
+            (data.positions as Record<string, unknown>[]) ||
+            (data.trades as Record<string, unknown>[]) ||
+            [];
+          return rows.map((r): IqOptionClosedTrade => {
+            const side = parseIqSide(r);
+            const sym = normalizeIqSymbol(r, gw);
+            const rawCount = Number(r.count ?? r.amount ?? r.invest ?? r.volume ?? 0);
+            const qty =
+              gw === "marginal-forex" && rawCount >= 100
+                ? Number((rawCount / 100000).toFixed(4))
+                : rawCount;
+            const openedAt = parseIqTimestamp(r.open_time ?? r.created_at);
+            const closedAt = parseIqTimestamp(r.close_time ?? r.closed_at ?? r.open_time);
+            return {
+              id: String(r.position_id ?? r.id ?? `${gw}-${sym}-${closedAt}`),
+              gateway: gw,
+              symbol: sym,
+              side,
+              qty,
+              entryPrice: roundIqPrice(Number(r.open_price ?? r.open_quote ?? 0), sym, gw),
+              exitPrice: roundIqPrice(Number(r.close_price ?? r.close_quote ?? 0), sym, gw),
+              realizedPnl: Number(Number(r.pnl_net ?? r.pnl ?? r.close_profit ?? 0).toFixed(2)),
+              openedAt,
+              closedAt,
+            };
+          });
+        } catch {
+          return [];
+        }
+      })
+    );
+
+    for (const list of results) all.push(...list);
+    const sorted = all.sort(
+      (a, b) => new Date(b.closedAt).getTime() - new Date(a.closedAt).getTime()
+    );
+    iqClosedCache.set(key, { data: sorted, expiresAt: Date.now() + 2500 });
+    return sorted;
+  })().finally(() => {
+    iqClosedInFlight.delete(key);
+  });
+
+  iqClosedInFlight.set(key, run);
+  return run;
 }
 
 export async function closeIqOptionPosition(
