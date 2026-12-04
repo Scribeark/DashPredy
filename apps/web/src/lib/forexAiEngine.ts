@@ -1,5 +1,6 @@
 import forexAiWeightsRaw from "./forex_ai_weights.json";
 import { CandleBar } from "./markets";
+import { evaluateMacroNewsForSymbol, MacroNewsEvent } from "./macroNewsGuard";
 
 export const FOREX_AI_PAIRS = [
   "EURUSD",
@@ -527,11 +528,19 @@ export function evaluateForexAiUniverse(params: {
   bars1hBySymbol: Record<string, CandleBar[]>;
   usePeak30Mode: boolean;
   now?: Date;
+  macroEvents?: MacroNewsEvent[];
+  newsWindowMins?: number;
 }): {
   session: ReturnType<typeof getFxSessionStatus>;
   signals: ForexAiSignal[];
 } {
-  const { bars1hBySymbol, usePeak30Mode, now = new Date() } = params;
+  const {
+    bars1hBySymbol,
+    usePeak30Mode,
+    now = new Date(),
+    macroEvents = [],
+    newsWindowMins = 30,
+  } = params;
   const session = getFxSessionStatus(now);
   if (!session.tradable) {
     return { session, signals: [] };
@@ -726,8 +735,8 @@ export function evaluateForexAiUniverse(params: {
     if (!candidates.length) continue;
 
     const pip = getFxPipSize(sym);
-    const minSlDist = 30 * pip; // Institutional SL rule: max(1.6 * ATR14_4h, 30 pips)
-    const slDist = Math.max(1.6 * atrNow, minSlDist);
+    const minSlDist = 25 * pip; // Cleaner structural stop: max(1.35 * ATR14_4h, 25 pips) for stronger R:R payoff
+    const slDist = Math.max(1.35 * atrNow, minSlDist);
     const spreadPrice = WEIGHTS.thresholds.assumed_spread_pips * pip;
     const spreadToSlRatio = slDist > 0 ? spreadPrice / slDist : 0.05;
     const legs = splitFxLegs(sym)!;
@@ -735,6 +744,9 @@ export function evaluateForexAiUniverse(params: {
     const ccyDiff24 = (strength24[baseCcy] || 0) - (strength24[quoteCcy] || 0);
     const ccyDiff120 = (strength120[baseCcy] || 0) - (strength120[quoteCcy] || 0);
     const usdSign = baseCcy === "USD" ? 1 : quoteCcy === "USD" ? -1 : 0;
+
+    // Live High-Impact Macro News Blackout Check for BOTH currencies in this FX pair
+    const newsCheck = evaluateMacroNewsForSymbol(macroEvents, sym, newsWindowMins, now.getTime());
 
     let bestSig: ForexAiSignal | null = null;
 
@@ -786,15 +798,29 @@ export function evaluateForexAiUniverse(params: {
       ];
 
       const pred = predictForexAiProbabilities(featVec);
-      const approved = usePeak30Mode
-        ? pred.blendedEv >= WEIGHTS.thresholds.peak30_blend_ev_aplus
-        : pred.evFullTp >= WEIGHTS.thresholds.full_tp_ev_standard;
+      // Hard MTF sanity guard: never fight BOTH 1H AND 1D macro trends simultaneously
+      const fightingBothHtf = h1TrendSign * dir < 0 && d1TrendSign * dir < 0;
+      // Require strictly positive full-TP EV + blended EV (no marginal noise entries) AND clear of High-Impact Macro News
+      const approved =
+        !newsCheck.blocked &&
+        !fightingBothHtf &&
+        pred.evFullTp >= 0.08 &&
+        (usePeak30Mode
+          ? pred.blendedEv >= Math.max(WEIGHTS.thresholds.peak30_blend_ev_aplus, 0.06)
+          : pred.evFullTp >= Math.max(WEIGHTS.thresholds.full_tp_ev_standard, 0.1));
 
-      const rrFull = WEIGHTS.thresholds.rr_full;
+      // Higher effective TP R:R (2.8R+) so 30% Peak Capture nets +0.84R+ instead of negative-payoff +0.60R
+      const rrFull = Math.max(WEIGHTS.thresholds.rr_full, 2.8);
       const slPrice = dir > 0 ? last.close - slDist : last.close + slDist;
       const tpPrice = dir > 0 ? last.close + slDist * rrFull : last.close - slDist * rrFull;
       const peak30Price =
         dir > 0 ? last.close + slDist * rrFull * 0.3 : last.close - slDist * rrFull * 0.3;
+
+      const blockNote = newsCheck.blocked
+        ? `${newsCheck.reason} · `
+        : fightingBothHtf
+        ? "Counter-MTF (opposed by 1H & 1D) · "
+        : "";
 
       const sig: ForexAiSignal = {
         symbol: sym,
@@ -814,7 +840,7 @@ export function evaluateForexAiUniverse(params: {
         assurancePct: pred.assurancePct,
         approved,
         sessionTag: session.sessionTag,
-        reason: `${ENGINE_DISPLAY_NAMES[cand.engineId]} (${session.sessionTag}) · AI p(Full)=${(pred.pFullTp * 100).toFixed(1)}% / p(30%)=${(pred.pPeak30 * 100).toFixed(1)}% · EV ${pred.evFullTp >= 0 ? "+" : ""}${pred.evFullTp.toFixed(2)}R`,
+        reason: `${blockNote}${ENGINE_DISPLAY_NAMES[cand.engineId]} (${session.sessionTag}) · 1H/1D MTF · AI p(Full)=${(pred.pFullTp * 100).toFixed(1)}% / p(30%)=${(pred.pPeak30 * 100).toFixed(1)}% · EV ${pred.evFullTp >= 0 ? "+" : ""}${pred.evFullTp.toFixed(2)}R`,
       };
 
       if (!bestSig || sig.evFullTp > bestSig.evFullTp) {

@@ -461,8 +461,17 @@ export default function BotControlCenter({
   const [editingPos, setEditingPos] = useState<{ symbol: string; sl: string; tp: string } | null>(null);
   const [posActionKey, setPosActionKey] = useState<string | null>(null);
   const [wsLiveActive, setWsLiveActive] = useState(false);
+  const [wsTicksPerSec, setWsTicksPerSec] = useState(0);
   const wsFreshTickRef = useRef<Map<string, { price: number; ts: number }>>(new Map());
   const wsBasisOffsetRef = useRef<Map<string, number>>(new Map());
+  const wsTickCounterRef = useRef(0);
+  const wsLastRealTickRef = useRef(0);
+  const [macroNews, setMacroNews] = useState<{
+    status: "CLEAR" | "UPCOMING" | "BLACKOUT";
+    windowMins: number;
+    activeEvents: { title: string; country: string; minutesDelta: number; forecast?: string }[];
+    upcomingEvents: { title: string; country: string; minutesUntil: number; forecast?: string }[];
+  } | null>(null);
   const [approvalEdits, setApprovalEdits] = useState<
     Record<string, { sl: string; tp: string; qty: string }>
   >({});
@@ -669,20 +678,20 @@ export default function BotControlCenter({
             const symUp = pos.symbol.toUpperCase();
             const fresh = wsFreshTickRef.current.get(symUp);
             if (!fresh) return pos;
-            // Calibrate broker-specific quote basis vs public stream when sync arrives
-            if (data.brokerType !== "BYBIT" && pos.markPrice > 0 && fresh.price > 0) {
+            // Calibrate broker-specific quote basis vs public stream uniformly across ALL brokerages
+            if (pos.markPrice > 0 && fresh.price > 0) {
               const prevBasis = wsBasisOffsetRef.current.get(symUp);
               const rawBasis = pos.markPrice - fresh.price;
-              // Smoothly anchor basis if reasonable (< 1.5% difference)
-              if (Math.abs(rawBasis) < pos.markPrice * 0.015) {
+              // Smoothly anchor basis if reasonable (< 2% difference)
+              if (Math.abs(rawBasis) < pos.markPrice * 0.02) {
                 wsBasisOffsetRef.current.set(
                   symUp,
-                  prevBasis != null ? prevBasis * 0.7 + rawBasis * 0.3 : rawBasis
+                  prevBasis != null ? prevBasis * 0.65 + rawBasis * 0.35 : rawBasis
                 );
               }
             }
             if (nowTs - fresh.ts > 2400) return pos;
-            const basis = data.brokerType === "BYBIT" ? 0 : wsBasisOffsetRef.current.get(symUp) || 0;
+            const basis = wsBasisOffsetRef.current.get(symUp) || 0;
             const dec = symUp.includes("JPY") && !symUp.endsWith("USDT") ? 3 : pos.entryPrice < 10 ? 5 : 2;
             const livePx = Number((fresh.price + basis).toFixed(dec));
             const diff = pos.side === "BUY" ? livePx - pos.entryPrice : pos.entryPrice - livePx;
@@ -1109,18 +1118,60 @@ export default function BotControlCenter({
     });
   };
 
-  // Universal Multi-Venue 60/120fps (`requestAnimationFrame`) Browser WebSocket Hub
-  // Applies to EVERY connected brokerage (Bybit, IQ Option, Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Paper, etc.):
-  //   1) Bybit Linear WS -> All Crypto USDT perpetuals
-  //   2) OKX V5 Swap WS  -> 24/7 Gold (XAUUSD / XAUTUSDT) & Silver (XAGUSD) + Crypto backup
-  //   3) Kraken V2 WS    -> Live G10 Spot Forex (EURUSD, GBPUSD, USDJPY, AUDUSD, USDCAD, USDCHF, NZDUSD, EURJPY, GBPJPY)
+  // Universal Multi-Venue Sub-100ms (`requestAnimationFrame`) Browser WebSocket Hub
+  // Applies identically to EVERY connected brokerage (Bybit, IQ Option, Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Paper, etc.):
+  //   1) Binance Futures @bookTicker -> 90+ ticks/sec sub-20ms midpoint stream across ALL Crypto USDT perpetuals
+  //   2) Binance Spot @bookTicker    -> 24/7 Gold (PAXGUSDT -> XAUUSD / XAUTUSDT) + Crypto spot fallback
+  //   3) Kraken V2 Ticker Midpoint   -> Live G10 Spot Forex ((bid+ask)/2 midpoint for instant FX movement)
+  //   4) Bybit Linear & OKX V5       -> Parallel exchange feeds (Silver XAGUSD + regional redundancy)
+  const wsBinanceRef = useRef<WebSocket | null>(null);
+  const wsBinanceSubRef = useRef<Set<string>>(new Set());
   const wsBybitRef = useRef<WebSocket | null>(null);
   const wsBybitSubRef = useRef<Set<string>>(new Set());
   const wsKrakenRef = useRef<WebSocket | null>(null);
   const wsKrakenSubRef = useRef<Set<string>>(new Set());
 
+  // Fetch live High-Impact Macro Economic News Shield status every 3 minutes
+  useEffect(() => {
+    let active = true;
+    const loadMacroNews = async () => {
+      try {
+        const res = await fetch(`/api/news?windowMins=${encodeURIComponent(String(settings.news_window_mins || 30))}`, {
+          cache: "no-store",
+        });
+        if (!res.ok) return;
+        const json = await res.json();
+        if (active && json && typeof json.status === "string") {
+          setMacroNews(json);
+        }
+      } catch {}
+    };
+    loadMacroNews();
+    const timer = window.setInterval(loadMacroNews, 180_000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [settings.news_window_mins]);
+
   const streamSymbolsKey = useMemo(() => {
-    const set = new Set<string>();
+    const set = new Set<string>([
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "ADAUSDT",
+      "AVAXUSDT",
+      "LINKUSDT",
+      "DOGEUSDT",
+      "LTCUSDT",
+      "SUIUSDT",
+      "NEARUSDT",
+      "ARBUSDT",
+      "OPUSDT",
+      "DOTUSDT",
+    ]);
     for (const p of broker?.positions || []) {
       set.add(p.symbol.toUpperCase());
     }
@@ -1139,12 +1190,25 @@ export default function BotControlCenter({
 
     const recordTick = (canonicalSym: string, rawPx: number) => {
       if (!Number.isFinite(rawPx) || rawPx <= 0) return;
-      wsFreshTickRef.current.set(canonicalSym, { price: rawPx, ts: Date.now() });
+      const now = Date.now();
+      wsFreshTickRef.current.set(canonicalSym, { price: rawPx, ts: now });
+      wsLastRealTickRef.current = now;
+      wsTickCounterRef.current += 1;
       pendingPrices.set(canonicalSym, rawPx);
       if (rafId === null) {
         rafId = window.requestAnimationFrame(flushFrame);
       }
     };
+
+    // Real tick-rate monitor (never lights up green unless real ticks arrived in the last 5s!)
+    const rateInterval = window.setInterval(() => {
+      if (!alive) return;
+      const count = wsTickCounterRef.current;
+      wsTickCounterRef.current = 0;
+      const fresh = Date.now() - wsLastRealTickRef.current < 5000;
+      setWsLiveActive(fresh);
+      setWsTicksPerSec(fresh ? count : 0);
+    }, 1000);
 
     const flushFrame = () => {
       rafId = null;
@@ -1152,7 +1216,7 @@ export default function BotControlCenter({
       const batch = new Map(pendingPrices);
       pendingPrices.clear();
 
-      // 1) Stream live 60fps prices into open positions & account balance/equity across EVERY broker
+      // 1) Stream live sub-100ms prices into open positions & account balance/equity across EVERY broker
       setBroker((prev) => {
         if (!prev || !prev.positions?.length) return prev;
         const isCrossFx =
@@ -1168,14 +1232,12 @@ export default function BotControlCenter({
           const rawStreamPx = batch.get(symUp);
           if (!rawStreamPx) return pos;
           let basis = 0;
-          if (prev.brokerType !== "BYBIT") {
-            const knownBasis = wsBasisOffsetRef.current.get(symUp);
-            if (knownBasis != null) {
-              basis = knownBasis;
-            } else if (pos.markPrice > 0 && Math.abs(pos.markPrice - rawStreamPx) < pos.markPrice * 0.015) {
-              basis = pos.markPrice - rawStreamPx;
-              wsBasisOffsetRef.current.set(symUp, basis);
-            }
+          const knownBasis = wsBasisOffsetRef.current.get(symUp);
+          if (knownBasis != null) {
+            basis = knownBasis;
+          } else if (pos.markPrice > 0 && Math.abs(pos.markPrice - rawStreamPx) < pos.markPrice * 0.02) {
+            basis = pos.markPrice - rawStreamPx;
+            wsBasisOffsetRef.current.set(symUp, basis);
           }
           const dec = symUp.includes("JPY") && !symUp.endsWith("USDT") ? 3 : pos.entryPrice < 10 ? 5 : 2;
           const livePx = Number((rawStreamPx + basis).toFixed(dec));
@@ -1216,7 +1278,7 @@ export default function BotControlCenter({
         };
       });
 
-      // 2) Stream live 60fps prices into Watchlist & Signals cards even when 0 positions are open
+      // 2) Stream live prices into Watchlist & Signals cards even when 0 positions are open
       setScanSignals((prev) => {
         if (!prev.length) return prev;
         let touched = false;
@@ -1232,7 +1294,80 @@ export default function BotControlCenter({
       });
     };
 
-    // 1) Bybit Public Linear Stream (Crypto USDT Perpetuals)
+    // 1) PRIMARY ULTRA-FAST STREAM: Binance Futures @bookTicker (90+ ticks/sec, sub-20ms globally)
+    const connectBinanceFutures = () => {
+      if (!alive) return;
+      try {
+        const ws = new WebSocket("wss://fstream.binance.com/stream");
+        wsBinanceRef.current = ws;
+        wsBinanceSubRef.current = new Set();
+        ws.onopen = () => {
+          if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          const cryptoSyms = Array.from(wsDesiredSymbolsRef.current).filter(
+            (s) => s.endsWith("USDT") && !s.startsWith("XAU")
+          );
+          const streams = cryptoSyms.map((s) => `${s.toLowerCase()}@bookTicker`);
+          if (streams.length > 0) {
+            ws.send(JSON.stringify({ method: "SUBSCRIBE", params: streams, id: 1 }));
+            cryptoSyms.forEach((s) => wsBinanceSubRef.current.add(s));
+          }
+        };
+        ws.onmessage = (evt) => {
+          if (!alive) return;
+          try {
+            const msg = JSON.parse(String(evt.data || "{}"));
+            const d = msg?.data;
+            if (!d?.s) return;
+            const sym = String(d.s).toUpperCase();
+            const bid = Number(d.b || 0);
+            const ask = Number(d.a || 0);
+            const mid = bid > 0 && ask > 0 ? (bid + ask) / 2 : bid || ask;
+            if (mid > 0) recordTick(sym, mid);
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (alive) timers.push(setTimeout(connectBinanceFutures, 1500));
+        };
+      } catch {}
+    };
+
+    // 2) Binance Spot @bookTicker (24/7 Gold PAXGUSDT -> XAUUSD / XAUTUSDT + Spot Crypto fallback)
+    let binanceSpotWs: WebSocket | null = null;
+    const connectBinanceSpot = () => {
+      if (!alive) return;
+      try {
+        binanceSpotWs = new WebSocket(
+          "wss://stream.binance.com:9443/stream?streams=paxgusdt@bookTicker/btcusdt@bookTicker/ethusdt@bookTicker/solusdt@bookTicker"
+        );
+        binanceSpotWs.onmessage = (evt) => {
+          if (!alive) return;
+          try {
+            const msg = JSON.parse(String(evt.data || "{}"));
+            const d = msg?.data;
+            if (!d?.s) return;
+            const sym = String(d.s).toUpperCase();
+            const bid = Number(d.b || 0);
+            const ask = Number(d.a || 0);
+            const mid = bid > 0 && ask > 0 ? (bid + ask) / 2 : bid || ask;
+            if (mid <= 0) return;
+            if (sym === "PAXGUSDT") {
+              recordTick("XAUUSD", mid);
+              recordTick("XAUTUSDT", mid);
+            } else {
+              const existing = wsFreshTickRef.current.get(sym);
+              if (!existing || Date.now() - existing.ts > 600) {
+                recordTick(sym, mid);
+              }
+            }
+          } catch {}
+        };
+        binanceSpotWs.onclose = () => {
+          if (alive) timers.push(setTimeout(connectBinanceSpot, 2000));
+        };
+      } catch {}
+    };
+
+    // 3) Bybit Public Linear Stream (Parallel regional crypto stream)
     const connectBybit = () => {
       if (!alive) return;
       try {
@@ -1241,7 +1376,6 @@ export default function BotControlCenter({
         wsBybitSubRef.current = new Set();
         ws.onopen = () => {
           if (!alive || ws.readyState !== WebSocket.OPEN) return;
-          setWsLiveActive(true);
           const cryptoSyms = Array.from(wsDesiredSymbolsRef.current).filter((s) => s.endsWith("USDT"));
           if (cryptoSyms.length > 0) {
             ws.send(JSON.stringify({ op: "subscribe", args: cryptoSyms.map((s) => `tickers.${s}`) }));
@@ -1256,17 +1390,19 @@ export default function BotControlCenter({
             if (!topic.startsWith("tickers.")) return;
             const sym = topic.slice(8).toUpperCase();
             const mark = Number(msg?.data?.markPrice || msg?.data?.lastPrice || 0);
-            recordTick(sym, mark);
-            if (sym === "XAUTUSDT") recordTick("XAUUSD", mark);
+            if (mark > 0) {
+              recordTick(sym, mark);
+              if (sym === "XAUTUSDT") recordTick("XAUUSD", mark);
+            }
           } catch {}
         };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBybit, 1800));
+          if (alive) timers.push(setTimeout(connectBybit, 5000));
         };
       } catch {}
     };
 
-    // 2) OKX V5 Public Stream (24/7 Gold XAUUSD, Silver XAGUSD & Major Crypto Backup)
+    // 4) OKX V5 Public Stream (Silver XAGUSD + regional Gold backup)
     let okxWs: WebSocket | null = null;
     const connectOkx = () => {
       if (!alive) return;
@@ -1274,17 +1410,12 @@ export default function BotControlCenter({
         okxWs = new WebSocket("wss://ws.okx.com:8443/ws/v5/public");
         okxWs.onopen = () => {
           if (!alive || !okxWs || okxWs.readyState !== WebSocket.OPEN) return;
-          setWsLiveActive(true);
           okxWs.send(
             JSON.stringify({
               op: "subscribe",
               args: [
                 { channel: "tickers", instId: "XAU-USDT-SWAP" },
                 { channel: "tickers", instId: "XAG-USDT-SWAP" },
-                { channel: "tickers", instId: "BTC-USDT-SWAP" },
-                { channel: "tickers", instId: "ETH-USDT-SWAP" },
-                { channel: "tickers", instId: "SOL-USDT-SWAP" },
-                { channel: "tickers", instId: "XRP-USDT-SWAP" },
               ],
             })
           );
@@ -1302,23 +1433,17 @@ export default function BotControlCenter({
                 recordTick("XAUTUSDT", px);
               } else if (d.instId === "XAG-USDT-SWAP") {
                 recordTick("XAGUSD", px);
-              } else if (typeof d.instId === "string" && d.instId.endsWith("-USDT-SWAP")) {
-                const sym = `${d.instId.split("-")[0]}USDT`;
-                const existing = wsFreshTickRef.current.get(sym);
-                if (!existing || Date.now() - existing.ts > 900) {
-                  recordTick(sym, px);
-                }
               }
             }
           } catch {}
         };
         okxWs.onclose = () => {
-          if (alive) timers.push(setTimeout(connectOkx, 2200));
+          if (alive) timers.push(setTimeout(connectOkx, 5000));
         };
       } catch {}
     };
 
-    // 3) Kraken V2 Public Stream (Live G10 Spot Forex for IQ Option, OANDA, MT5/MT4, cTrader, Deriv, Paper)
+    // 5) Kraken V2 Public Stream (Live G10 Spot Forex using Bid/Ask Midpoint for rapid tick updates!)
     const connectKrakenFx = () => {
       if (!alive) return;
       try {
@@ -1337,7 +1462,6 @@ export default function BotControlCenter({
         ];
         ws.onopen = () => {
           if (!alive || ws.readyState !== WebSocket.OPEN) return;
-          setWsLiveActive(true);
           ws.send(
             JSON.stringify({
               method: "subscribe",
@@ -1353,7 +1477,9 @@ export default function BotControlCenter({
             if (msg?.channel === "ticker" && Array.isArray(msg.data)) {
               for (const d of msg.data) {
                 const sym = String(d.symbol || "").replace("/", "").toUpperCase();
-                const px = Number(d.last || d.bid || 0);
+                const bid = Number(d.bid || 0);
+                const ask = Number(d.ask || 0);
+                const px = bid > 0 && ask > 0 ? (bid + ask) / 2 : Number(d.last || bid || ask || 0);
                 if (sym && px > 0) recordTick(sym, px);
               }
             }
@@ -1365,15 +1491,25 @@ export default function BotControlCenter({
       } catch {}
     };
 
+    connectBinanceFutures();
+    connectBinanceSpot();
+    connectKrakenFx();
     connectBybit();
     connectOkx();
-    connectKrakenFx();
 
     return () => {
       alive = false;
       setWsLiveActive(false);
+      setWsTicksPerSec(0);
+      clearInterval(rateInterval);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
       timers.forEach((t) => clearTimeout(t));
+      try {
+        wsBinanceRef.current?.close();
+      } catch {}
+      try {
+        binanceSpotWs?.close();
+      } catch {}
       try {
         wsBybitRef.current?.close();
       } catch {}
@@ -1383,6 +1519,7 @@ export default function BotControlCenter({
       try {
         wsKrakenRef.current?.close();
       } catch {}
+      wsBinanceRef.current = null;
       wsBybitRef.current = null;
       wsKrakenRef.current = null;
     };
@@ -1392,6 +1529,26 @@ export default function BotControlCenter({
   useEffect(() => {
     const desired = streamSymbolsKey.split(",").filter(Boolean);
     wsDesiredSymbolsRef.current = new Set(desired);
+
+    const bws = wsBinanceRef.current;
+    if (bws && bws.readyState === WebSocket.OPEN) {
+      const toSubBin = desired.filter(
+        (s) => s.endsWith("USDT") && !s.startsWith("XAU") && !wsBinanceSubRef.current.has(s)
+      );
+      if (toSubBin.length > 0) {
+        try {
+          bws.send(
+            JSON.stringify({
+              method: "SUBSCRIBE",
+              params: toSubBin.map((s) => `${s.toLowerCase()}@bookTicker`),
+              id: Date.now() % 100000,
+            })
+          );
+          toSubBin.forEach((s) => wsBinanceSubRef.current.add(s));
+        } catch {}
+      }
+    }
+
     const ws = wsBybitRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
     const toSub = desired.filter((s) => s.endsWith("USDT") && !wsBybitSubRef.current.has(s));
@@ -2347,8 +2504,11 @@ export default function BotControlCenter({
             </span>
             <span className="text-[10px] font-mono text-[var(--text-subtle)] shrink-0 inline-flex items-center gap-1">
               {wsLiveActive && isConnected && (
-                <span className="text-emerald-500 font-semibold" title="Direct 60fps WebSocket tick stream active">
-                  ⚡60fps
+                <span
+                  className="text-emerald-500 font-semibold tabular-nums"
+                  title="Real-time multi-venue WebSocket ticks flowing into your browser right now"
+                >
+                  ⚡{wsTicksPerSec > 0 ? `${wsTicksPerSec}/s` : "Live"}
                 </span>
               )}
               {broker?.latencyMs ? `${broker.latencyMs}ms` : ""}
@@ -2469,6 +2629,43 @@ export default function BotControlCenter({
             >
               {settings.hide_balances ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
             </TactileButton>
+
+            {macroNews && (
+              <TactileButton
+                onClick={() => selectNav("settings")}
+                className={`hidden xl:inline-flex items-center gap-1.5 h-9 px-3 rounded-xl glass-pill text-xs font-medium cursor-pointer ${
+                  macroNews.status === "BLACKOUT"
+                    ? "border-rose-500/45 bg-rose-500/12 text-rose-600 dark:text-rose-300"
+                    : macroNews.status === "UPCOMING"
+                    ? "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                    : ""
+                }`}
+                data-tip={
+                  macroNews.status === "BLACKOUT" && macroNews.activeEvents[0]
+                    ? `Macro News Blackout active (±${macroNews.windowMins}m): ${macroNews.activeEvents[0].country} ${macroNews.activeEvents[0].title}. Bots pause new entries & move profitable open trades to BE.`
+                    : macroNews.upcomingEvents[0]
+                    ? `Next High-Impact Macro Release: ${macroNews.upcomingEvents[0].country} ${macroNews.upcomingEvents[0].title} in ${Math.max(1, Math.round(macroNews.upcomingEvents[0].minutesUntil / 60))}h (${macroNews.upcomingEvents[0].minutesUntil}m). Auto-blackout ±${macroNews.windowMins}m.`
+                    : `Macro News Shield active (±${macroNews.windowMins}m blackout around High-Impact NFP, CPI, FOMC & Central Bank releases across all brokerages).`
+                }
+              >
+                <span
+                  className={`w-1.5 h-1.5 rounded-full ${
+                    macroNews.status === "BLACKOUT"
+                      ? "bg-rose-500 animate-pulse"
+                      : macroNews.status === "UPCOMING"
+                      ? "bg-amber-400"
+                      : "bg-emerald-500"
+                  }`}
+                />
+                <span className="font-mono">
+                  {macroNews.status === "BLACKOUT" && macroNews.activeEvents[0]
+                    ? `News Blackout · ${macroNews.activeEvents[0].country}`
+                    : macroNews.status === "UPCOMING" && macroNews.upcomingEvents[0]
+                    ? `News · ${macroNews.upcomingEvents[0].country} ${macroNews.upcomingEvents[0].minutesUntil}m`
+                    : "News Shield · Clear"}
+                </span>
+              </TactileButton>
+            )}
 
             <TactileButton
               onClick={() => selectNav("settings")}

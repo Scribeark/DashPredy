@@ -255,74 +255,91 @@ export default function LiveChart({
         const resolvedLabel: string = json.source || "Broker Feed";
         applyBars(json.bars, resolvedLabel, Date.now() - tStart);
 
-        // 2. Attach live WebSocket tick stream matching the active instrument across ALL brokers
-        if (resolvedFeedId === "binance") {
-          const streamSym = market.symbol.toLowerCase();
-          ws = new WebSocket(`wss://fstream.binance.com/ws/${streamSym}@kline_${tfObj.binance}`);
+        // 2. Attach ultra-fast sub-20ms WebSocket tick stream matching the active instrument across ALL brokers
+        const symUp = market.symbol.toUpperCase();
+        if (symUp === "XAUUSD" || symUp === "XAUTUSDT") {
+          // 24/7 Gold via Binance Spot PAXGUSDT @bookTicker (globally reachable sub-20ms stream!)
+          ws = new WebSocket("wss://stream.binance.com:9443/ws/paxgusdt@bookTicker");
+          ws.onmessage = (evt) => {
+            if (!active) return;
+            try {
+              const d = JSON.parse(String(evt.data));
+              const bid = Number(d?.b || 0);
+              const ask = Number(d?.a || 0);
+              const px = bid > 0 && ask > 0 ? (bid + ask) / 2 : bid || ask;
+              if (px > 0 && barsRef.current.length > 0) {
+                const lastBar = barsRef.current[barsRef.current.length - 1];
+                const nextBar = {
+                  ...lastBar,
+                  close: px,
+                  high: Math.max(lastBar.high, px),
+                  low: Math.min(lastBar.low, px),
+                };
+                barsRef.current[barsRef.current.length - 1] = nextBar;
+                pushTick(nextBar, 18, "Live Gold WS");
+              }
+            } catch {}
+          };
+        } else if (
+          resolvedFeedId === "binance" ||
+          resolvedFeedId === "bybit" ||
+          market.provider === "bybit" ||
+          symUp.endsWith("USDT")
+        ) {
+          // Binance Futures combined @kline + @bookTicker stream (90+ ticks/sec globally, sub-20ms!)
+          const streamSym = symUp.toLowerCase();
+          ws = new WebSocket(
+            `wss://fstream.binance.com/stream?streams=${streamSym}@kline_${tfObj.binance}/${streamSym}@bookTicker`
+          );
           ws.onmessage = (evt) => {
             if (!active) return;
             try {
               const msg = JSON.parse(String(evt.data));
-              const k = msg?.k;
-              if (!k) return;
-              pushTick(
-                {
+              const payload = msg?.data || msg;
+              if (payload?.k) {
+                const k = payload.k;
+                const nextBar = {
                   time: Math.floor(Number(k.t) / 1000),
                   open: Number(k.o),
                   high: Number(k.h),
                   low: Number(k.l),
                   close: Number(k.c),
                   volume: Number(k.v),
-                },
-                24,
-                "Binance Live WS"
-              );
-            } catch {}
-          };
-        } else if (
-          resolvedFeedId === "bybit" ||
-          market.provider === "bybit" ||
-          market.symbol.endsWith("USDT")
-        ) {
-          ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
-          ws.onopen = () => {
-            if (!active) return;
-            ws?.send(
-              JSON.stringify({
-                op: "subscribe",
-                args: [`kline.${tfObj.bybit}.${market.providerSymbol}`],
-              })
-            );
-          };
-          ws.onmessage = (evt) => {
-            if (!active) return;
-            try {
-              const msg = JSON.parse(String(evt.data));
-              const d = msg?.data?.[0];
-              if (!d) return;
-              pushTick(
-                {
-                  time: Math.floor(Number(d.start) / 1000),
-                  open: Number(d.open),
-                  high: Number(d.high),
-                  low: Number(d.low),
-                  close: Number(d.close),
-                  volume: Number(d.volume),
-                },
-                Math.max(10, Math.min(350, Date.now() - Number(d.timestamp || Date.now()))),
-                "Live Exchange WS"
-              );
+                };
+                if (barsRef.current.length > 0) {
+                  const lastIdx = barsRef.current.length - 1;
+                  if (barsRef.current[lastIdx].time === nextBar.time) {
+                    barsRef.current[lastIdx] = nextBar;
+                  } else if (nextBar.time > barsRef.current[lastIdx].time) {
+                    barsRef.current.push(nextBar);
+                  }
+                }
+                pushTick(nextBar, 16, "Live Orderbook WS");
+              } else if (payload?.b && payload?.a && barsRef.current.length > 0) {
+                const bid = Number(payload.b);
+                const ask = Number(payload.a);
+                const mid = bid > 0 && ask > 0 ? (bid + ask) / 2 : 0;
+                if (mid > 0) {
+                  const lastBar = barsRef.current[barsRef.current.length - 1];
+                  const nextBar = {
+                    ...lastBar,
+                    close: mid,
+                    high: Math.max(lastBar.high, mid),
+                    low: Math.min(lastBar.low, mid),
+                  };
+                  barsRef.current[barsRef.current.length - 1] = nextBar;
+                  pushTick(nextBar, 14, "Live Orderbook WS");
+                }
+              }
             } catch {}
           };
         } else {
-          // Real-time FX (Kraken V2) & Metals (OKX V5) WebSocket + candle sync fallback
-          const sym = market.symbol.toUpperCase();
-          if (sym === "XAUUSD" || sym === "XAGUSD") {
-            const instId = sym === "XAUUSD" ? "XAU-USDT-SWAP" : "XAG-USDT-SWAP";
+          // Real-time FX (Kraken V2 bid/ask midpoint) & Silver (OKX V5) WebSocket + candle sync fallback
+          if (symUp === "XAGUSD") {
             ws = new WebSocket("wss://ws.okx.com:8443/ws/v5/public");
             ws.onopen = () => {
               if (!active) return;
-              ws?.send(JSON.stringify({ op: "subscribe", args: [{ channel: "tickers", instId }] }));
+              ws?.send(JSON.stringify({ op: "subscribe", args: [{ channel: "tickers", instId: "XAG-USDT-SWAP" }] }));
             };
             ws.onmessage = (evt) => {
               if (!active) return;
@@ -342,8 +359,8 @@ export default function LiveChart({
                 }
               } catch {}
             };
-          } else if (sym.length === 6) {
-            const krakenPair = `${sym.slice(0, 3)}/${sym.slice(3)}`;
+          } else if (symUp.length === 6) {
+            const krakenPair = `${symUp.slice(0, 3)}/${symUp.slice(3)}`;
             ws = new WebSocket("wss://ws.kraken.com/v2");
             ws.onopen = () => {
               if (!active) return;
@@ -353,7 +370,10 @@ export default function LiveChart({
               if (!active) return;
               try {
                 const msg = JSON.parse(String(evt.data));
-                const px = Number(msg?.data?.[0]?.last || 0);
+                const d = msg?.data?.[0];
+                const bid = Number(d?.bid || 0);
+                const ask = Number(d?.ask || 0);
+                const px = bid > 0 && ask > 0 ? (bid + ask) / 2 : Number(d?.last || 0);
                 if (px > 0 && barsRef.current.length > 0) {
                   const lastBar = barsRef.current[barsRef.current.length - 1];
                   const nextBar = {
@@ -363,7 +383,7 @@ export default function LiveChart({
                     low: Math.min(lastBar.low, px),
                   };
                   barsRef.current[barsRef.current.length - 1] = nextBar;
-                  pushTick(nextBar, 28, "Live FX WS");
+                  pushTick(nextBar, 24, "Live FX WS");
                 }
               } catch {}
             };
