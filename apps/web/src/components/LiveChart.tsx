@@ -60,6 +60,7 @@ export default function LiveChart({
   const priceLinesRef = useRef<IPriceLine[]>([]);
   const onLivePriceRef = useRef(onLivePrice);
   onLivePriceRef.current = onLivePrice;
+  const barsRef = useRef<CandleBar[]>([]);
 
   const [status, setStatus] = useState<"connecting" | "live" | "error">("connecting");
   const [feedLabel, setFeedLabel] = useState<string>("Broker Feed");
@@ -178,6 +179,7 @@ export default function LiveChart({
 
     const applyBars = (bars: CandleBar[], srcLabel: string, latencyMs: number) => {
       if (!active || !bars.length || !candleSeriesRef.current) return;
+      barsRef.current = bars;
       candleSeriesRef.current.setData(
         bars.map((b) => ({
           time: b.time as UTCTimestamp,
@@ -253,8 +255,8 @@ export default function LiveChart({
         const resolvedLabel: string = json.source || "Broker Feed";
         applyBars(json.bars, resolvedLabel, Date.now() - tStart);
 
-        // 2. Attach live WebSocket tick stream matching the active brokerage feed
-        if (market.assetClass === "CRYPTO" && resolvedFeedId === "binance") {
+        // 2. Attach live WebSocket tick stream matching the active instrument across ALL brokers
+        if (resolvedFeedId === "binance") {
           const streamSym = market.symbol.toLowerCase();
           ws = new WebSocket(`wss://fstream.binance.com/ws/${streamSym}@kline_${tfObj.binance}`);
           ws.onmessage = (evt) => {
@@ -277,7 +279,11 @@ export default function LiveChart({
               );
             } catch {}
           };
-        } else if (market.assetClass === "CRYPTO" && resolvedFeedId === "bybit") {
+        } else if (
+          resolvedFeedId === "bybit" ||
+          market.provider === "bybit" ||
+          market.symbol.endsWith("USDT")
+        ) {
           ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
           ws.onopen = () => {
             if (!active) return;
@@ -309,7 +315,59 @@ export default function LiveChart({
             } catch {}
           };
         } else {
-          // Live broker poll every 12s for OKX, Kraken, Forex, Metals & Indices
+          // Real-time FX (Kraken V2) & Metals (OKX V5) WebSocket + candle sync fallback
+          const sym = market.symbol.toUpperCase();
+          if (sym === "XAUUSD" || sym === "XAGUSD") {
+            const instId = sym === "XAUUSD" ? "XAU-USDT-SWAP" : "XAG-USDT-SWAP";
+            ws = new WebSocket("wss://ws.okx.com:8443/ws/v5/public");
+            ws.onopen = () => {
+              if (!active) return;
+              ws?.send(JSON.stringify({ op: "subscribe", args: [{ channel: "tickers", instId }] }));
+            };
+            ws.onmessage = (evt) => {
+              if (!active) return;
+              try {
+                const msg = JSON.parse(String(evt.data));
+                const px = Number(msg?.data?.[0]?.last || 0);
+                if (px > 0 && barsRef.current.length > 0) {
+                  const lastBar = barsRef.current[barsRef.current.length - 1];
+                  const nextBar = {
+                    ...lastBar,
+                    close: px,
+                    high: Math.max(lastBar.high, px),
+                    low: Math.min(lastBar.low, px),
+                  };
+                  barsRef.current[barsRef.current.length - 1] = nextBar;
+                  pushTick(nextBar, 28, "Live Metals WS");
+                }
+              } catch {}
+            };
+          } else if (sym.length === 6) {
+            const krakenPair = `${sym.slice(0, 3)}/${sym.slice(3)}`;
+            ws = new WebSocket("wss://ws.kraken.com/v2");
+            ws.onopen = () => {
+              if (!active) return;
+              ws?.send(JSON.stringify({ method: "subscribe", params: { channel: "ticker", symbol: [krakenPair] } }));
+            };
+            ws.onmessage = (evt) => {
+              if (!active) return;
+              try {
+                const msg = JSON.parse(String(evt.data));
+                const px = Number(msg?.data?.[0]?.last || 0);
+                if (px > 0 && barsRef.current.length > 0) {
+                  const lastBar = barsRef.current[barsRef.current.length - 1];
+                  const nextBar = {
+                    ...lastBar,
+                    close: px,
+                    high: Math.max(lastBar.high, px),
+                    low: Math.min(lastBar.low, px),
+                  };
+                  barsRef.current[barsRef.current.length - 1] = nextBar;
+                  pushTick(nextBar, 28, "Live FX WS");
+                }
+              } catch {}
+            };
+          }
           pollTimer = window.setInterval(async () => {
             if (!active) return;
             try {
@@ -321,7 +379,10 @@ export default function LiveChart({
               );
               const pj = await pr.json();
               const latest = pj?.bars?.[pj.bars.length - 1];
-              if (latest) pushTick(latest, 45, pj.source || resolvedLabel);
+              if (latest) {
+                if (barsRef.current.length > 0) barsRef.current[barsRef.current.length - 1] = latest;
+                pushTick(latest, 45, pj.source || resolvedLabel);
+              }
             } catch {}
           }, 12000);
         }

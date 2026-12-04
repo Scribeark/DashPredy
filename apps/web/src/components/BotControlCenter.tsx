@@ -1101,78 +1101,13 @@ export default function BotControlCenter({
       ...next,
       bot_states: botBlob,
     };
-    const activeAccId = broker?.accountId || accounts.find((a) => a.is_active)?.id;
-    await Promise.all([
-      fetch("/api/settings", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      }),
-      activeAccId
-        ? fetch("/api/accounts", {
-            method: "PATCH",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              id: activeAccId,
-              brokerConfig: {
-                bot_submission_mode: next.bot_submission_mode,
-                bot_states: botBlob,
-              },
-            }),
-          }).catch(() => {})
-        : Promise.resolve(),
-    ]);
+    // Single unified account store (`user_settings`) — applies identically to EVERY connected brokerage
+    await fetch("/api/settings", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
   };
-
-  // Per-brokerage isolated controls: load that specific broker's saved bot states, limits, 3% split & mode when switching brokers
-  const loadedBrokerCfgIdRef = useRef<string>("");
-  useEffect(() => {
-    const activeRow =
-      accounts.find((a) => a.id === broker?.accountId) || accounts.find((a) => a.is_active);
-    if (!activeRow?.id || loadedBrokerCfgIdRef.current === activeRow.id) return;
-    loadedBrokerCfgIdRef.current = activeRow.id;
-
-    const sm = activeRow.symbol_map;
-    const cfg =
-      sm && typeof sm === "object" && sm._brokerConfig && typeof sm._brokerConfig === "object"
-        ? (sm._brokerConfig as Record<string, unknown>)
-        : null;
-    if (!cfg) return;
-
-    if (typeof cfg.bot_submission_mode === "string") {
-      setSettings((prev) => ({
-        ...prev,
-        bot_submission_mode: cfg.bot_submission_mode as UserSettingsState["bot_submission_mode"],
-      }));
-    }
-    const bs =
-      cfg.bot_states && typeof cfg.bot_states === "object"
-        ? (cfg.bot_states as Record<string, unknown>)
-        : null;
-    if (bs) {
-      if (Array.isArray(bs._enabledStrategies) && bs._enabledStrategies.length > 0) {
-        setEnabledStrategies(bs._enabledStrategies.map(String));
-      }
-      if (bs._portfolioSplit && typeof bs._portfolioSplit === "object") {
-        setPortfolioSplit(normalizePortfolioSplitConfig(bs._portfolioSplit));
-      }
-      if (bs._botLimits && typeof bs._botLimits === "object") {
-        setBotLimits(normalizeBotLimitsConfig(bs._botLimits));
-      }
-      setBots((prev) =>
-        prev.map((b) => {
-          const saved = bs[b.id] as { state?: BotState; dispatchMode?: BotDispatchMode } | undefined;
-          return saved
-            ? {
-                ...b,
-                state: saved.state || b.state,
-                dispatchMode: saved.dispatchMode || "inherit",
-              }
-            : b;
-        })
-      );
-    }
-  }, [accounts, broker?.accountId]);
 
   // Universal Multi-Venue 60/120fps (`requestAnimationFrame`) Browser WebSocket Hub
   // Applies to EVERY connected brokerage (Bybit, IQ Option, Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Paper, etc.):
@@ -1189,9 +1124,12 @@ export default function BotControlCenter({
     for (const p of broker?.positions || []) {
       set.add(p.symbol.toUpperCase());
     }
+    for (const sig of scanSignals) {
+      set.add(sig.symbol.toUpperCase());
+    }
     if (market?.symbol) set.add(market.symbol.toUpperCase());
     return Array.from(set).sort().join(",");
-  }, [broker?.positions, market?.symbol]);
+  }, [broker?.positions, scanSignals, market?.symbol]);
 
   useEffect(() => {
     let alive = true;
@@ -1214,6 +1152,7 @@ export default function BotControlCenter({
       const batch = new Map(pendingPrices);
       pendingPrices.clear();
 
+      // 1) Stream live 60fps prices into open positions & account balance/equity across EVERY broker
       setBroker((prev) => {
         if (!prev || !prev.positions?.length) return prev;
         const isCrossFx =
@@ -1275,6 +1214,21 @@ export default function BotControlCenter({
           totalEquity: nextEquity,
           availableBalance: nextAvailable,
         };
+      });
+
+      // 2) Stream live 60fps prices into Watchlist & Signals cards even when 0 positions are open
+      setScanSignals((prev) => {
+        if (!prev.length) return prev;
+        let touched = false;
+        const next = prev.map((sig) => {
+          const livePx = batch.get(sig.symbol.toUpperCase());
+          if (!livePx) return sig;
+          const rounded = Number(livePx.toFixed(sig.decimals));
+          if (rounded === sig.price) return sig;
+          touched = true;
+          return { ...sig, price: rounded };
+        });
+        return touched ? next : prev;
       });
     };
 
@@ -1826,12 +1780,6 @@ export default function BotControlCenter({
   };
 
   const isConnected = Boolean(broker?.connected);
-  const isUtaMarginBroker =
-    broker?.accountingStyle === "UTA_MARGIN" ||
-    (!broker?.accountingStyle &&
-      ["BYBIT", "BINANCE", "OKX", "BITGET", "KUCOIN", "KRAKEN", "COINBASE", "GATEIO", "MEXC"].includes(
-        String(broker?.providerTag || broker?.brokerType || "").toUpperCase()
-      ));
   const equityVal = broker?.usdtBalance || broker?.totalEquity || 0;
   const openCount = broker?.positions?.length || 0;
   const pendingApprovals = approvals.filter((a) => a.status === "pending");
@@ -2408,22 +2356,16 @@ export default function BotControlCenter({
           </div>
           <div className="mt-1.5 space-y-0.5">
             <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[10px] text-[var(--text-subtle)]">
-                {isUtaMarginBroker ? "Balance" : "Available"}
-              </span>
+              <span className="text-[10px] text-[var(--text-subtle)]">Balance</span>
               <span className="text-sm font-mono font-bold tabular-nums">
-                {isConnected
-                  ? fmtUsd(isUtaMarginBroker ? broker?.walletBalance : broker?.availableBalance)
-                  : "Connect under Brokers"}
+                {isConnected ? fmtUsd(broker?.walletBalance) : "Connect under Brokers"}
               </span>
             </div>
             {isConnected && (
               <div className="flex items-baseline justify-between gap-2">
-                <span className="text-[10px] text-[var(--text-subtle)]">
-                  {isUtaMarginBroker ? "Margin Bal" : "Equity"}
-                </span>
+                <span className="text-[10px] text-[var(--text-subtle)]">Available</span>
                 <span className="text-[11px] font-mono font-medium text-[var(--text-muted)] tabular-nums">
-                  {fmtUsd(broker?.totalEquity)}
+                  {fmtUsd(broker?.availableBalance)}
                 </span>
               </div>
             )}
@@ -2641,49 +2583,32 @@ export default function BotControlCenter({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
                 <div
                   className="glass-panel rounded-2xl p-5"
-                  data-tip={
-                    isUtaMarginBroker
-                      ? "Account Balance — Current settled collateral in your connected exchange wallet, with Available Margin shown below"
-                      : "Available Balance (Free Margin) — Matches your broker's top-level Available figure (Equity minus Used Margin)"
-                  }
+                  data-tip="Account Balance — Current settled wallet balance, with live Available Balance (Free Margin) shown below"
                 >
-                  <div className="text-xs text-[var(--text-muted)]">
-                    {isUtaMarginBroker ? "Account Balance" : "Available Balance"}
-                  </div>
+                  <div className="text-xs text-[var(--text-muted)]">Account Balance</div>
                   <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
-                    {isConnected
-                      ? fmtUsd(isUtaMarginBroker ? broker?.walletBalance : broker?.availableBalance)
-                      : "—"}
+                    {isConnected ? fmtUsd(broker?.walletBalance) : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
-                    {isUtaMarginBroker
-                      ? `Available: ${isConnected ? fmtUsd(broker?.availableBalance) : "—"}`
-                      : `Settled Cash: ${isConnected ? fmtUsd(broker?.walletBalance) : "—"}`}
+                    Available: {isConnected ? fmtUsd(broker?.availableBalance) : "—"}
                   </div>
                 </div>
 
                 <div
                   className="glass-panel rounded-2xl p-5"
-                  data-tip={
-                    isUtaMarginBroker
-                      ? "Margin Balance — Matches Unified Trading Account Margin Balance (Wallet Balance + Floating P&L across collateral)"
-                      : "Total Equity — Matches Cross-Margin Equity, with locked Margin & Margin Level shown below"
-                  }
+                  data-tip="Total Equity — Live Account Equity (Margin Balance on crypto exchanges / Cross-Margin Equity on FX & CFDs)"
                 >
-                  <div className="text-xs text-[var(--text-muted)]">
-                    {isUtaMarginBroker ? "Margin Balance" : "Total Equity"}
-                  </div>
+                  <div className="text-xs text-[var(--text-muted)]">Total Equity</div>
                   <div className="text-2xl font-mono font-bold mt-1.5 tabular-nums">
                     {isConnected ? fmtUsd(broker?.totalEquity) : "—"}
                   </div>
                   <div className="text-xs text-[var(--text-subtle)] mt-1 font-mono truncate">
                     {isConnected
-                      ? isUtaMarginBroker &&
-                        typeof broker?.usdtBalance === "number" &&
-                        Math.abs((broker.walletBalance || 0) - broker.usdtBalance) > 100
+                      ? typeof broker?.usedMargin === "number" && broker.usedMargin > 0
+                        ? `${formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)} · Margin ${fmtUsd(broker.usedMargin)}`
+                        : typeof broker?.usdtBalance === "number" &&
+                          Math.abs((broker.walletBalance || 0) - broker.usdtBalance) > 100
                         ? `${formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)} · USDT ${fmtUsd(broker.usdtBalance)}`
-                        : !isUtaMarginBroker && typeof broker?.usedMargin === "number"
-                        ? `Margin: ${fmtUsd(broker.usedMargin)} (${broker.marginLevel ?? 0}%)`
                         : formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)
                       : "No broker active"}
                   </div>

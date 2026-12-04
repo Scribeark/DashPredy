@@ -206,24 +206,9 @@ async function runTickForUser(
   const activeBroker = brokerRows?.[0] || null;
   const founder = isFounderEmail(email);
 
-  // Per-brokerage isolated controls (within the single signed-in account):
-  // overlay activeBroker.symbol_map._brokerConfig on top of user_settings defaults
-  const brokerSymbolMap =
-    activeBroker?.symbol_map && typeof activeBroker.symbol_map === "object"
-      ? (activeBroker.symbol_map as Record<string, unknown>)
-      : {};
-  const brokerCfg =
-    brokerSymbolMap._brokerConfig && typeof brokerSymbolMap._brokerConfig === "object"
-      ? (brokerSymbolMap._brokerConfig as Record<string, unknown>)
-      : {};
-  const brokerBotBlob =
-    brokerCfg.bot_states && typeof brokerCfg.bot_states === "object"
-      ? (brokerCfg.bot_states as Record<string, unknown>)
-      : {};
-
+  // Unified App Account Controls (`user_settings` single source of truth across ALL connected brokerages)
   const botStates: Record<string, unknown> = {
     ...((settings?.bot_states || {}) as Record<string, unknown>),
-    ...brokerBotBlob,
   };
   const portfolioSplit: PortfolioSplitConfig = normalizePortfolioSplitConfig(
     botStates._portfolioSplit
@@ -238,10 +223,7 @@ async function runTickForUser(
     }
   }
 
-  const globalMode: string =
-    typeof brokerCfg.bot_submission_mode === "string"
-      ? brokerCfg.bot_submission_mode
-      : settings?.bot_submission_mode || "approve";
+  const globalMode: string = settings?.bot_submission_mode || "approve";
   report.mode = globalMode;
 
   // Check if user has any auto-trade intent (either global auto, or at least 1 pair set to auto, or approve)
@@ -1103,6 +1085,10 @@ async function runTickForUser(
       const decGeneric = activeBroker.encrypted_credentials
         ? decryptCredentials(activeBroker.encrypted_credentials)
         : null;
+      const brokerSymbolMap =
+        activeBroker.symbol_map && typeof activeBroker.symbol_map === "object"
+          ? (activeBroker.symbol_map as Record<string, unknown>)
+          : {};
       const uniSnap = await syncUniversalBrokerAccount({
         supabase: adminSb,
         userId,
@@ -1300,7 +1286,7 @@ async function runTickForUser(
       const filteredUniUniverse = Array.from(new Set(uniUniverse)).filter((s) => !uniOpenSyms.has(s));
 
       let uniBtcBars: CandleBar[] = [];
-      const uniScanResults = await Promise.all(
+      let uniScanResults = await Promise.all(
         filteredUniUniverse.map(async (sym) => {
           try {
             const { bars, source } = await fetchBrokerCandles(sym, "15", 130, "auto");
@@ -1317,6 +1303,27 @@ async function runTickForUser(
           }
         })
       );
+      if (!uniScanResults.some((s) => s !== null && s.verdict === "APPROVED" && s.side !== "NEUTRAL")) {
+        const htfUni = await Promise.all(
+          filteredUniUniverse.map(async (sym) => {
+            try {
+              const { bars, source } = await fetchBrokerCandles(sym, "60", 130, "auto");
+              if (bars.length < 35) return null;
+              return analyzeMarketWithStrategies(sym, source, bars, {
+                aiMode: "a_plus",
+                targetRR,
+                enabledStrategyIds: uniEnabledStrats,
+                customRules: (customRules || []) as CustomRuleInput[],
+              });
+            } catch {
+              return null;
+            }
+          })
+        );
+        if (htfUni.some((s) => s !== null)) {
+          uniScanResults = htfUni;
+        }
+      }
       report.scanned = filteredUniUniverse.length;
       if (uniBtcBars.length === 0) {
         try {
@@ -1756,7 +1763,8 @@ async function runTickForUser(
   });
 
   let btcBarsForShield: CandleBar[] = [];
-  const scanResults = await Promise.all(
+  let scanTfUsed: "15" | "60" = "15";
+  let scanResults = await Promise.all(
     scanUniverse.map(async (sym) => {
       try {
         const { bars, source } = await fetchBrokerCandles(sym, "15", 130, feedSource);
@@ -1773,6 +1781,30 @@ async function runTickForUser(
       }
     })
   );
+  // Higher-timeframe 1h fallback whenever 15m has zero A+ setups (parity across ALL brokerages)
+  if (!scanResults.some((s) => s !== null && s.verdict === "APPROVED" && s.side !== "NEUTRAL")) {
+    scanTfUsed = "60";
+    const htfResults = await Promise.all(
+      scanUniverse.map(async (sym) => {
+        try {
+          const { bars, source } = await fetchBrokerCandles(sym, "60", 130, feedSource);
+          if (bars.length < 35) return null;
+          return analyzeMarketWithStrategies(sym, source, bars, {
+            aiMode: "a_plus",
+            targetRR,
+            enabledStrategyIds: effectiveEnabledStrategies,
+            customRules: (customRules || []) as CustomRuleInput[],
+          });
+        } catch {
+          return null;
+        }
+      })
+    );
+    if (htfResults.some((s) => s !== null)) {
+      scanResults = htfResults;
+    }
+  }
+  void scanTfUsed;
   if (btcBarsForShield.length === 0) {
     try {
       const { bars } = await fetchBrokerCandles("BTCUSDT", "15", 20, feedSource);

@@ -259,8 +259,7 @@ export async function PATCH(req: NextRequest) {
 
   if (
     body.action === "resetDailyCap" ||
-    (body.dailyDrawdown && typeof body.dailyDrawdown === "object") ||
-    (body.brokerConfig && typeof body.brokerConfig === "object")
+    (body.dailyDrawdown && typeof body.dailyDrawdown === "object")
   ) {
     const { data: existing } = await supabase
       .from("broker_accounts")
@@ -272,6 +271,7 @@ export async function PATCH(req: NextRequest) {
       existing?.symbol_map && typeof existing.symbol_map === "object"
         ? { ...(existing.symbol_map as Record<string, unknown>) }
         : {};
+    delete nextMap._brokerConfig;
     if (body.action === "resetDailyCap") {
       const rolloverTz = typeof body.rolloverTz === "string" ? body.rolloverTz : "UTC";
       const todayKey = getTradingDayKey(rolloverTz);
@@ -293,16 +293,6 @@ export async function PATCH(req: NextRequest) {
     }
     if (body.dailyDrawdown && typeof body.dailyDrawdown === "object") {
       nextMap = mergeBrokerDrawdownIntoSymbolMap(nextMap, body.dailyDrawdown);
-    }
-    if (body.brokerConfig && typeof body.brokerConfig === "object") {
-      const prevCfg =
-        nextMap._brokerConfig && typeof nextMap._brokerConfig === "object"
-          ? (nextMap._brokerConfig as Record<string, unknown>)
-          : {};
-      nextMap._brokerConfig = {
-        ...prevCfg,
-        ...(body.brokerConfig as Record<string, unknown>),
-      };
     }
     patch.symbol_map = nextMap;
   }
