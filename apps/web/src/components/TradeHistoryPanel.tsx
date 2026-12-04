@@ -34,10 +34,21 @@ interface HistorySummary {
   };
 }
 
+interface LivePosLite {
+  id?: string;
+  symbol: string;
+  side: "BUY" | "SELL";
+  markPrice: number;
+  unrealisedPnl: number;
+  stopLoss: number;
+  takeProfit: number;
+}
+
 interface Props {
   hideBalances: boolean;
   activeBrokerId?: string;
   activeBrokerLabel?: string;
+  livePositions?: LivePosLite[];
 }
 
 const ORIGIN_META: Record<
@@ -69,6 +80,7 @@ export default function TradeHistoryPanel({
   hideBalances,
   activeBrokerId,
   activeBrokerLabel,
+  livePositions,
 }: Props) {
   const [loading, setLoading] = useState(true);
   const [trades, setTrades] = useState<UnifiedTradeHistoryItem[]>([]);
@@ -84,8 +96,8 @@ export default function TradeHistoryPanel({
   const [originFilter, setOriginFilter] = useState<"ALL" | TradeOrigin>("ALL");
   const [query, setQuery] = useState("");
 
-  const loadHistory = useCallback(async (silent = false) => {
-    setLoading(true);
+  const loadHistory = useCallback(async (silent = false, showSpinner = true) => {
+    if (showSpinner) setLoading(true);
     try {
       const res = await fetch("/api/trades/history", { cache: "no-store" });
       const data = await res.json();
@@ -99,7 +111,7 @@ export default function TradeHistoryPanel({
     } catch {
       if (!silent) toast.error("Network error loading trade history");
     } finally {
-      setLoading(false);
+      if (showSpinner) setLoading(false);
     }
   }, []);
 
@@ -114,12 +126,54 @@ export default function TradeHistoryPanel({
       winRatePct: 0,
       byOrigin: { MANUAL: 0, TRADING_BOT: 0, AI: 0 },
     });
-    loadHistory(true);
+    loadHistory(true, true);
+
+    // Live background sync every 3s while tab is visible (zero spinner flicker)
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      if (!alive) return;
+      timer = setTimeout(async () => {
+        if (!alive) return;
+        if (typeof document === "undefined" || document.visibilityState === "visible") {
+          await loadHistory(true, false);
+        }
+        poll();
+      }, 3000);
+    };
+    poll();
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+    };
   }, [loadHistory, activeBrokerId, activeBrokerLabel]);
+
+  // Overlay 1-second live mark price & floating P&L from parent broker stream onto OPEN rows
+  const liveTrades = useMemo(() => {
+    if (!livePositions || livePositions.length === 0) return trades;
+    const byId = new Map<string, LivePosLite>();
+    const bySymSide = new Map<string, LivePosLite>();
+    for (const lp of livePositions) {
+      if (lp.id) byId.set(`open-iq-${lp.id}`, lp);
+      bySymSide.set(`${lp.symbol.toUpperCase()}:${lp.side}`, lp);
+    }
+    return trades.map((t) => {
+      if (t.status !== "OPEN") return t;
+      const match = byId.get(t.id) || bySymSide.get(`${t.symbol.toUpperCase()}:${t.side}`);
+      if (!match) return t;
+      return {
+        ...t,
+        exitOrMarkPrice: match.markPrice || t.exitOrMarkPrice,
+        pnlUsd: match.unrealisedPnl,
+        slPrice: match.stopLoss || t.slPrice,
+        tpPrice: match.takeProfit || t.tpPrice,
+      };
+    });
+  }, [trades, livePositions]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return trades.filter((t) => {
+    return liveTrades.filter((t) => {
       if (statusFilter !== "ALL" && t.status !== statusFilter) return false;
       if (originFilter !== "ALL" && t.origin !== originFilter) return false;
       if (
@@ -132,7 +186,7 @@ export default function TradeHistoryPanel({
       }
       return true;
     });
-  }, [trades, statusFilter, originFilter, query]);
+  }, [liveTrades, statusFilter, originFilter, query]);
 
   const fmtUsd = (val: number) => {
     if (hideBalances) return "••••";

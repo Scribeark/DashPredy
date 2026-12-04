@@ -31,9 +31,12 @@ export async function POST(req: NextRequest) {
     // IQ Option active broker path
     if (resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
       const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO");
-      const pos = iqSnap.positions.find(
-        (p) => p.symbol.toUpperCase().replace(/[^A-Z0-9]/g, "") === symbol.replace(/[^A-Z0-9]/g, "")
-      );
+      const targetId = body.positionId ? String(body.positionId) : null;
+      const pos = targetId
+        ? iqSnap.positions.find((p) => String(p.id) === targetId)
+        : iqSnap.positions.find(
+            (p) => p.symbol.toUpperCase().replace(/[^A-Z0-9]/g, "") === symbol.replace(/[^A-Z0-9]/g, "")
+          );
       if (!pos) {
         return NextResponse.json({ ok: false, error: `No open IQ Option position found for ${symbol}.` }, { status: 404 });
       }

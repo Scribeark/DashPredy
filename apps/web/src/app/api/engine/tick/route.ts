@@ -349,7 +349,7 @@ async function runTickForUser(
               report.managedPositions.push(
                 `${sym}: captured +$${p.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
               );
-              await adminSb
+              let upd = adminSb
                 .from("trade_history")
                 .update({
                   status: "CLOSED",
@@ -359,8 +359,11 @@ async function runTickForUser(
                   notes: evalRes.reason,
                 })
                 .eq("user_id", userId)
+                .eq("broker_type", "IQ_OPTION")
                 .eq("symbol", sym)
                 .eq("status", "OPEN");
+              if (activeBroker?.id) upd = upd.eq("broker_account_id", activeBroker.id);
+              await upd;
             }
           }
         }
@@ -1036,7 +1039,7 @@ async function runTickForUser(
             report.managedPositions.push(
               `${pos.symbol}: captured +$${pos.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
             );
-            await adminSb
+            let upd = adminSb
               .from("trade_history")
               .update({
                 status: "CLOSED",
@@ -1046,8 +1049,11 @@ async function runTickForUser(
                 notes: evalRes.reason,
               })
               .eq("user_id", userId)
+              .eq("broker_type", activeBroker?.broker_type || "BYBIT")
               .eq("symbol", sym)
               .eq("status", "OPEN");
+            if (activeBroker?.id) upd = upd.eq("broker_account_id", activeBroker.id);
+            await upd;
           }
         }
       }

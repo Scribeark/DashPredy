@@ -113,6 +113,7 @@ interface Props {
 }
 
 interface BybitPosition {
+  id?: string;
   symbol: string;
   side: "BUY" | "SELL";
   size: number;
@@ -388,6 +389,7 @@ export default function BotControlCenter({
   const [broker, setBroker] = useState<BrokerSnapshot | null>(null);
   const [brokerInstruments, setBrokerInstruments] = useState<MarketInstrument[] | null>(null);
   const [syncing, setSyncing] = useState(false);
+  const syncInFlightRef = useRef<boolean>(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
   const [syncFlash, setSyncFlash] = useState(false);
   const scanReqIdRef = useRef<number>(0);
@@ -609,7 +611,9 @@ export default function BotControlCenter({
   );
 
   const syncBroker = useCallback(async (silent = false) => {
-    setSyncing(true);
+    if (silent && syncInFlightRef.current) return;
+    syncInFlightRef.current = true;
+    if (!silent) setSyncing(true);
     const t0 = Date.now();
     try {
       const res = await fetch("/api/bybit/sync", { cache: "no-store" });
@@ -647,7 +651,8 @@ export default function BotControlCenter({
     } catch {
       if (!silent) toast.error("Failed to sync broker account");
     } finally {
-      setSyncing(false);
+      syncInFlightRef.current = false;
+      if (!silent) setSyncing(false);
     }
   }, []);
 
@@ -863,11 +868,37 @@ export default function BotControlCenter({
     [syncBroker, loadWorkspaceState]
   );
 
+  // Real-time ~1-second live broker sync loop (overlap-guarded & pauses cleanly when tab is hidden)
   useEffect(() => {
-    syncBroker(true);
+    let alive = true;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
     loadWorkspaceState();
-    const id = setInterval(() => syncBroker(true), 20000);
-    return () => clearInterval(id);
+
+    const loop = async () => {
+      if (!alive) return;
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        await syncBroker(true);
+      }
+      if (alive) {
+        timer = setTimeout(loop, 1000);
+      }
+    };
+
+    const onVisChange = () => {
+      if (document.visibilityState === "visible" && alive) {
+        if (timer) clearTimeout(timer);
+        loop();
+      }
+    };
+
+    loop();
+    document.addEventListener("visibilitychange", onVisChange);
+    return () => {
+      alive = false;
+      if (timer) clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisChange);
+    };
   }, [syncBroker, loadWorkspaceState]);
 
   // Real-time cloud auto-trading heartbeat every 60s while Auto-Trade is active & drawdown is safe
@@ -1105,7 +1136,11 @@ export default function BotControlCenter({
     const res = await fetch("/api/bybit/breakeven", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ symbol: pos.symbol, entryPrice: pos.entryPrice }),
+      body: JSON.stringify({
+        symbol: pos.symbol,
+        positionId: pos.id,
+        entryPrice: pos.entryPrice,
+      }),
     });
     const data = await res.json();
     if (!data.ok) return toast.error(data.error || "Failed to move stop");
@@ -1117,7 +1152,7 @@ export default function BotControlCenter({
     const res = await fetch("/api/bybit/close", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ symbol: pos.symbol }),
+      body: JSON.stringify({ symbol: pos.symbol, positionId: pos.id }),
     });
     const data = await res.json();
     if (!data.ok) return toast.error(data.error || "Failed to close position");
@@ -1612,8 +1647,8 @@ export default function BotControlCenter({
                 </td>
               </tr>
             ) : (
-              broker.positions.map((p) => (
-                <tr key={p.symbol} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors">
+              broker.positions.map((p, idx) => (
+                <tr key={p.id || `${p.symbol}-${p.side}-${p.entryPrice}-${idx}`} className="hover:bg-black/[0.02] dark:hover:bg-white/[0.02] transition-colors">
                   <td className="px-5 py-3.5 font-bold">
                     <button
                       type="button"
@@ -2910,6 +2945,7 @@ export default function BotControlCenter({
               hideBalances={settings.hide_balances}
               activeBrokerId={broker?.accountId}
               activeBrokerLabel={formatBrokerDisplayName(broker?.accountLabel, broker?.brokerType)}
+              livePositions={broker?.positions}
             />
           )}
 

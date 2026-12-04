@@ -162,6 +162,49 @@ export async function GET() {
     const items: UnifiedTradeHistoryItem[] = [];
     const seenKeys = new Set<string>();
 
+    // Helper to match live broker trade metadata (origin, strategy, confidence) from DB logs
+    const findDbMeta = (
+      orderId: string | undefined,
+      sym: string,
+      side: "BUY" | "SELL",
+      openedAtIso?: string | null
+    ) => {
+      if (orderId && originByOrderId.has(orderId)) {
+        return originByOrderId.get(orderId);
+      }
+      if (openedAtIso) {
+        const targetMs = new Date(openedAtIso).getTime();
+        if (Number.isFinite(targetMs)) {
+          let bestRow: (typeof historyRows)[number] | null = null;
+          let bestDiff = 180_000; // within 3 minutes
+          for (const h of historyRows) {
+            if (String(h.symbol || "").toUpperCase() !== sym) continue;
+            const hSide = String(h.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+            if (hSide !== side) continue;
+            const hMs = new Date(h.opened_at || h.created_at).getTime();
+            const diff = Math.abs(hMs - targetMs);
+            if (diff < bestDiff) {
+              bestDiff = diff;
+              bestRow = h;
+            }
+          }
+          if (bestRow) {
+            return {
+              origin: (["MANUAL", "TRADING_BOT", "AI"].includes(String(bestRow.origin))
+                ? String(bestRow.origin)
+                : "TRADING_BOT") as TradeOrigin,
+              strategy: String(bestRow.strategy_name || "Trading Bot"),
+              aiConfidence: bestRow.ai_confidence != null ? Number(bestRow.ai_confidence) : null,
+              openedAt: bestRow.opened_at || bestRow.created_at,
+            };
+          }
+        }
+      }
+      return originBySymbol.get(sym);
+    };
+
+    let iqLiveAuthoritative = false;
+
     // 1. Live active broker OPEN & CLOSED trades
     if (resolved.connected && resolved.creds && resolved.brokerType === "BYBIT") {
       try {
@@ -245,22 +288,20 @@ export async function GET() {
           syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO"),
           fetchIqOptionClosedHistory(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO"),
         ]);
+        iqLiveAuthoritative = true;
 
         for (const p of iqSnap.positions || []) {
           const sym = p.symbol.toUpperCase();
-          const meta = originByOrderId.get(p.id) || originBySymbol.get(sym);
-          seenKeys.add(`OPEN:IQ:${p.id}`);
+          const meta = findDbMeta(p.id, sym, p.side, p.openedAt);
+          seenKeys.add(`OPEN:IQ_OPTION:${p.id}`);
           items.push({
             id: `open-iq-${p.id}`,
             symbol: sym,
             side: p.side,
             status: "OPEN",
-            origin: meta?.origin || "MANUAL",
+            origin: meta?.origin || "TRADING_BOT",
             strategyName: meta?.strategy || "IQ Option",
-            brokerLabel:
-              resolved.accountLabel && !/mcp/i.test(resolved.accountLabel)
-                ? resolved.accountLabel
-                : "IQ Option",
+            brokerLabel: "IQ Option",
             brokerType: "IQ_OPTION",
             qty: p.size,
             entryPrice: p.entryPrice,
@@ -276,19 +317,16 @@ export async function GET() {
 
         for (const c of iqClosed) {
           const sym = c.symbol.toUpperCase();
-          const meta = originByOrderId.get(c.id) || originBySymbol.get(sym);
-          seenKeys.add(`CLOSED:IQ:${c.id}`);
+          const meta = findDbMeta(c.id, sym, c.side, c.openedAt);
+          seenKeys.add(`CLOSED:IQ_OPTION:${c.id}`);
           items.push({
             id: `closed-iq-${c.id}`,
             symbol: sym,
             side: c.side,
             status: "CLOSED",
-            origin: meta?.origin || "MANUAL",
+            origin: meta?.origin || "TRADING_BOT",
             strategyName: meta?.strategy || "IQ Option",
-            brokerLabel:
-              resolved.accountLabel && !/mcp/i.test(resolved.accountLabel)
-                ? resolved.accountLabel
-                : "IQ Option",
+            brokerLabel: "IQ Option",
             brokerType: "IQ_OPTION",
             qty: c.qty,
             entryPrice: c.entryPrice,
@@ -304,67 +342,70 @@ export async function GET() {
       } catch {}
     }
 
-    // 2. Append persisted DB trade_history rows not already shown from live active broker
-    for (const h of historyRows) {
-      const sym = String(h.symbol || "").toUpperCase();
-      const side = String(h.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
-      const status: TradeStatus = String(h.status || "OPEN").toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
-      const openKey = `OPEN:${h.broker_type}:${sym}:${side}`;
-      const closedKey = `CLOSED:${h.broker_type}:${h.broker_order_id || ""}`;
-      if (status === "OPEN" && seenKeys.has(openKey)) continue;
-      if (status === "CLOSED" && h.broker_order_id && seenKeys.has(closedKey)) continue;
+    // 2. Append persisted DB trade_history rows ONLY when live broker ledger isn't authoritative
+    //    (prevents stale DB "OPEN" $0.00 rows from shadowing real broker positions & closed trades)
+    if (!iqLiveAuthoritative) {
+      for (const h of historyRows) {
+        const sym = String(h.symbol || "").toUpperCase();
+        const side = String(h.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
+        const status: TradeStatus = String(h.status || "OPEN").toUpperCase() === "CLOSED" ? "CLOSED" : "OPEN";
+        const openKey = `OPEN:${h.broker_type}:${sym}:${side}`;
+        const closedKey = `CLOSED:${h.broker_type}:${h.broker_order_id || ""}`;
+        if (status === "OPEN" && seenKeys.has(openKey)) continue;
+        if (status === "CLOSED" && h.broker_order_id && seenKeys.has(closedKey)) continue;
 
-      items.push({
-        id: `db-${h.id}`,
-        symbol: sym,
-        side,
-        status,
-        origin: (["MANUAL", "TRADING_BOT", "AI"].includes(String(h.origin))
-          ? String(h.origin)
-          : "MANUAL") as TradeOrigin,
-        strategyName: String(h.strategy_name || (h.origin === "MANUAL" ? "Manual Order" : "Strategy")),
-        brokerLabel: String(h.broker_label || h.broker_type || "Broker"),
-        brokerType: String(h.broker_type || "BYBIT"),
-        qty: Number(h.qty || 0),
-        entryPrice: Number(h.entry_price || 0),
-        exitOrMarkPrice: Number(h.exit_price || h.entry_price || 0),
-        slPrice: h.sl_price != null ? Number(h.sl_price) : null,
-        tpPrice: h.tp_price != null ? Number(h.tp_price) : null,
-        pnlUsd: Number(h.realized_pnl || 0),
-        aiConfidence: h.ai_confidence != null ? Number(h.ai_confidence) : null,
-        openedAt: h.opened_at || h.created_at,
-        closedAt: h.closed_at || null,
-      });
-    }
+        items.push({
+          id: `db-${h.id}`,
+          symbol: sym,
+          side,
+          status,
+          origin: (["MANUAL", "TRADING_BOT", "AI"].includes(String(h.origin))
+            ? String(h.origin)
+            : "MANUAL") as TradeOrigin,
+          strategyName: String(h.strategy_name || (h.origin === "MANUAL" ? "Manual Order" : "Strategy")),
+          brokerLabel: String(h.broker_label || h.broker_type || "Broker"),
+          brokerType: String(h.broker_type || "BYBIT"),
+          qty: Number(h.qty || 0),
+          entryPrice: Number(h.entry_price || 0),
+          exitOrMarkPrice: Number(h.exit_price || h.entry_price || 0),
+          slPrice: h.sl_price != null ? Number(h.sl_price) : null,
+          tpPrice: h.tp_price != null ? Number(h.tp_price) : null,
+          pnlUsd: Number(h.realized_pnl || 0),
+          aiConfidence: h.ai_confidence != null ? Number(h.ai_confidence) : null,
+          openedAt: h.opened_at || h.created_at,
+          closedAt: h.closed_at || null,
+        });
+      }
 
-    // 3. Also surface historical executed/approved AI & Bot records from trade_approvals if not already matched
-    const matchedApprovalSymbols = new Set(
-      items.map((it) => `${it.symbol}:${it.origin}`)
-    );
-    for (const a of approvalRows) {
-      const sym = String(a.symbol || "").toUpperCase();
-      const origin = inferOriginFromApproval(a);
-      if (matchedApprovalSymbols.has(`${sym}:${origin}`)) continue;
-      matchedApprovalSymbols.add(`${sym}:${origin}`);
-      items.push({
-        id: `apr-${a.id}`,
-        symbol: sym,
-        side: String(a.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY",
-        status: "CLOSED",
-        origin,
-        strategyName: String(a.strategy_name || "Strategy"),
-        brokerLabel: String(a.execution_venue || "Bybit Demo"),
-        brokerType: String(a.execution_venue || "BYBIT").includes("IQ") ? "IQ_OPTION" : "BYBIT",
-        qty: 0,
-        entryPrice: Number(a.entry_price || 0),
-        exitOrMarkPrice: Number(a.entry_price || 0),
-        slPrice: a.sl_price != null ? Number(a.sl_price) : null,
-        tpPrice: a.tp_price != null ? Number(a.tp_price) : null,
-        pnlUsd: 0,
-        aiConfidence: a.ai_confidence != null ? Number(a.ai_confidence) : null,
-        openedAt: a.created_at,
-        closedAt: a.decided_at || a.created_at,
-      });
+      // 3. Also surface historical executed/approved AI & Bot records from trade_approvals if not live-authoritative
+      const matchedApprovalSymbols = new Set(
+        items.map((it) => `${it.symbol}:${it.origin}`)
+      );
+      for (const a of approvalRows) {
+        const sym = String(a.symbol || "").toUpperCase();
+        const origin = inferOriginFromApproval(a);
+        if (matchedApprovalSymbols.has(`${sym}:${origin}`)) continue;
+        matchedApprovalSymbols.add(`${sym}:${origin}`);
+        items.push({
+          id: `apr-${a.id}`,
+          symbol: sym,
+          side: String(a.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY",
+          status: "CLOSED",
+          origin,
+          strategyName: String(a.strategy_name || "Strategy"),
+          brokerLabel: String(a.execution_venue || "Bybit Demo"),
+          brokerType: String(a.execution_venue || "BYBIT").includes("IQ") ? "IQ_OPTION" : "BYBIT",
+          qty: 0,
+          entryPrice: Number(a.entry_price || 0),
+          exitOrMarkPrice: Number(a.entry_price || 0),
+          slPrice: a.sl_price != null ? Number(a.sl_price) : null,
+          tpPrice: a.tp_price != null ? Number(a.tp_price) : null,
+          pnlUsd: 0,
+          aiConfidence: a.ai_confidence != null ? Number(a.ai_confidence) : null,
+          openedAt: a.created_at,
+          closedAt: a.decided_at || a.created_at,
+        });
+      }
     }
 
     // Sort newest first (OPEN trades first, then by timestamp descending)

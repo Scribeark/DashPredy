@@ -29,17 +29,21 @@ export async function POST(req: NextRequest) {
         resolved.iqOptionToken,
         resolved.iqOptionEnv || "DEMO"
       );
+      const targetId = body.positionId ? String(body.positionId) : null;
       const targets = flattenAll
         ? iqSnap.positions
+        : targetId
+        ? iqSnap.positions.filter((p) => String(p.id) === targetId)
         : iqSnap.positions.filter(
             (p) => p.symbol.toUpperCase() === String(body.symbol || "").toUpperCase()
           );
 
       for (const pos of targets) {
-        await closeIqOptionPosition(resolved.iqOptionToken, pos.id, pos.gateway);
+        const closed = await closeIqOptionPosition(resolved.iqOptionToken, pos.id, pos.gateway);
+        if (!closed.ok) continue;
         closedCount++;
         if (resolved.userId) {
-          await supabase
+          let upd = supabase
             .from("trade_history")
             .update({
               status: "CLOSED",
@@ -48,8 +52,11 @@ export async function POST(req: NextRequest) {
               closed_at: new Date().toISOString(),
             })
             .eq("user_id", resolved.userId)
+            .eq("broker_type", "IQ_OPTION")
             .eq("symbol", pos.symbol.toUpperCase())
             .eq("status", "OPEN");
+          if (resolved.accountId) upd = upd.eq("broker_account_id", resolved.accountId);
+          await upd;
         }
       }
       return NextResponse.json({ ok: true, closedCount });
@@ -88,7 +95,7 @@ export async function POST(req: NextRequest) {
       if (data.retCode === 0) {
         closedCount++;
         if (resolved.userId) {
-          await supabase
+          let upd = supabase
             .from("trade_history")
             .update({
               status: "CLOSED",
@@ -97,8 +104,11 @@ export async function POST(req: NextRequest) {
               closed_at: new Date().toISOString(),
             })
             .eq("user_id", resolved.userId)
+            .eq("broker_type", resolved.brokerType || "BYBIT")
             .eq("symbol", pos.symbol.toUpperCase())
             .eq("status", "OPEN");
+          if (resolved.accountId) upd = upd.eq("broker_account_id", resolved.accountId);
+          await upd;
         }
       }
     }

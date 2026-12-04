@@ -215,30 +215,118 @@ function pickBalance(balances: RawBalance[], env: "DEMO" | "LIVE"): RawBalance |
   );
 }
 
+function parseIqTimestamp(val: unknown): string {
+  if (val == null || val === "") return new Date().toISOString();
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (/^\d+(\.\d+)?$/.test(trimmed)) {
+      const n = Number(trimmed);
+      if (Number.isFinite(n) && n > 0) {
+        const ms = n > 1e12 ? n : n * 1000;
+        const d = new Date(ms);
+        if (!Number.isNaN(d.getTime())) return d.toISOString();
+      }
+    }
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+    return new Date().toISOString();
+  }
+  if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+    const ms = val > 1e12 ? val : val * 1000;
+    const d = new Date(ms);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+  return new Date().toISOString();
+}
+
+const IQ_NAME_TO_SYMBOL: Record<string, string> = {
+  BITCOIN: "BTCUSDT",
+  ETHEREUM: "ETHUSDT",
+  SOLANA: "SOLUSDT",
+  RIPPLE: "XRPUSDT",
+  LITECOIN: "LTCUSDT",
+  AVALANCHE: "AVAXUSDT",
+  CARDANO: "ADAUSDT",
+  DOGECOIN: "DOGEUSDT",
+  CHAINLINK: "LINKUSDT",
+  POLKADOT: "DOTUSDT",
+  COSMOS: "ATOMUSDT",
+  UNISWAP: "UNIUSDT",
+  NEARPROTOCOL: "NEARUSDT",
+  NEAR: "NEARUSDT",
+  BINANCE: "BNBUSDT",
+  BINANCECOIN: "BNBUSDT",
+  GOLD: "XAUUSD",
+  SILVER: "XAGUSD",
+  US100: "NAS100",
+  NASDAQ: "NAS100",
+  NASDAQ100: "NAS100",
+  US30: "US30",
+  DOWJONES: "US30",
+  US500: "SPX500",
+  SP500: "SPX500",
+  CRUDEOIL: "USOIL",
+  WTI: "USOIL",
+};
+
+export function normalizeIqSymbol(
+  raw: Record<string, unknown>,
+  gateway: IqOptionGatewayKey
+): string {
+  const rawName = String(
+    raw.ticker || raw.asset_name || raw.symbol || raw.instrument_id || raw.active_id || "IQ_ASSET"
+  ).trim();
+  const clean = rawName.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (IQ_NAME_TO_SYMBOL[clean]) return IQ_NAME_TO_SYMBOL[clean];
+  for (const [k, v] of Object.entries(IQ_NAME_TO_SYMBOL)) {
+    if (clean.startsWith(k) && k.length >= 4) return v;
+  }
+  if (gateway === "marginal-forex") {
+    return clean.replace(/OTC$/, "");
+  }
+  return clean || rawName.toUpperCase();
+}
+
+function parseIqSide(raw: Record<string, unknown>): "BUY" | "SELL" {
+  const s = String(raw.type || raw.direction || raw.side || "long").toLowerCase();
+  if (s.includes("short") || s.includes("sell") || s.includes("put")) return "SELL";
+  return "BUY";
+}
+
 function normalizeIqPosition(
   raw: Record<string, unknown>,
   gateway: IqOptionGatewayKey
 ): IqOptionPosition {
-  const dir = String(raw.direction || raw.side || "buy").toUpperCase();
-  const side: "BUY" | "SELL" = dir.includes("SELL") || dir.includes("PUT") ? "SELL" : "BUY";
-  const sym = String(
-    raw.ticker || raw.asset_name || raw.symbol || raw.instrument_id || raw.active_id || "IQ_ASSET"
-  ).toUpperCase();
+  const side = parseIqSide(raw);
+  const sym = normalizeIqSymbol(raw, gateway);
+  const rawCount = Number(raw.count ?? raw.amount ?? raw.qty ?? raw.volume ?? 0);
+  // IQ Option marginal-forex reports `count` in base currency units (e.g. 24200 = 0.242 lots)
+  const size =
+    gateway === "marginal-forex" && rawCount >= 100
+      ? Number((rawCount / 100000).toFixed(4))
+      : rawCount;
+
   return {
-    id: String(raw.position_id || raw.id || `${gateway}-${sym}`),
+    id: String(raw.position_id ?? raw.id ?? `${gateway}-${sym}`),
     gateway,
     symbol: sym,
     side,
-    size: Number(raw.count || raw.amount || raw.qty || raw.volume || 0),
-    entryPrice: Number(raw.open_quote || raw.open_price || raw.entry_price || 0),
-    markPrice: Number(raw.current_quote || raw.current_price || raw.close_quote || raw.open_quote || 0),
-    stopLoss: Number(raw.stop_loss_price || raw.stop_loss || 0),
-    takeProfit: Number(raw.take_profit_price || raw.take_profit || 0),
-    unrealisedPnl: Number(raw.pnl_net ?? raw.pnl ?? raw.unrealized_pnl ?? 0),
+    size,
+    entryPrice: Number(raw.open_price ?? raw.open_quote ?? raw.entry_price ?? 0),
+    markPrice: Number(
+      raw.current_price ?? raw.current_quote ?? raw.close_price ?? raw.close_quote ?? raw.open_price ?? 0
+    ),
+    stopLoss: Number(
+      raw.stop_lose_price ?? raw.stop_loss_price ?? raw.stop_loss ?? 0
+    ),
+    takeProfit: Number(
+      raw.take_profit_price ?? raw.take_profit ?? 0
+    ),
+    unrealisedPnl: Number(
+      raw.expected_pnl ?? raw.pnl_net ?? raw.pnl ?? raw.unrealized_pnl ?? 0
+    ),
     leverage: `${Number(raw.leverage || 1)}x`,
-    openedAt: raw.open_time
-      ? new Date(Number(raw.open_time) > 1e12 ? Number(raw.open_time) : Number(raw.open_time) * 1000).toISOString()
-      : undefined,
+    openedAt: raw.open_time ? parseIqTimestamp(raw.open_time) : undefined,
   };
 }
 
@@ -331,24 +419,26 @@ export async function fetchIqOptionClosedHistory(
           (data.trades as Record<string, unknown>[]) ||
           [];
         return rows.map((r): IqOptionClosedTrade => {
-          const dir = String(r.direction || r.side || "buy").toUpperCase();
-          const side: "BUY" | "SELL" = dir.includes("SELL") || dir.includes("PUT") ? "SELL" : "BUY";
-          const sym = String(
-            r.ticker || r.asset_name || r.symbol || r.instrument_id || r.active_id || "IQ_ASSET"
-          ).toUpperCase();
-          const openTs = Number(r.open_time || r.created_at || Date.now());
-          const closeTs = Number(r.close_time || r.closed_at || openTs);
+          const side = parseIqSide(r);
+          const sym = normalizeIqSymbol(r, gw);
+          const rawCount = Number(r.count ?? r.amount ?? r.invest ?? r.volume ?? 0);
+          const qty =
+            gw === "marginal-forex" && rawCount >= 100
+              ? Number((rawCount / 100000).toFixed(4))
+              : rawCount;
+          const openedAt = parseIqTimestamp(r.open_time ?? r.created_at);
+          const closedAt = parseIqTimestamp(r.close_time ?? r.closed_at ?? r.open_time);
           return {
-            id: String(r.position_id || r.id || `${gw}-${sym}-${closeTs}`),
+            id: String(r.position_id ?? r.id ?? `${gw}-${sym}-${closedAt}`),
             gateway: gw,
             symbol: sym,
             side,
-            qty: Number(r.count || r.amount || r.invest || r.volume || 0),
-            entryPrice: Number(r.open_quote || r.open_price || 0),
-            exitPrice: Number(r.close_quote || r.close_price || 0),
+            qty,
+            entryPrice: Number(r.open_price ?? r.open_quote ?? 0),
+            exitPrice: Number(r.close_price ?? r.close_quote ?? 0),
             realizedPnl: Number(r.pnl_net ?? r.pnl ?? r.close_profit ?? 0),
-            openedAt: new Date(openTs > 1e12 ? openTs : openTs * 1000).toISOString(),
-            closedAt: new Date(closeTs > 1e12 ? closeTs : closeTs * 1000).toISOString(),
+            openedAt,
+            closedAt,
           };
         });
       } catch {
@@ -365,10 +455,18 @@ export async function closeIqOptionPosition(
   token: string,
   positionId: string | number,
   gateway: IqOptionGatewayKey = "marginal-forex"
-) {
-  return callIqOptionMcpTool(gateway, token, "close_position", {
-    position_id: Number(positionId),
-  });
+): Promise<{ ok: boolean; data?: Record<string, unknown>; error?: string }> {
+  try {
+    const data = await callIqOptionMcpTool(gateway, token, "close_position", {
+      position_id: Number(positionId),
+    });
+    return { ok: true, data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "Failed to close IQ Option position",
+    };
+  }
 }
 
 export async function updateIqOptionStopLoss(
