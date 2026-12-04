@@ -102,9 +102,13 @@ export default function TradeHistoryPanel({
       const res = await fetch("/api/trades/history", { cache: "no-store" });
       const data = await res.json();
       if (data.ok) {
-        setTrades(data.trades || []);
-        if (data.summary) setSummary(data.summary);
-        if (!silent) toast.success(`Loaded ${data.trades?.length || 0} trade record(s)`);
+        const nextTrades = data.trades || [];
+        // On silent background refreshes, don't wipe existing rows if broker briefly returned empty
+        if (showSpinner || nextTrades.length > 0) {
+          setTrades(nextTrades);
+          if (data.summary) setSummary(data.summary);
+        }
+        if (!silent) toast.success(`Loaded ${nextTrades.length} trade record(s)`);
       } else if (!silent) {
         toast.error(data.error || "Could not load trade history");
       }
@@ -128,7 +132,7 @@ export default function TradeHistoryPanel({
     });
     loadHistory(true, true);
 
-    // Live background sync every 3s while tab is visible (zero spinner flicker)
+    // Live background sync every 10s for newly closed trades (OPEN rows already tick every ~2s via livePositions!)
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | null = null;
     const poll = async () => {
@@ -139,7 +143,7 @@ export default function TradeHistoryPanel({
           await loadHistory(true, false);
         }
         poll();
-      }, 3000);
+      }, 10000);
     };
     poll();
     return () => {

@@ -881,7 +881,8 @@ export default function BotControlCenter({
         await syncBroker(true);
       }
       if (alive) {
-        timer = setTimeout(loop, 1000);
+        // 2.2s cadence stays smoothly real-time while respecting IQ Option's 60 req/min per-gateway limit
+        timer = setTimeout(loop, 2200);
       }
     };
 

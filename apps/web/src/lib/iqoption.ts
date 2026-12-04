@@ -372,6 +372,7 @@ type IqSyncSnapshot = {
 // In-flight deduplication + short hot caches so 1s Overview + 3s Trade History polls never collide
 const iqSyncCache = new Map<string, { data: IqSyncSnapshot; expiresAt: number }>();
 const iqSyncInFlight = new Map<string, Promise<IqSyncSnapshot>>();
+const iqGatewayPosCache = new Map<string, IqOptionPosition[]>();
 const iqBalanceIdCache = new Map<string, { balanceId: number; expiresAt: number }>();
 const iqClosedCache = new Map<string, { data: IqOptionClosedTrade[]; expiresAt: number }>();
 const iqClosedInFlight = new Map<string, Promise<IqOptionClosedTrade[]>>();
@@ -406,16 +407,21 @@ async function syncIqOptionAccountFresh(
       "marginal-crypto",
       "marginal-cfd",
     ];
+    const baseKey = iqCacheKey(token, env);
     const posResults = await Promise.all(
       marginGateways.map(async (gw) => {
+        const gwKey = `${baseKey}:${gw}`;
         try {
           const data = await callIqOptionMcpTool(gw, token, "list_positions", {
             balance_id: balanceId,
           });
           const rows = (data.positions as Record<string, unknown>[]) || [];
-          return rows.map((r) => normalizeIqPosition(r, gw));
+          const normalized = rows.map((r) => normalizeIqPosition(r, gw));
+          iqGatewayPosCache.set(gwKey, normalized);
+          return normalized;
         } catch {
-          return [];
+          // Preserve last good gateway positions instead of dropping to [] on transient rate-limit blip
+          return iqGatewayPosCache.get(gwKey) || [];
         }
       })
     );
@@ -464,12 +470,13 @@ export async function syncIqOptionAccount(
 
   const p = syncIqOptionAccountFresh(token, env)
     .then((snap) => {
-      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 900 });
+      // 2.2s hot cache guarantees <= 54 req/min on IQ Option's 60 req/min per-gateway limit
+      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 2200 });
       return snap;
     })
     .catch((err) => {
-      // Serve last valid snapshot for up to 15s on transient upstream hiccups
-      if (cached && cached.expiresAt + 15_000 > Date.now()) {
+      // Serve last valid snapshot for up to 65s if IQ Option temporarily rate-limits
+      if (cached && cached.expiresAt + 65_000 > Date.now()) {
         return cached.data;
       }
       throw err;
@@ -567,8 +574,11 @@ export async function fetchIqOptionClosedHistory(
     const sorted = all.sort(
       (a, b) => new Date(b.closedAt).getTime() - new Date(a.closedAt).getTime()
     );
-    iqClosedCache.set(key, { data: sorted, expiresAt: Date.now() + 2500 });
-    return sorted;
+    if (sorted.length > 0 || !cached) {
+      iqClosedCache.set(key, { data: sorted, expiresAt: Date.now() + 8000 });
+      return sorted;
+    }
+    return cached.data;
   })().finally(() => {
     iqClosedInFlight.delete(key);
   });
