@@ -20,6 +20,7 @@ import {
   closeIqOptionPosition,
   openIqOptionOrder,
   resolveIqOptionGateway,
+  resolveIqPriceDecimals,
   syncIqOptionAccount,
   updateIqOptionStopLoss,
 } from "@/lib/iqoption";
@@ -351,12 +352,8 @@ async function runTickForUser(
     botStates._portfolioSplit
   );
   const botLimits: BotLimitsConfig = normalizeBotLimitsConfig(botStates._botLimits);
-  const baseTargetRR = Number(settings?.default_rr ?? 2.5);
-  // Positive-expectancy RR floor: when early Peak-TP Capture (<=35%) is enabled, use >=3.5R TP so 30% capture nets +1.05R (verified PF 1.34)
-  const targetRR =
-    portfolioSplit.enabled && portfolioSplit.earlyProfitCapturePct <= 35
-      ? Math.max(baseTargetRR, 3.5)
-      : baseTargetRR;
+  // Pure model R:R strictly obeys user's configured Target R:R; app-level 30% capture NEVER alters model TP/SL math
+  const targetRR = Math.max(1.5, Number(settings?.default_rr ?? 2.5));
   const newsWindowMins = Math.max(0, Math.min(180, Number(settings?.news_window_mins ?? 30)));
   const { events: macroEvents } = await getMacroCalendarEvents();
 
@@ -584,7 +581,7 @@ async function runTickForUser(
             }
             if (slReason && bestSl !== p.stopLoss) {
               try {
-                const dec = sym.includes("JPY") ? 3 : p.gateway === "marginal-forex" ? 5 : 2;
+                const dec = resolveIqPriceDecimals(sym, p.entryPrice || bestSl, p.gateway);
                 await updateIqOptionStopLoss(iqToken, p.id, Number(bestSl.toFixed(dec)), p.gateway);
                 report.managedPositions.push(`${sym}: ${slReason} -> ${bestSl.toFixed(dec)}`);
               } catch {}
@@ -702,7 +699,7 @@ async function runTickForUser(
 
         const fxEval = evaluateForexAiUniverse({
           bars1hBySymbol,
-          usePeak30Mode: portfolioSplit.enabled,
+          usePeak30Mode: false, // 30% app capture NEVER biases or switches Forex AI prediction heads
           macroEvents,
           newsWindowMins,
         });
@@ -2139,6 +2136,20 @@ async function runTickForUser(
         const qty = roundToStep(boundedQty, spec.qtyStep);
         const slStr = roundPriceToTick(safeSlPrice, spec.tickSize);
         const tpStr = roundPriceToTick(safeTpPrice, spec.tickSize);
+        const roundedSlNum = Number(slStr);
+        const roundedTpNum = Number(tpStr);
+        const bybitDirOk =
+          sig.side === "BUY"
+            ? roundedSlNum < spec.lastPrice && roundedTpNum > spec.lastPrice
+            : roundedSlNum > spec.lastPrice && roundedTpNum < spec.lastPrice;
+        const bybitRoundedSlDist = Math.abs(spec.lastPrice - roundedSlNum);
+        const bybitRoundedTpDist = Math.abs(roundedTpNum - spec.lastPrice);
+        if (!bybitDirOk || bybitRoundedSlDist <= 0 || bybitRoundedTpDist / bybitRoundedSlDist < 1.5) {
+          report.skipped.push(
+            `${sig.symbol}: rejected inverted or sub-1.5R SL/TP after tick rounding (SL=${slStr}, TP=${tpStr})`
+          );
+          continue;
+        }
 
         const { data } = await bybitPost(
           "/v5/order/create",

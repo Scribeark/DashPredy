@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { toast } from "sonner";
 import { MARKETS } from "@/lib/markets";
@@ -81,11 +81,19 @@ export default function OrderCalculatorTicket({
   const [riskUsdStr, setRiskUsdStr] = useState(String(defaults?.riskUsd ?? 250));
   const [qtyStr, setQtyStr] = useState(String(defaults?.fixedLot ?? 0.01));
   const [submitting, setSubmitting] = useState(false);
+  const lastPricedRef = useRef<{ sym: string; side: string; price: number }>({
+    sym: "",
+    side: "",
+    price: 0,
+  });
 
   // Sync with parent symbol & global defaults
   useEffect(() => {
     if (defaults?.symbol && defaults.symbol !== symbol) {
       setSymbol(defaults.symbol);
+      setEntryStr("");
+      setSlStr("");
+      setTpStr("");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [defaults?.symbol]);
@@ -124,6 +132,22 @@ export default function OrderCalculatorTicket({
   useEffect(() => {
     if (defaults?.initialSl && defaults?.initialTp) return;
     if (entryPrice <= 0) return;
+
+    const prev = lastPricedRef.current;
+    const symChanged = prev.sym !== symbol;
+    const sideChanged = prev.side !== side;
+    const priceJumpedOnSwitch =
+      prev.price > 0 && Math.abs(entryPrice - prev.price) / Math.max(prev.price, 1e-9) > 0.2;
+    const curSlNum = Number(slStr);
+    const curSlOffScale =
+      !Number.isFinite(curSlNum) ||
+      curSlNum <= 0 ||
+      Math.abs(curSlNum - entryPrice) / entryPrice > 0.35;
+
+    if (!symChanged && !sideChanged && !priceJumpedOnSwitch && !curSlOffScale) {
+      return;
+    }
+
     const dist = entryPrice * (mkt.assetClass === "CRYPTO" ? 0.008 : 0.003);
     const nextSl = side === "BUY" ? entryPrice - dist : entryPrice + dist;
     const nextTp =
@@ -135,8 +159,9 @@ export default function OrderCalculatorTicket({
     if (orderType === "Limit" && !entryStr) {
       setEntryStr(entryPrice.toFixed(dec));
     }
+    lastPricedRef.current = { sym: symbol, side, price: entryPrice };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [symbol, side, entryPrice > 0]);
+  }, [symbol, side, entryPrice, defaults?.rr, dec]);
 
   const slPrice = Number(slStr) || 0;
   const tpPrice = Number(tpStr) || 0;

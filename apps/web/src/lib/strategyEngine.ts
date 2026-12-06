@@ -916,8 +916,8 @@ export function analyzeMarketWithStrategies(
   let side: "BUY" | "SELL" | "NEUTRAL" = "NEUTRAL";
   let rawScore = 38;
   let reason = "No active strategy rule triggered on the last closed candle. Staying flat.";
-  // Breathing-room institutional stop (1.8× ATR, proven PF 1.34 across 41-day 1H benchmark — stops routine wick sweeps!)
-  let slMult = 1.8;
+  // Sniper structural default stop multiplier (swing-anchored + capped below); 30% capture never changes this
+  let slMult = 1.35;
   let rr = options.targetRR;
 
   if (best) {
@@ -1041,6 +1041,33 @@ export function analyzeMarketWithStrategies(
     reason += " Filtered for oversold RSI.";
   }
 
+  // Post-Crash / Blowoff 48-Bar Range Position Guard (prevents shorting the bottom of a steep crash or longing vertical blowoff tops)
+  if (side === "BUY" || side === "SELL") {
+    let high48 = -Infinity;
+    let low48 = Infinity;
+    for (let k = Math.max(0, idx - 48); k <= idx; k++) {
+      if (bars[k].high > high48) high48 = bars[k].high;
+      if (bars[k].low < low48) low48 = bars[k].low;
+    }
+    const span48 = high48 - low48;
+    const dropFromHigh48 = high48 > 0 ? (high48 - last.close) / high48 : 0;
+    const rallyFromLow48 = low48 > 0 ? (last.close - low48) / low48 : 0;
+    const rangePos48 = span48 > 0 ? (last.close - low48) / span48 : 0.5;
+
+    if (side === "SELL" && dropFromHigh48 >= 0.08 && rangePos48 <= 0.22) {
+      rawScore -= 24;
+      reason += " · Blocked: near bottom of steep selloff (anti-crash-bottom guard).";
+    } else if (side === "BUY" && rallyFromLow48 >= 0.08 && rangePos48 >= 0.78) {
+      rawScore -= 24;
+      reason += " · Blocked: near top of steep vertical pump (anti-blowoff-top guard).";
+    }
+
+    if (mkt.assetClass === "CRYPTO" && atrPct > 3.6) {
+      rawScore -= 18;
+      reason += " · Extreme post-crash volatility (ATR > 3.6%).";
+    }
+  }
+
   const aiConfidence = Math.max(15, Math.min(96, Math.round(rawScore)));
   const threshold = options.aiMode === "a_plus" ? 78 : options.aiMode === "moderate" ? 66 : 54;
 
@@ -1055,18 +1082,48 @@ export function analyzeMarketWithStrategies(
     verdict = "WATCHING";
   }
 
-  // Structure-aware minimum stop floor aligned with realistic broker fees
-  const minSlPct = mkt.assetClass === "CRYPTO" ? 0.008 : 0.0012;
-  const slDist = Math.max(atr14 * slMult, last.close * minSlPct);
-  const entry = Number(last.close.toFixed(dec));
+  // Sniper Structural Swing-Anchored Stop Loss (tight, high-R:R, capped against post-crash ATR spikes)
+  let localHigh8 = -Infinity;
+  let localLow8 = Infinity;
+  for (let k = Math.max(0, idx - 8); k <= idx; k++) {
+    if (bars[k].high > localHigh8) localHigh8 = bars[k].high;
+    if (bars[k].low < localLow8) localLow8 = bars[k].low;
+  }
+  const structDist =
+    side === "BUY"
+      ? Math.max(0, last.close - localLow8) + atr14 * 0.25
+      : side === "SELL"
+      ? Math.max(0, localHigh8 - last.close) + atr14 * 0.25
+      : atr14 * slMult;
+
+  const minSlPct = mkt.assetClass === "CRYPTO" ? 0.0065 : 0.0012;
+  const maxSlPct = mkt.assetClass === "CRYPTO" ? 0.028 : 0.011;
+  const minSlDist = Math.max(atr14 * 0.85, last.close * minSlPct);
+  const atrSlDist = atr14 * slMult;
+  const rawStop = structDist >= minSlDist ? Math.min(structDist, atrSlDist) : atrSlDist;
+  const slDist = Math.min(last.close * maxSlPct, Math.max(minSlDist, rawStop));
+
+  // Ensure magnitude-safe decimal precision so low-priced assets never suffer coarse rounding
+  const effectiveDec =
+    mkt.assetClass === "TRADFI" && mkt.symbol.length === 6
+      ? dec
+      : last.close < 0.05
+      ? Math.max(dec, 6)
+      : last.close < 1
+      ? Math.max(dec, 5)
+      : last.close < 20
+      ? Math.max(dec, 4)
+      : dec;
+
+  const entry = Number(last.close.toFixed(effectiveDec));
   const stopLoss =
     side === "SELL"
-      ? Number((entry + slDist).toFixed(dec))
-      : Number((entry - slDist).toFixed(dec));
+      ? Number((entry + slDist).toFixed(effectiveDec))
+      : Number((entry - slDist).toFixed(effectiveDec));
   const takeProfit =
     side === "SELL"
-      ? Number((entry - slDist * rr).toFixed(dec))
-      : Number((entry + slDist * rr).toFixed(dec));
+      ? Number((entry - slDist * rr).toFixed(effectiveDec))
+      : Number((entry + slDist * rr).toFixed(effectiveDec));
 
   return {
     symbol: mkt.symbol,
@@ -1074,7 +1131,7 @@ export function analyzeMarketWithStrategies(
     group: mkt.group,
     source,
     price: entry,
-    decimals: dec,
+    decimals: effectiveDec,
     regime,
     setup,
     strategyId,

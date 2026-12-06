@@ -1,3 +1,5 @@
+import { getMarket } from "./markets";
+
 export type IqOptionGatewayKey =
   | "marginal-forex"
   | "marginal-crypto"
@@ -299,18 +301,44 @@ function parseIqSide(raw: Record<string, unknown>): "BUY" | "SELL" {
   return "BUY";
 }
 
+/**
+ * Resolves exact price decimal precision for any IQ Option instrument.
+ * Prevents coarse 2-decimal fallback on sub-$1 / sub-$10 tokens (e.g. ADAUSDT at $0.11684)
+ * from rounding SL/TP to 0.13 / 0.11 and inverting Reward:Risk.
+ */
+export function resolveIqPriceDecimals(
+  symbol: string,
+  refPrice: number,
+  gateway: IqOptionGatewayKey,
+  explicitPrecision?: unknown
+): number {
+  const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  if (gateway === "marginal-forex") {
+    return cleanSym.includes("JPY") ? 3 : 5;
+  }
+  const mktDec = getMarket(cleanSym).decimals;
+  const absPx = Math.abs(refPrice || 0);
+  const magDec =
+    absPx > 0 && absPx < 0.05
+      ? 6
+      : absPx > 0 && absPx < 1
+      ? 5
+      : absPx > 0 && absPx < 20
+      ? 4
+      : absPx > 0 && absPx < 200
+      ? 3
+      : 2;
+
+  const expNum = Number(explicitPrecision);
+  if (Number.isInteger(expNum) && expNum >= 1 && expNum <= 6) {
+    return Math.min(6, Math.max(expNum, magDec));
+  }
+  return Math.min(6, Math.max(2, mktDec, magDec));
+}
+
 function roundIqPrice(val: number, sym: string, gateway: IqOptionGatewayKey): number {
   if (!Number.isFinite(val) || val === 0) return 0;
-  const dec =
-    gateway === "marginal-forex"
-      ? sym.includes("JPY")
-        ? 3
-        : 5
-      : Math.abs(val) >= 100
-      ? 2
-      : Math.abs(val) >= 1
-      ? 4
-      : 5;
+  const dec = resolveIqPriceDecimals(sym, val, gateway);
   return Number(val.toFixed(dec));
 }
 
@@ -925,10 +953,12 @@ export async function openIqOptionOrder(params: {
     const stepDecimals = Math.min(6, countDecimals(qtyStep));
     const lots = Number((finalSteps * qtyStep).toFixed(stepDecimals));
 
-    const precision = Number(
-      matchedAsset.price_precision ?? (gateway === "marginal-forex" ? (cleanSym.includes("JPY") ? 3 : 5) : 2)
+    const decimals = resolveIqPriceDecimals(
+      symbol,
+      entryPrice,
+      gateway,
+      inst?.price_precision ?? matchedAsset.price_precision
     );
-    const decimals = Math.min(5, Math.max(2, precision + (gateway === "marginal-forex" ? 1 : 0)));
     const stopLevels = (inst?.stop_levels as { stop_loss?: number; take_profit?: number } | undefined) || {};
     const minSlGap = Math.max(Number(stopLevels.stop_loss || 0) * 2.5, entryPrice * 0.003);
     const minTpGap = Math.max(Number(stopLevels.take_profit || 0) * 2.5, entryPrice * 0.004);
@@ -944,6 +974,20 @@ export async function openIqOptionOrder(params: {
 
     const slRounded = Number(adjSl.toFixed(decimals));
     const tpRounded = Number(adjTp.toFixed(decimals));
+
+    // Ironclad Pre-Order R:R Sanity Gate (prevents rounded or inverted SL/TP orders ever reaching the broker)
+    const dirValid =
+      side === "BUY"
+        ? slRounded < entryPrice && tpRounded > entryPrice
+        : slRounded > entryPrice && tpRounded < entryPrice;
+    const roundedSlDist = Math.abs(entryPrice - slRounded);
+    const roundedTpDist = Math.abs(tpRounded - entryPrice);
+    if (!dirValid || roundedSlDist <= 0 || roundedTpDist / roundedSlDist < 1.5) {
+      return {
+        ok: false,
+        error: `Rejected order: invalid or inverted SL/TP R:R after broker tick rounding (entry=${entryPrice}, SL=${slRounded}, TP=${tpRounded})`,
+      };
+    }
 
     const orderRes = await callIqOptionMcpTool(
       gateway,

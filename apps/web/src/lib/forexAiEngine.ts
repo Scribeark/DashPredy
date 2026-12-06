@@ -526,7 +526,7 @@ function computeCurrencyStrengthPanel(bars1hBySymbol: Record<string, CandleBar[]
  */
 export function evaluateForexAiUniverse(params: {
   bars1hBySymbol: Record<string, CandleBar[]>;
-  usePeak30Mode: boolean;
+  usePeak30Mode?: boolean;
   now?: Date;
   macroEvents?: MacroNewsEvent[];
   newsWindowMins?: number;
@@ -536,7 +536,6 @@ export function evaluateForexAiUniverse(params: {
 } {
   const {
     bars1hBySymbol,
-    usePeak30Mode,
     now = new Date(),
     macroEvents = [],
     newsWindowMins = 30,
@@ -800,17 +799,13 @@ export function evaluateForexAiUniverse(params: {
       const pred = predictForexAiProbabilities(featVec);
       // Hard MTF sanity guard: never fight BOTH 1H AND 1D macro trends simultaneously
       const fightingBothHtf = h1TrendSign * dir < 0 && d1TrendSign * dir < 0;
-      // Require strictly positive full-TP EV + blended EV (no marginal noise entries) AND clear of High-Impact Macro News
+      // Pure institutional Full-TP sniper approval — app-level early capture NEVER biases or lowers model conviction
       const approved =
         !newsCheck.blocked &&
         !fightingBothHtf &&
-        pred.evFullTp >= 0.08 &&
-        (usePeak30Mode
-          ? pred.blendedEv >= Math.max(WEIGHTS.thresholds.peak30_blend_ev_aplus, 0.06)
-          : pred.evFullTp >= Math.max(WEIGHTS.thresholds.full_tp_ev_standard, 0.1));
+        pred.evFullTp >= Math.max(WEIGHTS.thresholds.full_tp_ev_standard, 0.1);
 
-      // Higher effective TP R:R (2.8R+) so 30% Peak Capture nets +0.84R+ instead of negative-payoff +0.60R
-      const rrFull = Math.max(WEIGHTS.thresholds.rr_full, 2.8);
+      const rrFull = WEIGHTS.thresholds.rr_full;
       const slPrice = dir > 0 ? last.close - slDist : last.close + slDist;
       const tpPrice = dir > 0 ? last.close + slDist * rrFull : last.close - slDist * rrFull;
       const peak30Price =

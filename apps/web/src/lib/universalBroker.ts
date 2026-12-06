@@ -794,6 +794,21 @@ export async function executeUniversalBrokerOrder(params: {
   }
 
   const sched = getBrokerRoundTripCostRate(params.brokerType, sym);
+  // Ironclad Pre-Order R:R Sanity Gate for automated orders with both SL and TP
+  if (params.slPrice > 0 && params.tpPrice > 0) {
+    const dirValid =
+      params.side === "BUY"
+        ? params.slPrice < entry && params.tpPrice > entry
+        : params.slPrice > entry && params.tpPrice < entry;
+    const slD = Math.abs(entry - params.slPrice);
+    const tpD = Math.abs(params.tpPrice - entry);
+    if (!dirValid || slD <= 0 || tpD / slD < 1.5) {
+      return {
+        ok: false,
+        error: `Rejected order: invalid or inverted SL/TP R:R for ${sym} (entry=${entry}, SL=${params.slPrice}, TP=${params.tpPrice})`,
+      };
+    }
+  }
   const stopDist = Math.max(Math.abs(entry - params.slPrice), entry * 0.001);
   let qty = 0;
 
