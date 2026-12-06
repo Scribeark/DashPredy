@@ -1,0 +1,31 @@
+{
+  "model_id": "dashpredy_kronos_kline_ref_v1",
+  "display_name": "DashPredy K-Line Forecaster",
+  "attribution": "Powered by Kronos",
+  "license": "MIT",
+  "upstream_repo": "https://github.com/shiyu-coder/Kronos",
+  "primary_model": "NeoQuasar/Kronos-mini",
+  "secondary_model": "NeoQuasar/Kronos-small",
+  "tokenizer": "NeoQuasar/Kronos-Tokenizer-2k",
+  "verified_at": "2026-12-06T20:13:20.029074+00:00",
+  "hf_snapshots": {
+    "NeoQuasar/Kronos-mini": {
+      "id": "NeoQuasar/Kronos-mini",
+      "sha": "f4e68697d9d5aed55cef5c96aabc3376bcad9f81",
+      "lastModified": "2025-09-09T14:08:48.000Z",
+      "verified_with_hf_api": true
+    },
+    "NeoQuasar/Kronos-small": {
+      "id": "NeoQuasar/Kronos-small",
+      "sha": "901c26c1332695a2a8f243eb2f37243a37bea320",
+      "lastModified": "2025-09-09T14:10:26.000Z",
+      "verified_with_hf_api": true
+    },
+    "NeoQuasar/Kronos-Tokenizer-2k": {
+      "id": "NeoQuasar/Kronos-Tokenizer-2k",
+      "sha": "26966d0035065a0cae0ebad7af8ece35bc1fb51c",
+      "lastModified": "2025-09-09T14:09:37.000Z",
+      "verified_with_hf_api": true
+    }
+  }
+}

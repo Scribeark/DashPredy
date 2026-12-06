@@ -58,6 +58,12 @@ import {
   getMacroCalendarEvents,
   MacroNewsEvent,
 } from "@/lib/macroNewsGuard";
+import {
+  ApexModelToggles,
+  evaluateApexCouncilForExecution,
+  evaluateApexCouncilSync,
+  normalizeApexModelToggles,
+} from "@/lib/apexEnsembleCouncil";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -184,11 +190,13 @@ async function scanUniverseWithMtf(params: {
   macroEvents: MacroNewsEvent[];
   newsWindowMins: number;
   refPrices?: Record<string, number>;
+  apexToggles?: ApexModelToggles;
 }): Promise<{
   signals: NonNullable<ReturnType<typeof analyzeMarketWithStrategies>>[];
   btcBars: CandleBar[];
   tfUsed: "15" | "60";
   newsBlockedNotes: string[];
+  barsBySymbol: Record<string, CandleBar[]>;
 }> {
   const {
     universe,
@@ -199,11 +207,46 @@ async function scanUniverseWithMtf(params: {
     macroEvents,
     newsWindowMins,
     refPrices,
+    apexToggles,
   } = params;
 
   let btcBars: CandleBar[] = [];
   const newsBlockedNotes: string[] = [];
   const bars1hCache = new Map<string, CandleBar[]>();
+  const bars15mCache = new Map<string, CandleBar[]>();
+
+  const enrichCandidateWithApexCouncil = (
+    sig: NonNullable<ReturnType<typeof analyzeMarketWithStrategies>> | null,
+    bars: CandleBar[]
+  ) => {
+    if (!sig || sig.newsBlocked || sig.verdict !== "APPROVED" || (sig.side !== "BUY" && sig.side !== "SELL")) {
+      return sig;
+    }
+    const council = evaluateApexCouncilSync({
+      symbol: sig.symbol,
+      side: sig.side,
+      setupName: sig.setup,
+      technicalScore: sig.aiConfidence,
+      bars,
+      htf1hBias: sig.mtfAlignment?.htf1h || "NEUTRAL",
+      htf4hBias: sig.mtfAlignment?.htf4h || "NEUTRAL",
+      macroEvents,
+      newsWindowMins,
+      toggles: apexToggles,
+    });
+    return {
+      ...sig,
+      apexScore: council.apexScore,
+      councilBadge: council.councilBadge,
+      councilVotes: council.votes,
+      aiConfidence: council.apexScore,
+      verdict: council.verdict,
+      reason:
+        council.verdict === "APPROVED"
+          ? `${council.councilBadge} · ${sig.reason}`
+          : `${council.reason} · ${sig.reason}`,
+    };
+  };
 
   // Pass 1 (PRIMARY): Institutional 1H closed candles with 4H macro trend & 4H S/R proximity guard
   const primary60 = await Promise.all(
@@ -217,7 +260,7 @@ async function scanUniverseWithMtf(params: {
         if (newsCheck.blocked && newsCheck.reason) {
           newsBlockedNotes.push(`${sym}: ${newsCheck.reason}`);
         }
-        return analyzeMarketWithStrategies(sym, source, bars, {
+        const sig = analyzeMarketWithStrategies(sym, source, bars, {
           aiMode: "a_plus",
           targetRR,
           enabledStrategyIds,
@@ -227,6 +270,7 @@ async function scanUniverseWithMtf(params: {
             newsBlockedReason: newsCheck.blocked ? newsCheck.reason : null,
           },
         });
+        return enrichCandidateWithApexCouncil(sig, bars);
       } catch {
         return null;
       }
@@ -249,6 +293,7 @@ async function scanUniverseWithMtf(params: {
       btcBars,
       tfUsed: "60",
       newsBlockedNotes,
+      barsBySymbol: Object.fromEntries(bars1hCache.entries()),
     };
   }
 
@@ -260,8 +305,9 @@ async function scanUniverseWithMtf(params: {
         const { bars, source } = await fetchBrokerCandles(sym, "15", 130, feedSource);
         if (sym === "BTCUSDT" && bars.length > 0) btcBars = bars;
         if (bars.length < 35) return null;
+        bars15mCache.set(sym, bars);
         if (refPrices) refPrices[sym] = bars[bars.length - 1].close;
-        return analyzeMarketWithStrategies(sym, source, bars, {
+        const sig = analyzeMarketWithStrategies(sym, source, bars, {
           aiMode: "a_plus",
           targetRR,
           enabledStrategyIds,
@@ -271,6 +317,7 @@ async function scanUniverseWithMtf(params: {
             newsBlockedReason: newsCheck.blocked ? newsCheck.reason : null,
           },
         });
+        return enrichCandidateWithApexCouncil(sig, bars);
       } catch {
         return null;
       }
@@ -281,11 +328,15 @@ async function scanUniverseWithMtf(params: {
     .filter((s): s is NonNullable<typeof s> => s !== null)
     .sort((a, b) => b.aiConfidence - a.aiConfidence);
 
+  const use15 = valid15.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL");
   return {
-    signals: valid15.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL") ? valid15 : valid60,
+    signals: use15 ? valid15 : valid60,
     btcBars,
-    tfUsed: valid15.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL") ? "15" : "60",
+    tfUsed: use15 ? "15" : "60",
     newsBlockedNotes,
+    barsBySymbol: use15
+      ? Object.fromEntries(bars15mCache.entries())
+      : Object.fromEntries(bars1hCache.entries()),
   };
 }
 
@@ -352,6 +403,9 @@ async function runTickForUser(
     botStates._portfolioSplit
   );
   const botLimits: BotLimitsConfig = normalizeBotLimitsConfig(botStates._botLimits);
+  const apexToggles: ApexModelToggles = normalizeApexModelToggles(botStates._apexModels);
+  const scaleCouncilRisk = (baseUsd: number, mult: number) =>
+    Math.max(5, Math.min(baseUsd, Number((baseUsd * mult).toFixed(2))));
   // Pure model R:R strictly obeys user's configured Target R:R; app-level 30% capture NEVER alters model TP/SL math
   const targetRR = Math.max(1.5, Number(settings?.default_rr ?? 2.5));
   const newsWindowMins = Math.max(0, Math.min(180, Number(settings?.news_window_mins ?? 30)));
@@ -773,6 +827,28 @@ async function runTickForUser(
                 break;
               }
 
+              const fxCouncil = await evaluateApexCouncilForExecution({
+                symbol: sig.symbol,
+                side: sig.side,
+                setupName: sig.engineName,
+                entryPrice: sig.entryPrice,
+                stopLoss: sig.slPrice,
+                takeProfit: sig.tpPrice,
+                technicalScore: sig.assurancePct,
+                bars: bars1hBySymbol[sig.symbol] || [],
+                htf1hBias: "NEUTRAL",
+                htf4hBias: "NEUTRAL",
+                macroEvents,
+                newsWindowMins,
+                toggles: apexToggles,
+                isForexAiOverride: true,
+              });
+              if (fxCouncil.verdict !== "APPROVED") {
+                report.skipped.push(`${sig.symbol}: ${fxCouncil.reason}`);
+                continue;
+              }
+              const scaledFxRiskUsd = scaleCouncilRisk(perTradeRiskUsd, fxCouncil.sizeMultiplier);
+
               const pipValue = computeFxPipValueUsd(sig.symbol, sig.entryPrice, refPrices);
               const placed = await openIqOptionOrder({
                 token: iqToken,
@@ -782,7 +858,7 @@ async function runTickForUser(
                 accountEquityUsd: iqEquity,
                 symbol: sig.symbol,
                 side: sig.side,
-                riskUsd: perTradeRiskUsd,
+                riskUsd: scaledFxRiskUsd,
                 entryPrice: sig.entryPrice,
                 slPrice: sig.slPrice,
                 tpPrice: sig.tpPrice,
@@ -804,14 +880,14 @@ async function runTickForUser(
                   stopLoss: sig.slPrice,
                   takeProfit: sig.tpPrice,
                 });
-                remainingFxRisk = Math.max(0, remainingFxRisk - perTradeRiskUsd);
+                remainingFxRisk = Math.max(0, remainingFxRisk - scaledFxRiskUsd);
                 report.executed.push({
                   symbol: sig.symbol,
                   side: sig.side,
                   qty: String(placed.lots || 0.01),
                   setup: sig.engineName,
-                  confidence: sig.assurancePct,
-                  riskUsd: Number(perTradeRiskUsd.toFixed(2)),
+                  confidence: fxCouncil.apexScore,
+                  riskUsd: Number(scaledFxRiskUsd.toFixed(2)),
                 });
                 await Promise.all([
                   adminSb.from("trade_approvals").insert({
@@ -823,9 +899,9 @@ async function runTickForUser(
                     entry_price: sig.entryPrice,
                     sl_price: sig.slPrice,
                     tp_price: sig.tpPrice,
-                    risk_pct: iqEquity > 0 ? perTradeRiskUsd / iqEquity : 0.005,
-                    ai_confidence: sig.assurancePct,
-                    reason: sig.reason,
+                    risk_pct: iqEquity > 0 ? scaledFxRiskUsd / iqEquity : 0.005,
+                    ai_confidence: fxCouncil.apexScore,
+                    reason: `${fxCouncil.councilBadge} · ${sig.reason}`,
                     status: "executed",
                     execution_venue: "IQ Option",
                     execution_order_id: placed.orderId || null,
@@ -942,6 +1018,7 @@ async function runTickForUser(
           macroEvents,
           newsWindowMins,
           refPrices,
+          apexToggles,
         });
         const iqScanTf: "15" | "60" = iqMtfScan.tfUsed;
         report.scanned += uniqueIqUniverse.length;
@@ -1062,6 +1139,27 @@ async function runTickForUser(
               break;
             }
 
+            const iqCouncil = await evaluateApexCouncilForExecution({
+              symbol: sig.symbol,
+              side: sig.side as "BUY" | "SELL",
+              setupName: sig.setup,
+              entryPrice: sig.entry,
+              stopLoss: slPrice,
+              takeProfit: tpPrice,
+              technicalScore: sig.aiConfidence,
+              bars: iqMtfScan.barsBySymbol[sig.symbol] || [],
+              htf1hBias: sig.mtfAlignment?.htf1h || "NEUTRAL",
+              htf4hBias: sig.mtfAlignment?.htf4h || "NEUTRAL",
+              macroEvents,
+              newsWindowMins,
+              toggles: apexToggles,
+            });
+            if (iqCouncil.verdict !== "APPROVED") {
+              report.skipped.push(`${sig.symbol}: ${iqCouncil.reason}`);
+              continue;
+            }
+            const scaledIqRiskUsd = scaleCouncilRisk(perTradeRiskUsd, iqCouncil.sizeMultiplier);
+
             const pipVal = gw === "marginal-forex" ? computeFxPipValueUsd(sig.symbol, sig.entry, refPrices) : 10;
             const reqLev =
               gw === "marginal-forex"
@@ -1076,7 +1174,7 @@ async function runTickForUser(
               accountEquityUsd: iqEquity,
               symbol: sig.symbol,
               side: sig.side as "BUY" | "SELL",
-              riskUsd: perTradeRiskUsd,
+              riskUsd: scaledIqRiskUsd,
               entryPrice: sig.entry,
               slPrice,
               tpPrice,
@@ -1102,18 +1200,18 @@ async function runTickForUser(
                 stopLoss: slPrice,
                 takeProfit: tpPrice,
               });
-              remainingSplitRisk = Math.max(0, remainingSplitRisk - perTradeRiskUsd);
-              const slicePct = iqEquity > 0 ? (perTradeRiskUsd / iqEquity) * 100 : 0;
+              remainingSplitRisk = Math.max(0, remainingSplitRisk - scaledIqRiskUsd);
+              const slicePct = iqEquity > 0 ? (scaledIqRiskUsd / iqEquity) * 100 : 0;
               const note = portfolioSplit.enabled
-                ? `Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
-                : sig.reason;
+                ? `${iqCouncil.councilBadge} · Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
+                : `${iqCouncil.councilBadge} · ${sig.reason}`;
               report.executed.push({
                 symbol: sig.symbol,
                 side: sig.side,
                 qty: String(placed.lots || 0.01),
                 setup: sig.setup,
-                confidence: sig.aiConfidence,
-                riskUsd: Number(perTradeRiskUsd.toFixed(2)),
+                confidence: iqCouncil.apexScore,
+                riskUsd: Number(scaledIqRiskUsd.toFixed(2)),
               });
               await Promise.all([
                 adminSb.from("trade_approvals").insert({
@@ -1418,6 +1516,7 @@ async function runTickForUser(
         customRules: (customRules || []) as CustomRuleInput[],
         macroEvents,
         newsWindowMins,
+        apexToggles,
       });
       const uniScanResults = uniMtfScan.signals;
       let uniBtcBars: CandleBar[] = uniMtfScan.btcBars;
@@ -1528,6 +1627,27 @@ async function runTickForUser(
             : fallbackRisk;
           if (perTradeRisk < 5) break;
 
+          const uniCouncil = await evaluateApexCouncilForExecution({
+            symbol: sig.symbol,
+            side: sig.side as "BUY" | "SELL",
+            setupName: sig.setup,
+            entryPrice: sig.entry,
+            stopLoss: slPx,
+            takeProfit: tpPx,
+            technicalScore: sig.aiConfidence,
+            bars: uniMtfScan.barsBySymbol[sig.symbol] || [],
+            htf1hBias: sig.mtfAlignment?.htf1h || "NEUTRAL",
+            htf4hBias: sig.mtfAlignment?.htf4h || "NEUTRAL",
+            macroEvents,
+            newsWindowMins,
+            toggles: apexToggles,
+          });
+          if (uniCouncil.verdict !== "APPROVED") {
+            report.skipped.push(`${sig.symbol}: ${uniCouncil.reason}`);
+            continue;
+          }
+          const scaledUniRisk = scaleCouncilRisk(perTradeRisk, uniCouncil.sizeMultiplier);
+
           const placed = await executeUniversalBrokerOrder({
             supabase: adminSb,
             userId,
@@ -1536,19 +1656,19 @@ async function runTickForUser(
             brokerType: uniBrokerTag,
             symbol: sig.symbol,
             side: sig.side as "BUY" | "SELL",
-            riskUsd: perTradeRisk,
+            riskUsd: scaledUniRisk,
             entryPrice: sig.entry,
             slPrice: slPx,
             tpPrice: tpPx,
             origin: "TRADING_BOT",
             strategyName: sig.setup,
-            aiConfidence: sig.aiConfidence,
-            notes: sig.reason,
+            aiConfidence: uniCouncil.apexScore,
+            notes: `${uniCouncil.councilBadge} · ${sig.reason}`,
           });
           if (placed.ok) {
             uniOpenCount++;
             uniOpenSyms.add(sig.symbol);
-            uniRemainingPoolUsd = Math.max(0, uniRemainingPoolUsd - perTradeRisk);
+            uniRemainingPoolUsd = Math.max(0, uniRemainingPoolUsd - scaledUniRisk);
             if (isCrypto) {
               if (sig.side === "BUY") uniCryptoBuyTick++;
               else uniCryptoSellTick++;
@@ -1886,6 +2006,7 @@ async function runTickForUser(
     customRules: (customRules || []) as CustomRuleInput[],
     macroEvents,
     newsWindowMins,
+    apexToggles,
   });
   let btcBarsForShield: CandleBar[] = bybitMtfScan.btcBars;
   const scanResults = bybitMtfScan.signals;
@@ -2070,6 +2191,25 @@ async function runTickForUser(
           );
           continue;
         }
+        const bybitCouncil = await evaluateApexCouncilForExecution({
+          symbol: sig.symbol,
+          side: sig.side as "BUY" | "SELL",
+          setupName: sig.setup,
+          entryPrice: spec.lastPrice,
+          stopLoss: slPrice,
+          takeProfit: tpPrice,
+          technicalScore: sig.aiConfidence,
+          bars: bybitMtfScan.barsBySymbol[sig.symbol] || [],
+          htf1hBias: sig.mtfAlignment?.htf1h || "NEUTRAL",
+          htf4hBias: sig.mtfAlignment?.htf4h || "NEUTRAL",
+          macroEvents,
+          newsWindowMins,
+          toggles: apexToggles,
+        });
+        if (bybitCouncil.verdict !== "APPROVED") {
+          report.skipped.push(`${sig.symbol}: ${bybitCouncil.reason}`);
+          continue;
+        }
         const leverage = Math.min(25, Math.max(1, Number(settings?.default_leverage || 10)));
         try {
           await bybitPost(
@@ -2124,6 +2264,8 @@ async function runTickForUser(
           allocatedRiskUsd = Math.min(equity * (riskPct / 100), maxRiskUsdCap);
           rawQty = allocatedRiskUsd / stopDist;
         }
+        rawQty *= bybitCouncil.sizeMultiplier;
+        allocatedRiskUsd *= bybitCouncil.sizeMultiplier;
 
         // Unified notional leverage cap (eliminates the broken $50 5-coin lot cap cliff on SOL/BNB/LTC/XAUT)
         const maxNotionalUsd = equity * Math.min(leverage, 5) * 0.25;
@@ -2195,14 +2337,14 @@ async function runTickForUser(
           }
           const slicePct = equity > 0 ? (actualRiskUsd / equity) * 100 : 0;
           const splitNote = portfolioSplit.enabled
-            ? `Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
-            : `Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`;
+            ? `${bybitCouncil.councilBadge} · Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
+            : `${bybitCouncil.councilBadge} · Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`;
           report.executed.push({
             symbol: sig.symbol,
             side: sig.side,
             qty,
             setup: sig.setup,
-            confidence: sig.aiConfidence,
+            confidence: bybitCouncil.apexScore,
             riskUsd: actualRiskUsd,
           });
           await Promise.all([

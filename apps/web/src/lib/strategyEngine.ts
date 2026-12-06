@@ -56,6 +56,9 @@ export interface EvaluatedScanSignal {
     htf4h: "BULL" | "BEAR" | "NEUTRAL";
   };
   newsBlocked?: boolean;
+  apexScore?: number;
+  councilBadge?: string;
+  councilVotes?: { id: string; label: string; score: number; vote: "APPROVE" | "NEUTRAL" | "VETO" }[];
 }
 
 /* ==================== INDICATOR HELPERS ==================== */

@@ -11,6 +11,10 @@ import {
   evaluateMacroNewsForSymbol,
   getMacroCalendarEvents,
 } from "@/lib/macroNewsGuard";
+import {
+  evaluateApexCouncilSync,
+  normalizeApexModelToggles,
+} from "@/lib/apexEnsembleCouncil";
 
 export const runtime = "nodejs";
 export const preferredRegion = "fra1";
@@ -50,6 +54,7 @@ export async function POST(req: NextRequest) {
     // Load signed-in user's active custom strategies, news blackout window, & connected broker feed preference
     let customRules: CustomRuleInput[] = [];
     let newsWindowMins = Number(body.newsWindowMins ?? 30);
+    let apexToggles = normalizeApexModelToggles(undefined);
     try {
       const supabase = await createServerSupabaseClient();
       const {
@@ -71,13 +76,17 @@ export async function POST(req: NextRequest) {
             .limit(1),
           supabase
             .from("user_settings")
-            .select("news_window_mins")
+            .select("news_window_mins,bot_states")
             .eq("user_id", user.id)
             .maybeSingle(),
         ]);
         if (rules) customRules = rules as CustomRuleInput[];
         if (uSettings && uSettings.news_window_mins != null) {
           newsWindowMins = Math.max(0, Math.min(180, Number(uSettings.news_window_mins)));
+        }
+        if (uSettings?.bot_states && typeof uSettings.bot_states === "object") {
+          const bs = uSettings.bot_states as Record<string, unknown>;
+          apexToggles = normalizeApexModelToggles(bs._apexModels);
         }
         if (feedSource === "auto" && accounts?.[0]?.broker_type) {
           const bt = String(accounts[0].broker_type).toUpperCase();
@@ -99,7 +108,7 @@ export async function POST(req: NextRequest) {
           if (bars.length < 25) return null;
 
           // Fetch higher-timeframe 1H bars for genuine 15m + 1H + 4H MTF confirmation on active setups
-          const prelim = analyzeMarketWithStrategies(sym, source, bars, {
+          let finalSig = analyzeMarketWithStrategies(sym, source, bars, {
             aiMode,
             targetRR,
             enabledStrategyIds,
@@ -111,11 +120,11 @@ export async function POST(req: NextRequest) {
             },
           });
 
-          if (tf !== "60" && tf !== "240" && prelim.side !== "NEUTRAL" && !prelim.newsBlocked && prelim.aiConfidence >= 60) {
+          if (tf !== "60" && tf !== "240" && finalSig.side !== "NEUTRAL" && !finalSig.newsBlocked && finalSig.aiConfidence >= 60) {
             try {
               const { bars: htf1hBars } = await fetchBrokerCandles(sym, "60", 120, feedSource);
               if (htf1hBars.length >= 28) {
-                return analyzeMarketWithStrategies(sym, source, bars, {
+                finalSig = analyzeMarketWithStrategies(sym, source, bars, {
                   aiMode,
                   targetRR,
                   enabledStrategyIds,
@@ -127,7 +136,38 @@ export async function POST(req: NextRequest) {
             } catch {}
           }
 
-          return prelim;
+          // Enrich directional setups with the unified 9-model Apex AI Council vote
+          if (!finalSig.newsBlocked && (finalSig.side === "BUY" || finalSig.side === "SELL")) {
+            const council = evaluateApexCouncilSync({
+              symbol: finalSig.symbol,
+              side: finalSig.side,
+              setupName: finalSig.setup,
+              technicalScore: finalSig.aiConfidence,
+              bars,
+              htf1hBias: finalSig.mtfAlignment?.htf1h || "NEUTRAL",
+              htf4hBias: finalSig.mtfAlignment?.htf4h || "NEUTRAL",
+              macroEvents,
+              newsWindowMins,
+              toggles: apexToggles,
+            });
+            finalSig = {
+              ...finalSig,
+              apexScore: council.apexScore,
+              councilBadge: council.councilBadge,
+              councilVotes: council.votes,
+              aiConfidence: council.apexScore,
+              verdict:
+                finalSig.verdict === "APPROVED" && council.verdict !== "APPROVED"
+                  ? council.verdict
+                  : finalSig.verdict,
+              reason:
+                finalSig.verdict === "APPROVED" && council.verdict !== "APPROVED"
+                  ? `${council.reason} · ${finalSig.reason}`
+                  : `${council.councilBadge} · ${finalSig.reason}`,
+            };
+          }
+
+          return finalSig;
         } catch {
           return null;
         }

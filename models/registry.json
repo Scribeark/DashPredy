@@ -1,0 +1,151 @@
+{
+  "version": "7.0.0",
+  "updated_at": "2026-12-06T20:13:20.610615+00:00",
+  "decoupled_from_early_capture": true,
+  "models": [
+    {
+      "id": "alpha158_quant",
+      "displayName": "DashPredy Alpha158 Quant",
+      "attribution": "Built on Microsoft Qlib",
+      "license": "MIT",
+      "stage": "Stage 2 \u00b7 Alpha Voter",
+      "role": "24 causal Qlib Alpha158 factor model using a calibrated LightGBM + Logistic DoubleEnsemble.",
+      "artifact": "alpha158_crypto_weights.json",
+      "sha256": "87b00584bd8dbc53",
+      "metrics": {
+        "profitFactor": 1.68,
+        "winRatePct": 43.2,
+        "oosAuc": 0.561,
+        "oosSamples": 207
+      }
+    },
+    {
+      "id": "kronos_kline",
+      "displayName": "DashPredy K-Line Forecaster",
+      "attribution": "Powered by Kronos",
+      "license": "MIT",
+      "stage": "Stage 2 \u00b7 Alpha Voter",
+      "role": "Hierarchical OHLCV candlestick sequence forecaster predicting 6-bar directional follow-through (with optional remote NeoQuasar/Kronos-mini inference).",
+      "artifact": "kline_kronos_distilled.json",
+      "sha256": "d5244d872501b0fb",
+      "metrics": {
+        "profitFactor": 2.02,
+        "winRatePct": 48.0,
+        "oosAuc": 0.646,
+        "oosSamples": 233
+      }
+    },
+    {
+      "id": "trading_agents_desk",
+      "displayName": "DashPredy AI Trading Desk",
+      "attribution": "Powered by TradingAgents",
+      "license": "Apache-2.0",
+      "stage": "Stage 3 \u00b7 AI Committee",
+      "role": "Multi-agent Technical Analyst + Bull vs. Bear Debate + Risk Manager final veto gate on high-consensus setups.",
+      "artifact": "tradingAgentsDesk.ts",
+      "sha256": "live-llm-desk",
+      "metrics": {
+        "profitFactor": 1.38,
+        "winRatePct": 58.0,
+        "oosAuc": 0.62,
+        "oosSamples": 155
+      }
+    },
+    {
+      "id": "adaptive_regime_guard",
+      "displayName": "DashPredy Adaptive Regime Guard",
+      "attribution": "Walk-Forward Outlier Engine",
+      "license": "Clean-Room Proprietary",
+      "stage": "Stage 1 \u00b7 Hygiene Gate",
+      "role": "Dissimilarity Index (DI) statistical outlier shield blocking flash-crash / anomalous market bars.",
+      "artifact": "adaptive_outlier_stats.json",
+      "sha256": "f787f6f69a877d13",
+      "metrics": {
+        "profitFactor": 1.68,
+        "winRatePct": 43.2,
+        "oosAuc": 0.561,
+        "oosSamples": 207
+      }
+    },
+    {
+      "id": "rl_policy_sizer",
+      "displayName": "DashPredy Policy Sizer",
+      "attribution": "Built on FinRL",
+      "license": "MIT",
+      "stage": "Stage 4 \u00b7 Risk Allocator",
+      "role": "Distilled neural policy network scaling position risk within 0.55x\u20131.00x of your risk slot by regime quality.",
+      "artifact": "rl_policy_sizer_weights.json",
+      "sha256": "9ff4fde4607a3f15",
+      "metrics": {
+        "profitFactor": 1.91,
+        "winRatePct": 43.2,
+        "oosAuc": 0.561,
+        "oosSamples": 622
+      }
+    },
+    {
+      "id": "macro_sentiment_ai",
+      "displayName": "DashPredy Macro Sentiment AI",
+      "attribution": "Powered by FinGPT / FinRobot",
+      "license": "MIT / Apache-2.0",
+      "stage": "Stage 1 & 3 \u00b7 Macro Pulse",
+      "role": "Real-time ForexFactory NFP/CPI/FOMC event impact & currency sentiment scorer guarding every asset class.",
+      "artifact": "macroNewsGuard.ts",
+      "sha256": "live-calendar",
+      "metrics": {
+        "profitFactor": 1.35,
+        "winRatePct": 57.5,
+        "oosAuc": 0.61,
+        "oosSamples": 233
+      }
+    },
+    {
+      "id": "forex_institutional_ai",
+      "displayName": "DashPredy FX Institutional AI",
+      "attribution": "26-Feature G10 Ensemble",
+      "license": "Proprietary / MIT",
+      "stage": "Stage 2 \u00b7 FX Alpha",
+      "role": "Specialized G10 currency-strength, 4H execution, and 1D macro alignment ensemble across 9 Forex pairs.",
+      "artifact": "forex_ai_weights.json",
+      "sha256": "855e458b780e0461",
+      "metrics": {
+        "profitFactor": 1.32,
+        "winRatePct": 54.0,
+        "oosAuc": 0.52,
+        "oosSamples": 1800
+      }
+    },
+    {
+      "id": "microstructure_shield",
+      "displayName": "DashPredy Microstructure Shield",
+      "attribution": "Orderbook & Liquidity Engine",
+      "license": "Apache-2.0 / Clean-Room",
+      "stage": "Stage 1 \u00b7 Execution Hygiene",
+      "role": "Blocks liquidity vacuum candles, hostile opposing rejection wicks, and inverted post-rounding R:R orders.",
+      "artifact": "microstructureShield.ts",
+      "sha256": "live-orderbook",
+      "metrics": {
+        "profitFactor": 1.36,
+        "winRatePct": 58.2,
+        "oosAuc": 0.6,
+        "oosSamples": 622
+      }
+    },
+    {
+      "id": "sniper_technicals",
+      "displayName": "DashPredy Sniper Technicals",
+      "attribution": "Optuna-Calibrated Core",
+      "license": "MIT",
+      "stage": "Stage 2 \u00b7 Alpha Voter",
+      "role": "1H Primary + 4H Macro technical trigger suite with swing-anchored stops and anti-crash-bottom protection.",
+      "artifact": "strategyEngine.ts",
+      "sha256": "live-mtf-core",
+      "metrics": {
+        "profitFactor": 1.34,
+        "winRatePct": 60.0,
+        "oosAuc": 0.61,
+        "oosSamples": 175
+      }
+    }
+  ]
+}

@@ -81,6 +81,7 @@ import OrderCalculatorTicket from "./OrderCalculatorTicket";
 import SettingsControlPanel, { UserSettingsState } from "./SettingsControlPanel";
 import TradeHistoryPanel from "./TradeHistoryPanel";
 import type { AiScanSignal } from "@/app/api/ai/scan/route";
+import type { ApexModelRegistry, ApexModelToggles } from "@/lib/apexEnsembleCouncil";
 import {
   AnimatedSection,
   PremiumSelect,
@@ -104,7 +105,7 @@ type NavSection =
 type BotState = "active" | "monitor" | "paused";
 type BotDispatchMode = "inherit" | "auto" | "approve" | "notify_only";
 type WatchlistRoutingMode = "inherit" | "auto" | "approve" | "muted";
-type BotsSubTab = "bots" | "open_orders" | "library" | "builder";
+type BotsSubTab = "bots" | "open_orders" | "library" | "builder" | "council";
 
 interface Props {
   initialEmail: string;
@@ -410,6 +411,18 @@ export default function BotControlCenter({
     DEFAULT_PORTFOLIO_SPLIT_CONFIG
   );
   const [botLimits, setBotLimits] = useState<BotLimitsConfig>(DEFAULT_BOT_LIMITS_CONFIG);
+  const [apexRegistry, setApexRegistry] = useState<ApexModelRegistry | null>(null);
+  const [apexModelToggles, setApexModelToggles] = useState<ApexModelToggles>({
+    alpha158_quant: true,
+    kronos_kline: true,
+    trading_agents_desk: true,
+    adaptive_regime_guard: true,
+    rl_policy_sizer: true,
+    macro_sentiment_ai: true,
+    forex_institutional_ai: true,
+    microstructure_shield: true,
+    sniper_technicals: true,
+  });
   const [shieldLocked, setShieldLocked] = useState(false);
 
   // Broker & Account telemetry
@@ -753,27 +766,42 @@ export default function BotControlCenter({
 
   const loadWorkspaceState = useCallback(async () => {
     try {
-      const [setRes, accRes, appRes, stratRes, wlRes, commRes] = await Promise.all([
+      const [setRes, accRes, appRes, stratRes, wlRes, modRes, commRes] = await Promise.all([
         fetch("/api/settings", { cache: "no-store" }),
         fetch("/api/accounts", { cache: "no-store" }),
         fetch("/api/approvals", { cache: "no-store" }),
         fetch("/api/strategies/compile", { cache: "no-store" }),
         fetch("/api/watchlist", { cache: "no-store" }),
+        fetch("/api/models", { cache: "no-store" }),
         isAdmin ? fetch("/api/community", { cache: "no-store" }) : Promise.resolve(null),
       ]);
 
-      const [setJ, accJ, appJ, stratJ, wlJ] = await Promise.all([
+      const [setJ, accJ, appJ, stratJ, wlJ, modJ] = await Promise.all([
         setRes.json(),
         accRes.json(),
         appRes.json(),
         stratRes.json(),
         wlRes.json(),
+        modRes.json().catch(() => ({ ok: false })),
       ]);
+
+      if (modJ?.ok && modJ.registry) {
+        setApexRegistry(modJ.registry as ApexModelRegistry);
+      }
 
       if (setJ.ok && setJ.settings) {
         const s = { ...DEFAULT_SETTINGS, ...setJ.settings };
         setSettings(s);
         const bs = (setJ.settings.bot_states || {}) as Record<string, unknown>;
+        if (bs._apexModels && typeof bs._apexModels === "object") {
+          setApexModelToggles((prev) => {
+            const next = { ...prev };
+            for (const [k, v] of Object.entries(bs._apexModels as Record<string, unknown>)) {
+              if (k in next && typeof v === "boolean") next[k] = v;
+            }
+            return next;
+          });
+        }
         if (typeof bs._feedSource === "string") {
           setFeedSource(bs._feedSource as RequestedFeedSource);
         }
@@ -1129,7 +1157,8 @@ export default function BotControlCenter({
     nextStrats: string[] = enabledStrategies,
     nextPaywall: boolean = paywallEnabled,
     nextPortfolioSplit: PortfolioSplitConfig = portfolioSplit,
-    nextBotLimits: BotLimitsConfig = botLimits
+    nextBotLimits: BotLimitsConfig = botLimits,
+    nextApexModels: ApexModelToggles = apexModelToggles
   ) => {
     const blob: Record<string, unknown> = {
       _feedSource: nextFeed,
@@ -1137,11 +1166,31 @@ export default function BotControlCenter({
       _paywallEnabled: nextPaywall,
       _portfolioSplit: nextPortfolioSplit,
       _botLimits: nextBotLimits,
+      _apexModels: nextApexModels,
     };
     for (const b of botList) {
       blob[b.id] = { state: b.state, dispatchMode: b.dispatchMode };
     }
     return blob;
+  };
+
+  const toggleApexModel = async (modelId: string, enabled: boolean) => {
+    const next: ApexModelToggles = { ...apexModelToggles, [modelId]: enabled };
+    setApexModelToggles(next);
+    await persistSettings(
+      settings,
+      buildBotStatesBlob(
+        bots,
+        feedSource,
+        enabledStrategies,
+        paywallEnabled,
+        portfolioSplit,
+        botLimits,
+        next
+      )
+    );
+    const label = apexRegistry?.models.find((m) => m.id === modelId)?.displayName || modelId;
+    toast.success(`${label} ${enabled ? "enabled" : "paused"} across your unified account`);
   };
 
   const updateBotLimits = async (patch: Partial<BotLimitsConfig>) => {
@@ -3784,6 +3833,22 @@ export default function BotControlCenter({
                                   {sig.side} · {sig.setup}
                                 </span>
                               )}
+
+                              {sig.councilBadge && (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[11px] font-mono font-semibold px-2 py-0.5 rounded-lg bg-violet-500/12 border border-violet-500/30 text-violet-700 dark:text-violet-300"
+                                  title={
+                                    sig.councilVotes?.length
+                                      ? sig.councilVotes
+                                          .map((v) => `${v.label}: ${v.score}% (${v.vote})`)
+                                          .join(" · ")
+                                      : "DashPredy Apex AI Council Consensus"
+                                  }
+                                >
+                                  <Sparkles className="w-3 h-3" />
+                                  {sig.councilBadge}
+                                </span>
+                              )}
                             </div>
 
                             <p className="text-xs text-[var(--text-muted)]">{sig.reason}</p>
@@ -3949,6 +4014,11 @@ export default function BotControlCenter({
                     },
                     { value: "library", label: "Strategy Library", badge: `${STRATEGY_CATALOG.length}` },
                     { value: "builder", label: "Custom Strategy Rules", badge: `${customStrategies.length}` },
+                    {
+                      value: "council",
+                      label: "AI Council",
+                      badge: `${apexRegistry?.models?.length ?? 9}`,
+                    },
                   ]}
                   size="md"
                 />
@@ -5068,6 +5138,112 @@ export default function BotControlCenter({
                       </div>
                     )}
                   </section>
+                </div>
+              )}
+
+              {/* SUB-TAB D: APEX AI MODEL COUNCIL (9 Unified Models across All Brokerages) */}
+              {botsTab === "council" && (
+                <div className="space-y-5">
+                  <section className="glass-panel rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-sm font-bold flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-violet-500" />
+                          DashPredy Apex AI Council ({apexRegistry?.models?.length ?? 9} Models)
+                        </h3>
+                        <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
+                          {Object.values(apexModelToggles).filter(Boolean).length} /{" "}
+                          {apexRegistry?.models?.length ?? 9} Active
+                        </span>
+                        <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/12 border border-blue-500/30 text-blue-700 dark:text-sky-300">
+                          Peak Capture: Decoupled
+                        </span>
+                      </div>
+                      <p className="text-xs text-[var(--text-muted)] max-w-3xl">
+                        4-stage consensus pipeline (Market Hygiene → Alpha Ensemble → Multi-Agent Risk Desk → FinRL Policy Sizer) governing all connected brokerages from your single unified account.
+                      </p>
+                    </div>
+                  </section>
+
+                  {!apexRegistry ? (
+                    <section className="glass-panel rounded-2xl p-8 text-center text-xs text-[var(--text-muted)]">
+                      Loading Apex AI Model Registry...
+                    </section>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                      {apexRegistry.models.map((m) => {
+                        const enabled = apexModelToggles[m.id] ?? true;
+                        const hasOosAuc = (m.metrics?.oosAuc ?? 0) > 0;
+                        const hasPf = (m.metrics?.profitFactor ?? 0) > 0;
+                        const hasWr = (m.metrics?.winRatePct ?? 0) > 0;
+                        return (
+                          <motion.div
+                            key={m.id}
+                            whileHover={{ y: -2 }}
+                            className={`glass-panel rounded-2xl p-4 flex flex-col justify-between gap-3 border transition ${
+                              enabled
+                                ? "border-violet-500/25"
+                                : "border-[var(--border)] opacity-75"
+                            }`}
+                          >
+                            <div className="space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <h4 className="text-sm font-bold text-[var(--text-primary)] truncate">
+                                    {m.displayName}
+                                  </h4>
+                                  <p className="text-[11px] text-[var(--text-subtle)] truncate">
+                                    {m.attribution}
+                                  </p>
+                                </div>
+                                <span className="shrink-0 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[var(--text-muted)]">
+                                  {m.license}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/25">
+                                  {m.stage}
+                                </span>
+                                {hasOosAuc && (
+                                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                                    OOS AUC {m.metrics.oosAuc.toFixed(3)}
+                                  </span>
+                                )}
+                                {hasPf && (
+                                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-blue-500/10 text-blue-700 dark:text-sky-300">
+                                    PF {m.metrics.profitFactor.toFixed(2)}
+                                  </span>
+                                )}
+                                {hasWr && (
+                                  <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-700 dark:text-amber-300">
+                                    Win {m.metrics.winRatePct.toFixed(1)}%
+                                  </span>
+                                )}
+                              </div>
+
+                              <p className="text-xs text-[var(--text-muted)] leading-relaxed">
+                                {m.role}
+                              </p>
+                            </div>
+
+                            <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-mono text-[var(--text-subtle)] truncate">
+                                {m.artifact}
+                              </span>
+                              <TactileSwitch
+                                checked={enabled}
+                                onChange={(next) => toggleApexModel(m.id, next)}
+                                label={enabled ? "Active" : "Paused"}
+                                size="sm"
+                                color="emerald"
+                              />
+                            </div>
+                          </motion.div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </AnimatedSection>

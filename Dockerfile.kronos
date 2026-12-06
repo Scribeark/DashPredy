@@ -1,0 +1,16 @@
+# Lightweight optional remote container for DashPredy K-Line Forecaster (Powered by Kronos)
+# Copyright upstream model: MIT License (NeoQuasar / shiyu-coder/Kronos)
+FROM python:3.11-slim
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir fastapi uvicorn pydantic pandas numpy torch huggingface_hub
+RUN git clone --depth 1 https://github.com/shiyu-coder/Kronos.git /app/kronos_repo
+
+COPY src/models/kronos_inference_service.py /app/service.py
+ENV PYTHONPATH=/app:/app/kronos_repo
+ENV KRONOS_MODEL_ID=NeoQuasar/Kronos-mini
+ENV KRONOS_TOKENIZER_ID=NeoQuasar/Kronos-Tokenizer-2k
+
+EXPOSE 8080
+CMD ["uvicorn", "service:app", "--host", "0.0.0.0", "--port", "8080"]
