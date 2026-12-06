@@ -31,7 +31,7 @@ const EMPTY_DAILY_STATS: DailyBrokerStats = {
 const dailyStatsCache = new Map<string, { stats: DailyBrokerStats; expiresAt: number }>();
 const botOriginCache = new Map<
   string,
-  { map: Map<string, { origin: string; strategyName: string }>; expiresAt: number }
+  { map: Map<string, { origin: string; strategyName: string; savedTpPrice: number }>; expiresAt: number }
 >();
 
 function utcStartOfTodayMs(): number {
@@ -115,18 +115,18 @@ async function getBotOriginMap(
   userId?: string,
   accountId?: string,
   brokerType?: string
-): Promise<Map<string, { origin: string; strategyName: string }>> {
+): Promise<Map<string, { origin: string; strategyName: string; savedTpPrice: number }>> {
   if (!userId) return new Map();
   const key = `${userId}:${accountId || brokerType || "default"}`;
   const cached = botOriginCache.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.map;
 
-  const map = new Map<string, { origin: string; strategyName: string }>();
+  const map = new Map<string, { origin: string; strategyName: string; savedTpPrice: number }>();
   try {
     const supabase = await createServerSupabaseClient();
     let q = supabase
       .from("trade_history")
-      .select("symbol,side,origin,strategy_name,broker_order_id,opened_at")
+      .select("symbol,side,origin,strategy_name,broker_order_id,opened_at,tp_price")
       .eq("user_id", userId)
       .order("opened_at", { ascending: false })
       .limit(80);
@@ -142,6 +142,7 @@ async function getBotOriginMap(
       const entry = {
         origin: String(row.origin || "MANUAL"),
         strategyName: String(row.strategy_name || "Strategy"),
+        savedTpPrice: Number(row.tp_price || 0),
       };
       if (row.broker_order_id) {
         map.set(`id:${row.broker_order_id}`, entry);
@@ -199,6 +200,7 @@ export async function GET() {
           ...p,
           origin: meta?.origin || "TRADING_BOT",
           strategyName: meta?.strategyName || "Trading Bot",
+          savedTpPrice: meta?.savedTpPrice || 0,
         };
       });
       return NextResponse.json({
@@ -309,6 +311,7 @@ export async function GET() {
         ...p,
         origin: meta?.origin || "MANUAL",
         strategyName: meta?.strategyName || "Manual Order",
+        savedTpPrice: meta?.savedTpPrice || 0,
       };
     });
     return NextResponse.json({

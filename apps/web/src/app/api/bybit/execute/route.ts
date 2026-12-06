@@ -48,9 +48,13 @@ export async function POST(req: NextRequest) {
       ? "TRADING_BOT"
       : "MANUAL";
 
-    // IQ Option live execution path (Forex, Crypto, Metals & Indices)
+    // IQ Option live execution path (Forex, Crypto, Metals & Indices) — parallel sync + candle fetch
     if (resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
-      const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO");
+      let refPrice = Number(body.entryPrice || 0);
+      const [iqSnap, candleRes] = await Promise.all([
+        syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO"),
+        refPrice <= 0 ? fetchBrokerCandles(symbol, "15", 30, "auto").catch(() => null) : Promise.resolve(null),
+      ]);
       const iqEquity = iqSnap.totalEquity > 0 ? iqSnap.totalEquity : iqSnap.walletBalance;
       if (!iqSnap.balanceId || iqEquity <= 0) {
         return NextResponse.json(
@@ -60,10 +64,8 @@ export async function POST(req: NextRequest) {
       }
 
       const gw = resolveIqOptionGateway(symbol);
-      let refPrice = Number(body.entryPrice || 0);
-      if (refPrice <= 0) {
-        const { bars } = await fetchBrokerCandles(symbol, "15", 30, "auto");
-        refPrice = bars.length > 0 ? bars[bars.length - 1].close : 0;
+      if (refPrice <= 0 && candleRes?.bars?.length) {
+        refPrice = candleRes.bars[candleRes.bars.length - 1].close;
       }
       if (refPrice <= 0) {
         return NextResponse.json(
@@ -268,23 +270,19 @@ export async function POST(req: NextRequest) {
     const [spec, acct] = await Promise.all([
       getBybitInstrumentSpec(symbol, creds.environment),
       syncBybitAccount(creds),
+      body.leverage
+        ? bybitPost(
+            "/v5/position/set-leverage",
+            {
+              category: "linear",
+              symbol,
+              buyLeverage: String(leverage),
+              sellLeverage: String(leverage),
+            },
+            creds
+          ).catch(() => null)
+        : Promise.resolve(null),
     ]);
-
-    // Optional leverage update (best-effort; Bybit returns retCode 110043 if already set)
-    if (body.leverage) {
-      try {
-        await bybitPost(
-          "/v5/position/set-leverage",
-          {
-            category: "linear",
-            symbol,
-            buyLeverage: String(leverage),
-            sellLeverage: String(leverage),
-          },
-          creds
-        );
-      } catch {}
-    }
 
     const equity = acct.usdtBalance > 0 ? acct.usdtBalance : acct.totalEquity;
     if (!equity || equity <= 0) {

@@ -458,27 +458,6 @@ async function runTickForUser(
           .eq("user_id", userId);
       }
 
-      if (iqDdEval.isLockedToday) {
-        report.haltedByDailyDrawdown = true;
-        report.skipped.push(
-          `${activeBroker?.label || "IQ Option"} daily drawdown limit hit (-$${iqDdEval.dailyLossUsd.toFixed(2)} / -${iqDdEval.dailyLossPct.toFixed(2)}%). Halted until next trading day (${iqDdEval.resetsInLabel}).`
-        );
-        if (activeBroker?.id && iqDdProfile.lockedTradingDay !== iqDdEval.todayKey) {
-          const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
-            lockedTradingDay: iqDdEval.todayKey,
-            lockedAt: new Date().toISOString(),
-            lockedLossUsd: iqDdEval.dailyLossUsd,
-            lockedLossPct: iqDdEval.dailyLossPct,
-          });
-          await adminSb
-            .from("broker_accounts")
-            .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
-            .eq("id", activeBroker.id)
-            .eq("user_id", userId);
-        }
-        return report;
-      }
-
       const iqEquity = iqSnap.totalEquity > 0 ? iqSnap.totalEquity : iqSnap.walletBalance;
       const iqAutoBeR = computeEffectiveAutoBeR(
         Number(settings?.auto_be_trigger_r ?? 1.5),
@@ -490,7 +469,8 @@ async function runTickForUser(
       const iqTrailingPct = Number(settings?.trailing_sl_pct ?? 0.8) / 100;
       const iqRemainingOpen: MonitoredPosition[] = [];
 
-      // 1) Manage open IQ Option positions: 30% Peak-TP Capture, Early Auto-BE, Pre-News BE Defense, and Trailing SL
+      // 1) ALWAYS manage open IQ Option positions first (30% Peak-TP Capture, Auto-BE, Pre-News BE Defense, Trailing SL)
+      //    even when daily drawdown lock is active (daily drawdown ONLY blocks NEW entries!)
       for (const p of iqSnap.positions || []) {
         let closedEarly = false;
         const sym = p.symbol.toUpperCase();
@@ -588,6 +568,27 @@ async function runTickForUser(
             }
           }
         }
+      }
+
+      if (iqDdEval.isLockedToday) {
+        report.haltedByDailyDrawdown = true;
+        report.skipped.push(
+          `${activeBroker?.label || "IQ Option"} daily drawdown limit hit (-$${iqDdEval.dailyLossUsd.toFixed(2)} / -${iqDdEval.dailyLossPct.toFixed(2)}%). New entries halted until next trading day (${iqDdEval.resetsInLabel}).`
+        );
+        if (activeBroker?.id && iqDdProfile.lockedTradingDay !== iqDdEval.todayKey) {
+          const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+            lockedTradingDay: iqDdEval.todayKey,
+            lockedAt: new Date().toISOString(),
+            lockedLossUsd: iqDdEval.dailyLossUsd,
+            lockedLossPct: iqDdEval.dailyLossPct,
+          });
+          await adminSb
+            .from("broker_accounts")
+            .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
+            .eq("id", activeBroker.id)
+            .eq("user_id", userId);
+        }
+        return report;
       }
 
       // 2) Resolve all 4 independent bots (every bot can trade on whichever broker is connected!)
@@ -1243,27 +1244,6 @@ async function runTickForUser(
           .eq("user_id", userId);
       }
 
-      if (uniDdEval.isLockedToday) {
-        report.haltedByDailyDrawdown = true;
-        report.skipped.push(
-          `${activeBroker.label} daily drawdown limit hit (-$${uniDdEval.dailyLossUsd.toFixed(2)} / -${uniDdEval.dailyLossPct.toFixed(2)}%). Halted until next trading day (${uniDdEval.resetsInLabel}).`
-        );
-        if (uniDdProfile.lockedTradingDay !== uniDdEval.todayKey) {
-          const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
-            lockedTradingDay: uniDdEval.todayKey,
-            lockedAt: new Date().toISOString(),
-            lockedLossUsd: uniDdEval.dailyLossUsd,
-            lockedLossPct: uniDdEval.dailyLossPct,
-          });
-          await adminSb
-            .from("broker_accounts")
-            .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
-            .eq("id", activeBroker.id)
-            .eq("user_id", userId);
-        }
-        return report;
-      }
-
       const uniEquity = uniSnap.totalEquity > 0 ? uniSnap.totalEquity : uniSnap.walletBalance;
       const uniAutoBeR = computeEffectiveAutoBeR(
         Number(settings?.auto_be_trigger_r ?? 1.5),
@@ -1274,7 +1254,8 @@ async function runTickForUser(
       const uniTrailingPct = Number(settings?.trailing_sl_pct ?? 0.8) / 100;
       const uniRemainingOpen: MonitoredPosition[] = [];
 
-      // 1) Manage open positions across this broker: 30% Profit Capture (net of fees/spread), Early Auto-BE, Pre-News BE Defense, Trailing SL
+      // 1) ALWAYS manage open positions first across this broker (30% Profit Capture, Auto-BE, Pre-News BE Defense, Trailing SL)
+      //    even when daily drawdown lock is active (daily drawdown ONLY blocks NEW entries!)
       for (const p of uniSnap.positions || []) {
         let closedEarly = false;
         const sym = p.symbol.toUpperCase();
@@ -1355,6 +1336,27 @@ async function runTickForUser(
             }
           }
         }
+      }
+
+      if (uniDdEval.isLockedToday) {
+        report.haltedByDailyDrawdown = true;
+        report.skipped.push(
+          `${activeBroker.label} daily drawdown limit hit (-$${uniDdEval.dailyLossUsd.toFixed(2)} / -${uniDdEval.dailyLossPct.toFixed(2)}%). New entries halted until next trading day (${uniDdEval.resetsInLabel}).`
+        );
+        if (uniDdProfile.lockedTradingDay !== uniDdEval.todayKey) {
+          const lockedMap = mergeBrokerDrawdownIntoSymbolMap(activeBroker.symbol_map, {
+            lockedTradingDay: uniDdEval.todayKey,
+            lockedAt: new Date().toISOString(),
+            lockedLossUsd: uniDdEval.dailyLossUsd,
+            lockedLossPct: uniDdEval.dailyLossPct,
+          });
+          await adminSb
+            .from("broker_accounts")
+            .update({ symbol_map: lockedMap, updated_at: new Date().toISOString() })
+            .eq("id", activeBroker.id)
+            .eq("user_id", userId);
+        }
+        return report;
       }
 
       // 2) Scan universe appropriate to this broker's accounting / asset classes

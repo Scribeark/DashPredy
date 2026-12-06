@@ -133,6 +133,8 @@ interface BybitPosition {
   leverage: string;
   origin?: string;
   strategyName?: string;
+  savedTpPrice?: number;
+  gateway?: string;
 }
 
 interface DailyBrokerStats {
@@ -1000,15 +1002,95 @@ export default function BotControlCenter({
     };
   }, [syncBroker, loadWorkspaceState]);
 
-  // Real-time cloud auto-trading heartbeat every 60s while Auto-Trade is active & drawdown is safe
+  // Real-time cloud auto-trading & open-position protection heartbeat across ALL brokerages:
+  // Keeps running whenever Auto-Trade is active OR any open position needs management (even during Daily Drawdown lock!)
   const brokerOnline = Boolean(broker?.connected);
+  const hasOpenPositions = Boolean(broker?.positions?.length);
   useEffect(() => {
-    if (settings.bot_submission_mode !== "auto" || !brokerOnline || shieldLocked) return;
+    const shouldHeartbeat =
+      brokerOnline &&
+      ((settings.bot_submission_mode === "auto" && !shieldLocked) || hasOpenPositions);
+    if (!shouldHeartbeat) return;
+    const intervalMs = hasOpenPositions ? 30000 : 60000;
     const id = setInterval(() => {
       runCloudBotTick(true);
-    }, 60000);
+    }, intervalMs);
     return () => clearInterval(id);
-  }, [settings.bot_submission_mode, brokerOnline, shieldLocked, runCloudBotTick]);
+  }, [settings.bot_submission_mode, brokerOnline, shieldLocked, hasOpenPositions, runCloudBotTick]);
+
+  // Instant Real-Time Browser Peak-Profit Auto-Capture Engine (sub-100ms reaction to live 60fps ticks, across EVERY broker)
+  const autoCaptureInFlightRef = useRef<Set<string>>(new Set());
+  const autoCaptureCooldownRef = useRef<Map<string, number>>(new Map());
+  useEffect(() => {
+    if (!brokerOnline || !portfolioSplit.enabled || !broker?.positions?.length) return;
+    const rrFallback = settings.default_rr || 2.5;
+    const now = Date.now();
+
+    for (const pos of broker.positions) {
+      const ev = evaluatePeakProfitCapture(
+        pos,
+        portfolioSplit,
+        pos.savedTpPrice || null,
+        rrFallback
+      );
+      if (!ev.shouldCaptureProfit) continue;
+
+      const posKey = pos.id || `${pos.symbol}:${pos.side}`;
+      const lastAttempt = autoCaptureCooldownRef.current.get(posKey) || 0;
+      if (autoCaptureInFlightRef.current.has(posKey) || now - lastAttempt < 25000) continue;
+
+      autoCaptureInFlightRef.current.add(posKey);
+      autoCaptureCooldownRef.current.set(posKey, now);
+
+      fetch("/api/bybit/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: pos.symbol,
+          positionId: pos.id,
+          side: pos.side,
+          size: pos.size,
+          gateway: pos.gateway,
+          markPrice: pos.markPrice,
+          unrealisedPnl: pos.unrealisedPnl,
+          closeNote: ev.reason,
+        }),
+      })
+        .then((r) => r.json())
+        .then((data) => {
+          if (data?.ok && Number(data.closedCount || 0) > 0) {
+            setBroker((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    positions: (prev.positions || []).filter(
+                      (p) => (p.id || `${p.symbol}:${p.side}`) !== posKey
+                    ),
+                  }
+                : prev
+            );
+            toast.success(
+              `Auto-Captured ${pos.symbol} (+$${pos.unrealisedPnl.toFixed(2)} at ${ev.peakProgressPct.toFixed(1)}% of Peak TP)`
+            );
+            setTimeout(() => {
+              syncBroker(true);
+              loadWorkspaceState();
+            }, 200);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          autoCaptureInFlightRef.current.delete(posKey);
+        });
+    }
+  }, [
+    broker?.positions,
+    brokerOnline,
+    portfolioSplit,
+    settings.default_rr,
+    syncBroker,
+    loadWorkspaceState,
+  ]);
 
   const setBrokerActive = async (id: string, isActive: boolean) => {
     const res = await fetch("/api/accounts", {
@@ -1081,23 +1163,49 @@ export default function BotControlCenter({
     );
   };
 
-  const updatePortfolioSplit = async (patch: Partial<PortfolioSplitConfig>) => {
-    const next = normalizePortfolioSplitConfig({ ...portfolioSplit, ...patch });
+  const portfolioSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const portfolioLatestRef = useRef<PortfolioSplitConfig>(portfolioSplit);
+  portfolioLatestRef.current = portfolioSplit;
+
+  const updatePortfolioSplit = async (
+    patch: Partial<PortfolioSplitConfig>,
+    immediate = "enabled" in patch
+  ) => {
+    const next = normalizePortfolioSplitConfig({ ...portfolioLatestRef.current, ...patch });
+    portfolioLatestRef.current = next;
     setPortfolioSplit(next);
-    await persistSettings(
-      settings,
-      buildBotStatesBlob(bots, feedSource, enabledStrategies, paywallEnabled, next)
-    );
-    if ("enabled" in patch) {
-      toast.success(
-        next.enabled
-          ? `Shared ${next.totalRiskPct}% Risk & ${next.earlyProfitCapturePct}% Profit Capture enabled`
-          : "Shared Portfolio Risk & Profit Capture paused"
+
+    if (portfolioSaveTimerRef.current) {
+      clearTimeout(portfolioSaveTimerRef.current);
+      portfolioSaveTimerRef.current = null;
+    }
+
+    const commitSave = async () => {
+      const latest = portfolioLatestRef.current;
+      await persistSettings(
+        settings,
+        buildBotStatesBlob(bots, feedSource, enabledStrategies, paywallEnabled, latest)
       );
+      if ("enabled" in patch) {
+        toast.success(
+          latest.enabled
+            ? `Shared ${latest.totalRiskPct}% Risk & ${latest.earlyProfitCapturePct}% Profit Capture enabled`
+            : "Shared Portfolio Risk & Profit Capture paused"
+        );
+      } else {
+        toast.success(
+          `Saved: ${latest.totalRiskPct}% shared risk · ${latest.earlyProfitCapturePct}% profit capture · ${latest.maxConcurrentSplits} splits`
+        );
+      }
+    };
+
+    if (immediate) {
+      await commitSave();
     } else {
-      toast.success(
-        `Saved: ${next.totalRiskPct}% shared risk · ${next.earlyProfitCapturePct}% profit capture · ${next.maxConcurrentSplits} splits`
-      );
+      portfolioSaveTimerRef.current = setTimeout(() => {
+        portfolioSaveTimerRef.current = null;
+        commitSave().catch(() => {});
+      }, 450);
     }
   };
 
@@ -1718,18 +1826,32 @@ export default function BotControlCenter({
         body: JSON.stringify({
           symbol: pos.symbol,
           positionId: pos.id,
+          gateway: pos.gateway,
           stopLoss: targetStop,
           entryPrice: pos.entryPrice,
         }),
       });
       const data = await res.json();
       if (!data.ok) return toast.error(data.error || "Failed to move stop");
+      const appliedSl = Number(data.stopLoss || targetStop);
+      setBroker((prev) =>
+        prev
+          ? {
+              ...prev,
+              positions: (prev.positions || []).map((p) =>
+                (p.id || `${p.symbol}:${p.side}`) === (pos.id || `${pos.symbol}:${pos.side}`)
+                  ? { ...p, stopLoss: appliedSl }
+                  : p
+              ),
+            }
+          : prev
+      );
       toast.success(
         pastFeeBe
           ? `${pos.symbol} stop moved to Fee-Safe Break Even (${data.stopLoss || targetStop.toFixed(4)})`
           : `${pos.symbol} stop moved to Entry (${data.stopLoss || pos.entryPrice})`
       );
-      syncBroker(true);
+      setTimeout(() => syncBroker(true), 200);
     } finally {
       setPosActionKey(null);
     }
@@ -1737,17 +1859,36 @@ export default function BotControlCenter({
 
   const closePosition = async (pos: BybitPosition) => {
     const key = `close:${pos.id || `${pos.symbol}-${pos.side}`}`;
+    const posIdKey = pos.id || `${pos.symbol}:${pos.side}`;
     setPosActionKey(key);
     try {
       const res = await fetch("/api/bybit/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbol: pos.symbol, positionId: pos.id }),
+        body: JSON.stringify({
+          symbol: pos.symbol,
+          positionId: pos.id,
+          side: pos.side,
+          size: pos.size,
+          gateway: pos.gateway,
+          markPrice: pos.markPrice,
+          unrealisedPnl: pos.unrealisedPnl,
+        }),
       });
       const data = await res.json();
       if (!data.ok) return toast.error(data.error || "Failed to close position");
+      setBroker((prev) =>
+        prev
+          ? {
+              ...prev,
+              positions: (prev.positions || []).filter(
+                (p) => (p.id || `${p.symbol}:${p.side}`) !== posIdKey
+              ),
+            }
+          : prev
+      );
       toast.success(`Closed ${pos.symbol}`);
-      setTimeout(() => syncBroker(true), 600);
+      setTimeout(() => syncBroker(true), 180);
     } finally {
       setPosActionKey(null);
     }
@@ -1757,15 +1898,18 @@ export default function BotControlCenter({
     setShieldLocked(true);
     const pausedBots = bots.map((b) => ({ ...b, state: "paused" as BotState }));
     setBots(pausedBots);
-    await persistSettings(settings, buildBotStatesBlob(pausedBots));
-    const res = await fetch("/api/bybit/close", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ flattenAll: true }),
-    });
-    const data = await res.json();
+    setBroker((prev) => (prev ? { ...prev, positions: [], unrealisedPnl: 0 } : prev));
+    const [, closeRes] = await Promise.all([
+      persistSettings(settings, buildBotStatesBlob(pausedBots)),
+      fetch("/api/bybit/close", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ flattenAll: true }),
+      }),
+    ]);
+    const data = await closeRes.json();
     toast.error(`Flattened ${data.closedCount || 0} position(s) and persisted pause across all bots.`);
-    setTimeout(() => syncBroker(true), 700);
+    setTimeout(() => syncBroker(true), 200);
   };
 
   const connectBrokerAccount = async (e: React.FormEvent) => {
@@ -3836,7 +3980,12 @@ export default function BotControlCenter({
                     const usedRiskPct = totalPoolUsd > 0 ? Math.min(100, (usedRiskUsd / totalPoolUsd) * 100) : 0;
                     const posEvals = openPositions.map((p) => ({
                       pos: p,
-                      ev: evaluatePeakProfitCapture(p, portfolioSplit, null, settings.default_rr || 2.5),
+                      ev: evaluatePeakProfitCapture(
+                        p,
+                        portfolioSplit,
+                        p.savedTpPrice || null,
+                        settings.default_rr || 2.5
+                      ),
                     }));
                     return (
                       <div className="glass-panel rounded-2xl p-5 space-y-4 border border-emerald-500/20">
@@ -3899,8 +4048,9 @@ export default function BotControlCenter({
                                 onChange={(e) =>
                                   updatePortfolioSplit({
                                     totalRiskPct: Number(e.target.value) || 3,
-                                  })
+                                  }, false)
                                 }
+                                onBlur={() => updatePortfolioSplit({}, true)}
                                 className="w-20 h-8 px-2 rounded-lg text-sm font-mono font-bold bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
                               />
                               <span className="text-[11px] font-mono text-[var(--text-muted)]">
@@ -3923,8 +4073,9 @@ export default function BotControlCenter({
                                 onChange={(e) =>
                                   updatePortfolioSplit({
                                     earlyProfitCapturePct: Number(e.target.value) || 30,
-                                  })
+                                  }, false)
                                 }
+                                onBlur={() => updatePortfolioSplit({}, true)}
                                 className="w-20 h-8 px-2 rounded-lg text-sm font-mono font-bold bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
                               />
                               <span className="text-[11px] text-[var(--text-muted)]">
@@ -3947,8 +4098,9 @@ export default function BotControlCenter({
                                 onChange={(e) =>
                                   updatePortfolioSplit({
                                     maxConcurrentSplits: Number(e.target.value) || 6,
-                                  })
+                                  }, false)
                                 }
+                                onBlur={() => updatePortfolioSplit({}, true)}
                                 className="w-20 h-8 px-2 rounded-lg text-sm font-mono font-bold bg-[var(--surface-elevated)] border border-[var(--border-subtle)]"
                               />
                               <span className="text-[11px] text-[var(--text-muted)]">
@@ -4404,7 +4556,7 @@ export default function BotControlCenter({
                               const ev = evaluatePeakProfitCapture(
                                 p,
                                 portfolioSplit,
-                                undefined,
+                                p.savedTpPrice || null,
                                 settings.default_rr || 2.5
                               );
                               return (

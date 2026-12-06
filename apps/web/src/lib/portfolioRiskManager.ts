@@ -161,10 +161,12 @@ export function evaluatePeakProfitCapture(
     if (validDirection) effectiveTp = fallbackTpPrice;
   }
   if (effectiveTp === 0 && entry > 0) {
+    const slAtOrPastBe =
+      pos.stopLoss > 0 && (isLong ? pos.stopLoss >= entry * 0.999 : pos.stopLoss <= entry * 1.001);
     const stopDist =
-      pos.stopLoss > 0 && Math.abs(entry - pos.stopLoss) > 0
+      !slAtOrPastBe && pos.stopLoss > 0 && Math.abs(entry - pos.stopLoss) > 0
         ? Math.abs(entry - pos.stopLoss)
-        : entry * 0.008;
+        : entry * 0.012;
     effectiveTp = isLong ? entry + stopDist * fallbackRR : entry - stopDist * fallbackRR;
   }
 

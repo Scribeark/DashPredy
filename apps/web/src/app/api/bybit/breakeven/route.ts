@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { createServerSupabaseClient } from "@/lib/supabase/server";
 import { bybitPost, getBybitInstrumentSpec, roundPriceToTick } from "@/lib/bybit";
 import {
+  IqOptionGatewayKey,
+  resolveIqOptionGateway,
   syncIqOptionAccount,
   updateIqOptionStopLoss,
   updateIqOptionTakeProfit,
@@ -30,10 +32,37 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const symbol = String(body.symbol || "BTCUSDT").toUpperCase();
 
-    // IQ Option active broker path
+    // IQ Option active broker path (direct fast path when positionId is present!)
     if (resolved.brokerType === "IQ_OPTION" && resolved.iqOptionToken) {
-      const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO");
       const targetId = body.positionId ? String(body.positionId) : null;
+      const nextSl =
+        Number(body.stopLoss) > 0
+          ? Number(body.stopLoss)
+          : Number(body.entryPrice) > 0
+          ? Number(body.entryPrice)
+          : 0;
+      const nextTp = Number(body.takeProfit) > 0 ? Number(body.takeProfit) : 0;
+
+      if (targetId && (body.gateway || symbol)) {
+        const directGw = (body.gateway as IqOptionGatewayKey) || resolveIqOptionGateway(symbol);
+        try {
+          const ops: Promise<unknown>[] = [];
+          if (nextSl > 0) ops.push(updateIqOptionStopLoss(resolved.iqOptionToken, targetId, nextSl, directGw));
+          if (nextTp > 0) ops.push(updateIqOptionTakeProfit(resolved.iqOptionToken, targetId, nextTp, directGw));
+          if (ops.length > 0) {
+            await Promise.all(ops);
+            return NextResponse.json({
+              ok: true,
+              symbol,
+              stopLoss: nextSl || undefined,
+              takeProfit: nextTp || undefined,
+              fastPath: true,
+            });
+          }
+        } catch {}
+      }
+
+      const iqSnap = await syncIqOptionAccount(resolved.iqOptionToken, resolved.iqOptionEnv || "DEMO");
       const pos = targetId
         ? iqSnap.positions.find((p) => String(p.id) === targetId)
         : iqSnap.positions.find(
@@ -42,14 +71,10 @@ export async function POST(req: NextRequest) {
       if (!pos) {
         return NextResponse.json({ ok: false, error: `No open IQ Option position found for ${symbol}.` }, { status: 404 });
       }
-      const nextSl = Number(body.stopLoss) > 0 ? Number(body.stopLoss) : Number(body.entryPrice) > 0 ? Number(body.entryPrice) : 0;
-      const nextTp = Number(body.takeProfit) > 0 ? Number(body.takeProfit) : 0;
-      if (nextSl > 0) {
-        await updateIqOptionStopLoss(resolved.iqOptionToken, pos.id, nextSl, pos.gateway);
-      }
-      if (nextTp > 0) {
-        await updateIqOptionTakeProfit(resolved.iqOptionToken, pos.id, nextTp, pos.gateway);
-      }
+      const ops: Promise<unknown>[] = [];
+      if (nextSl > 0) ops.push(updateIqOptionStopLoss(resolved.iqOptionToken, pos.id, nextSl, pos.gateway));
+      if (nextTp > 0) ops.push(updateIqOptionTakeProfit(resolved.iqOptionToken, pos.id, nextTp, pos.gateway));
+      if (ops.length > 0) await Promise.all(ops);
       return NextResponse.json({ ok: true, symbol, stopLoss: nextSl || undefined, takeProfit: nextTp || undefined });
     }
 
