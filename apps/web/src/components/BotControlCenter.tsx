@@ -5550,8 +5550,6 @@ export default function BotControlCenter({
                           value={newBrokerType}
                           onChange={(val) => {
                             setNewBrokerType(val);
-                            if (val === "PAPER") setNewBrokerEnv("PAPER");
-                            else if (newBrokerEnv === "PAPER") setNewBrokerEnv("DEMO");
                           }}
                           options={brokerSelectOptions}
                           searchable
@@ -5565,26 +5563,16 @@ export default function BotControlCenter({
                         <label className="text-[10px] uppercase font-semibold text-[var(--text-subtle)] block mb-1">
                           Environment
                         </label>
-                        {newBrokerType === "PAPER" ? (
-                          <SegmentedControl
-                            value="PAPER"
-                            onChange={() => setNewBrokerEnv("PAPER")}
-                            options={[{ value: "PAPER", label: "Sandbox" }]}
-                            fullWidth
-                            size="sm"
-                          />
-                        ) : (
-                          <SegmentedControl
-                            value={newBrokerEnv === "LIVE" ? "LIVE" : "DEMO"}
-                            onChange={(env) => setNewBrokerEnv(env)}
-                            options={[
-                              { value: "DEMO", label: "Demo" },
-                              { value: "LIVE", label: "Live" },
-                            ]}
-                            fullWidth
-                            size="sm"
-                          />
-                        )}
+                        <SegmentedControl
+                          value={newBrokerEnv === "LIVE" ? "LIVE" : "DEMO"}
+                          onChange={(env) => setNewBrokerEnv(env)}
+                          options={[
+                            { value: "DEMO", label: "Demo" },
+                            { value: "LIVE", label: "Live" },
+                          ]}
+                          fullWidth
+                          size="sm"
+                        />
                       </div>
                     </div>
 

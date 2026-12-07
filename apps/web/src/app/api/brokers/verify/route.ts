@@ -177,14 +177,13 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    return NextResponse.json({
-      ok: true,
-      latencyMs: 14,
-      balance: Number(body.initialBalance || 100000),
-      equity: Number(body.initialBalance || 100000),
-      currency: "USD",
-      accountInfo: `${brokerType} (${environment}) ready`,
-    });
+    return NextResponse.json(
+      {
+        ok: false,
+        error: `Direct live verification for ${brokerType} is not configured. Connect Bybit, IQ Option, Binance, OKX, or Deriv.`,
+      },
+      { status: 400 }
+    );
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "Verification error" },

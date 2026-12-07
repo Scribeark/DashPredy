@@ -13,10 +13,6 @@ import {
   syncIqOptionAccount,
 } from "@/lib/iqoption";
 import { fetchBrokerCandles } from "@/lib/marketFeeds";
-import {
-  executeUniversalBrokerOrder,
-  syncUniversalBrokerAccount,
-} from "@/lib/universalBroker";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -168,111 +164,17 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Universal execution path for ALL other connected brokerages (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Paper, etc.)
+    // Direct live execution only (simulated paper execution has been permanently removed)
     if (!resolved.creds) {
-      if (resolved.brokerType === "IQ_OPTION" || resolved.brokerType === "BYBIT") {
-        return NextResponse.json(
-          {
-            ok: false,
-            error:
-              resolved.error ||
-              `${resolved.brokerType} credentials missing — refusing simulated order placement.`,
-          },
-          { status: 403 }
-        );
-      }
-      if (!resolved.userId || !resolved.accountId) {
-        return NextResponse.json(
-          {
-            ok: false,
-            error: resolved.error || "Connect and activate a brokerage under Brokers before placing orders.",
-          },
-          { status: 403 }
-        );
-      }
-      const supabase = await createServerSupabaseClient();
-      const uniSnap = await syncUniversalBrokerAccount({
-        supabase,
-        userId: resolved.userId,
-        accountId: resolved.accountId,
-        brokerType: resolved.brokerType || "PAPER",
-        providerTag: resolved.providerTag || resolved.brokerType,
-        environment: resolved.environment || "DEMO",
-        savedBalance: resolved.savedBalance,
-        symbolMap: resolved.symbolMap,
-        creds: resolved.decryptedCreds,
-      });
-      const uniEq = uniSnap.totalEquity > 0 ? uniSnap.totalEquity : uniSnap.walletBalance || 100000;
-      let refPrice = Number(body.entryPrice || 0);
-      if (refPrice <= 0) {
-        const { bars } = await fetchBrokerCandles(symbol, "15", 10, "auto");
-        refPrice = bars.length > 0 ? bars[bars.length - 1].close : 0;
-      }
-      if (refPrice <= 0) {
-        return NextResponse.json(
-          { ok: false, error: `Could not resolve live market price for ${symbol}.` },
-          { status: 400 }
-        );
-      }
-      const defaultDist = refPrice * Number(body.stopDistancePct || 0.005);
-      const rr = Math.max(0.5, Number(body.rr || 2.5));
-      const slPrice =
-        Number(body.stopLoss) > 0
-          ? Number(body.stopLoss)
-          : side === "BUY"
-          ? refPrice - defaultDist
-          : refPrice + defaultDist;
-      const stopDist = Math.abs(refPrice - slPrice);
-      const tpPrice =
-        Number(body.takeProfit) > 0
-          ? Number(body.takeProfit)
-          : side === "BUY"
-          ? refPrice + stopDist * rr
-          : refPrice - stopDist * rr;
-
-      let riskUsd = Math.min(uniEq * 0.005, resolved.maxRiskUsdCap);
-      if (Number(body.riskUsd) > 0) {
-        riskUsd = Math.min(Number(body.riskUsd), resolved.maxRiskUsdCap);
-      } else if (Number(body.riskPct) > 0) {
-        riskUsd = Math.min(uniEq * (Math.min(5, Math.max(0.05, Number(body.riskPct))) / 100), resolved.maxRiskUsdCap);
-      }
-
-      const placed = await executeUniversalBrokerOrder({
-        supabase,
-        userId: resolved.userId,
-        accountId: resolved.accountId,
-        accountLabel: resolved.accountLabel || resolved.providerTag || "Active Broker",
-        brokerType: resolved.providerTag || resolved.brokerType || "PAPER",
-        symbol,
-        side,
-        riskUsd,
-        fixedQty: Number(body.qty) > 0 ? Number(body.qty) : undefined,
-        entryPrice: refPrice,
-        slPrice,
-        tpPrice,
-        origin: tradeOrigin,
-        strategyName: String(body.strategyName || (tradeOrigin === "MANUAL" ? "Manual Order" : "Auto-Bot")),
-        aiConfidence: body.aiConfidence != null ? Number(body.aiConfidence) : null,
-      });
-
-      if (!placed.ok) {
-        return NextResponse.json({ ok: false, error: placed.error || "Order rejected." }, { status: 400 });
-      }
-
-      return NextResponse.json({
-        ok: true,
-        orderId: placed.orderId,
-        symbol,
-        side,
-        orderType,
-        origin: tradeOrigin,
-        qty: String(placed.qty || 0.01),
-        entry: placed.entryPrice || refPrice,
-        stopLoss: String(slPrice),
-        takeProfit: String(tpPrice),
-        riskUsd: Number(riskUsd.toFixed(2)),
-        latencyMs: Date.now() - started,
-      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            resolved.error ||
+            "Direct live execution is active for Bybit and IQ Option. Simulated paper execution has been permanently removed.",
+        },
+        { status: 400 }
+      );
     }
 
     const creds = resolved.creds;

@@ -7,7 +7,6 @@ import {
   resolveIqOptionGateway,
   syncIqOptionAccount,
 } from "@/lib/iqoption";
-import { closeUniversalBrokerPositions } from "@/lib/universalBroker";
 import { resolveUserBybit } from "@/lib/userBroker";
 
 export const runtime = "nodejs";
@@ -119,30 +118,17 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Universal broker close path (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Paper, etc.)
+    // Direct live position close only (simulated close permanently removed)
     if (!resolved.creds) {
-      if (!resolved.userId || !resolved.accountId) {
-        return NextResponse.json(
-          { ok: false, error: resolved.error || "Active broker does not support direct close." },
-          { status: 403 }
-        );
-      }
-      const uniClosed = await closeUniversalBrokerPositions({
-        supabase,
-        userId: resolved.userId,
-        accountId: resolved.accountId,
-        brokerType: resolved.providerTag || resolved.brokerType || "PAPER",
-        positionId: body.positionId ? String(body.positionId) : null,
-        symbol: body.symbol ? String(body.symbol) : null,
-        flattenAll,
-        closeNote,
-      });
-      return NextResponse.json({
-        ok: true,
-        closedCount: uniClosed.closedCount,
-        fastPath: true,
-        latencyMs: Date.now() - started,
-      });
+      return NextResponse.json(
+        {
+          ok: false,
+          error:
+            resolved.error ||
+            "Direct live position closing is active for Bybit and IQ Option. Simulated close has been removed.",
+        },
+        { status: 400 }
+      );
     }
 
     // Bybit active broker close path (zero-sync fast path + parallel flatten)

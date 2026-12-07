@@ -100,7 +100,6 @@ export async function GET() {
       if (activeBrokerType === "BINANCE" && v.includes("binance")) return true;
       if (activeBrokerType === "KRAKEN" && v.includes("kraken")) return true;
       if (activeBrokerType === "DERIV" && v.includes("deriv")) return true;
-      if (activeBrokerType === "PAPER" && v.includes("paper")) return true;
       return v === activeBrokerType.toLowerCase();
     };
 

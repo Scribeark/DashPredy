@@ -39,7 +39,7 @@ export default function AuthModal({
         }
         toast.success(
           data.session
-            ? "Account created! Provisioned your $100K FTMO Prop Sandbox."
+            ? "Account created! Connect your brokerage under Brokers to begin."
             : "Check your email to confirm your account, then sign in."
         );
         if (data.session) {
@@ -130,7 +130,7 @@ export default function AuthModal({
             disabled={loading}
             className="w-full h-9 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs tracking-wide uppercase transition disabled:opacity-50 cursor-pointer"
           >
-            {loading ? "Connecting..." : mode === "signin" ? "Sign In" : "Create Account & Provision $100K Sandbox"}
+            {loading ? "Connecting..." : mode === "signin" ? "Sign In" : "Create Account"}
           </button>
         </form>
 

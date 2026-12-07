@@ -234,7 +234,7 @@ export async function GET() {
     }
   }
 
-  // User has another non-Bybit/non-IQ broker active (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Paper, etc.)
+  // Other non-Bybit / non-IQ brokers: live exchange API or live MT5 bridge only (no simulated balance fallback)
   if (!resolved.creds) {
     if (resolved.brokerType === "IQ_OPTION" || resolved.brokerType === "BYBIT") {
       return NextResponse.json({
@@ -255,13 +255,24 @@ export async function GET() {
           supabase,
           userId: resolved.userId,
           accountId: resolved.accountId,
-          brokerType: resolved.brokerType || "PAPER",
+          brokerType: resolved.brokerType || "BROKER",
           providerTag: resolved.providerTag || resolved.brokerType,
           environment: resolved.environment || "DEMO",
           savedBalance: resolved.savedBalance,
           symbolMap: resolved.symbolMap,
           creds: resolved.decryptedCreds,
         });
+        if (!uniSnap.ok) {
+          return NextResponse.json({
+            ok: false,
+            connected: false,
+            accountId: resolved.accountId,
+            brokerType: resolved.brokerType,
+            providerTag: resolved.providerTag || resolved.brokerType,
+            accountLabel: resolved.accountLabel || "Active Broker",
+            error: uniSnap.error || "Live broker sync unavailable.",
+          });
+        }
         return NextResponse.json({
           ...uniSnap,
           connected: true,
@@ -277,36 +288,14 @@ export async function GET() {
       }
     } catch {}
 
-    const fallbackBal =
-      resolved.savedBalance && resolved.savedBalance > 0
-        ? resolved.savedBalance
-        : resolved.brokerType === "PAPER"
-        ? 100000
-        : 0;
-    const fallbackEq =
-      resolved.savedEquity && resolved.savedEquity > 0 ? resolved.savedEquity : fallbackBal;
     return NextResponse.json({
-      ok: true,
-      accountingStyle: getBrokerAccountingStyle(resolved.brokerType, resolved.providerTag),
-      connected: true,
+      ok: false,
+      connected: false,
       accountId: resolved.accountId,
       brokerType: resolved.brokerType,
       providerTag: resolved.providerTag || resolved.brokerType,
       accountLabel: resolved.accountLabel || "Active Broker",
-      dailyDrawdown: resolved.dailyDrawdown,
-      permissions: resolved.permissions,
-      maxLotCap: resolved.maxLotCap,
-      maxRiskUsdCap: resolved.maxRiskUsdCap,
-      totalEquity: fallbackEq,
-      walletBalance: fallbackBal,
-      availableBalance: fallbackBal,
-      usedMargin: 0,
-      marginLevel: 0,
-      usdtBalance: fallbackBal,
-      unrealisedPnl: 0,
-      dailyRealizedPnl: 0,
-      dailyStats: EMPTY_DAILY_STATS,
-      positions: [],
+      error: "Live broker connection required. DashPredy does not fabricate simulated balances.",
     });
   }
 

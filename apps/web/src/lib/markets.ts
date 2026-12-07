@@ -484,7 +484,7 @@ const TRADFI_ONLY_BROKERS = new Set(["OANDA"]);
  */
 export function getMarketsForBroker(brokerType?: string | null): MarketInstrument[] {
   const type = String(brokerType || "").toUpperCase();
-  if (!type || type === "PAPER") return MARKETS;
+  if (!type) return MARKETS;
 
   if (type === "BYBIT") {
     // Bybit linear perpetuals + Bybit Tether Gold perp (no TradFi FX/indices)

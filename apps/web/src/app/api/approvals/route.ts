@@ -47,7 +47,6 @@ export async function GET() {
     if (activeType === "OKX" && v.includes("okx")) return true;
     if (activeType === "BINANCE" && v.includes("binance")) return true;
     if (activeType === "DERIV" && v.includes("deriv")) return true;
-    if (activeType === "PAPER" && v.includes("paper")) return true;
     return v === activeType.toLowerCase();
   });
 

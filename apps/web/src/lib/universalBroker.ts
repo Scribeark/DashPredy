@@ -110,6 +110,7 @@ export interface UniversalBrokerSnapshot {
   positions: UniversalPosition[];
   latencyMs: number;
   syncedAt: string;
+  error?: string;
 }
 
 export function summarizeUniversalDaily(pnls: number[]): UniversalDailyStats {
@@ -569,10 +570,10 @@ export async function syncUniversalBrokerAccount(params: {
   creds?: { apiKey?: string; apiSecret?: string; passphrase?: string } | null;
 }): Promise<UniversalBrokerSnapshot> {
   const t0 = Date.now();
-  const bt = String(params.providerTag || params.brokerType || "PAPER").toUpperCase();
+  const bt = String(params.providerTag || params.brokerType || "BROKER").toUpperCase();
   const env = String(params.environment || "DEMO").toUpperCase();
 
-  // 1) Try native direct cloud APIs first if credentials are provided
+  // 1) Native direct cloud exchange APIs (Binance, OKX, OANDA)
   if (bt === "BINANCE" && params.creds?.apiKey && params.creds?.apiSecret) {
     const native = await trySyncBinance(params.creds.apiKey, params.creds.apiSecret, env);
     if (native) return native;
@@ -591,176 +592,59 @@ export async function syncUniversalBrokerAccount(params: {
     if (native) return native;
   }
 
-  // 2) Check if MetaTrader 5 / 4 EA Bridge pushed a fresh terminal snapshot (< 30s old)
+  // 2) Live MetaTrader 5 / 4 EA Bridge snapshot only when a real terminal pushed data (< 60s old)
   const mt5Bridge =
     params.symbolMap && typeof params.symbolMap._mt5Bridge === "object"
       ? (params.symbolMap._mt5Bridge as Record<string, unknown>)
       : null;
+  const bridgeUpdatedMs = mt5Bridge?.updatedAt ? new Date(String(mt5Bridge.updatedAt)).getTime() : 0;
+  const bridgeFresh =
+    mt5Bridge && Number(mt5Bridge.balance || 0) > 0 && Date.now() - bridgeUpdatedMs < 60_000;
 
-  const startOfUtcDayIso = new Date(
-    Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate())
-  ).toISOString();
-
-  const [{ data: openRows }, { data: closedTodayRows }, { data: acctRow }] = await Promise.all([
-    params.supabase
-      .from("trade_history")
-      .select("*")
-      .eq("user_id", params.userId)
-      .eq("broker_account_id", params.accountId)
-      .eq("status", "OPEN")
-      .order("opened_at", { ascending: false }),
-    params.supabase
-      .from("trade_history")
-      .select("realized_pnl,closed_at")
-      .eq("user_id", params.userId)
-      .eq("broker_account_id", params.accountId)
-      .eq("status", "CLOSED")
-      .gte("closed_at", startOfUtcDayIso),
-    params.supabase
-      .from("broker_accounts")
-      .select("balance,equity")
-      .eq("id", params.accountId)
-      .eq("user_id", params.userId)
-      .maybeSingle(),
-  ]);
-
-  let settledWallet =
-    Number(mt5Bridge?.balance || 0) > 0
-      ? Number(mt5Bridge?.balance)
-      : Number(acctRow?.balance || params.savedBalance || 0) > 0
-      ? Number(acctRow?.balance || params.savedBalance)
-      : 100000;
-
-  const uniqueSyms = Array.from(
-    new Set((openRows || []).map((r) => String(r.symbol || "BTCUSDT").toUpperCase()))
-  );
-  const priceMap = new Map<string, number>();
-  await Promise.all(
-    uniqueSyms.map(async (sym) => {
-      const px = await getFastLivePrice(sym, 0);
-      if (px > 0) priceMap.set(sym, px);
-    })
-  );
-
-  const livePositions: UniversalPosition[] = [];
-  const newlyClosedPnls: number[] = [];
-
-  for (const row of openRows || []) {
-    const sym = String(row.symbol || "BTCUSDT").toUpperCase();
-    const side: "BUY" | "SELL" = String(row.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
-    const size = Number(row.qty || 0);
-    const entryPrice = Number(row.entry_price || 0);
-    if (size <= 0 || entryPrice <= 0) continue;
-
-    const markPrice = priceMap.get(sym) || entryPrice;
-    const sl = Number(row.sl_price || 0);
-    const tp = Number(row.tp_price || 0);
-
-    const m = computePositionMetrics({
-      brokerType: bt,
-      symbol: sym,
-      side,
-      size,
-      entryPrice,
-      markPrice,
-    });
-
-    // Automatic SL / TP trigger settlement on live-marked ledger accounts
-    const hitSl = sl > 0 && (side === "BUY" ? markPrice <= sl : markPrice >= sl);
-    const hitTp = tp > 0 && (side === "BUY" ? markPrice >= tp : markPrice <= tp);
-    if (hitSl || hitTp) {
-      const exitPx = hitTp ? tp : sl;
-      const settledMetrics = computePositionMetrics({
-        brokerType: bt,
-        symbol: sym,
-        side,
-        size,
-        entryPrice,
-        markPrice: exitPx,
-      });
-      settledWallet = Number((settledWallet + settledMetrics.netPnl).toFixed(2));
-      newlyClosedPnls.push(settledMetrics.netPnl);
-      await Promise.all([
-        params.supabase
-          .from("trade_history")
-          .update({
-            status: "CLOSED",
-            exit_price: exitPx,
-            realized_pnl: settledMetrics.netPnl,
-            closed_at: new Date().toISOString(),
-            notes: hitTp ? "Take Profit hit" : "Stop Loss hit",
-          })
-          .eq("id", row.id)
-          .eq("user_id", params.userId),
-        params.supabase
-          .from("broker_accounts")
-          .update({
-            balance: settledWallet,
-            equity: settledWallet,
-            updated_at: new Date().toISOString(),
-          })
-          .eq("id", params.accountId)
-          .eq("user_id", params.userId),
-      ]);
-      continue;
-    }
-
-    livePositions.push({
-      id: String(row.id),
-      symbol: sym,
-      side,
-      size,
-      contractUnits: m.contractUnits,
-      marginUsed: m.marginUsed,
-      entryPrice,
-      markPrice,
-      stopLoss: sl,
-      takeProfit: tp,
-      unrealisedPnl: m.netPnl,
-      grossUnrealisedPnl: m.grossPnl,
-      estFeeUsd: m.estFeeUsd,
-      spreadOffsetUsd: m.spreadOffsetUsd,
-      leverage: m.leverage,
-      origin: String(row.origin || "TRADING_BOT"),
-      strategyName: String(row.strategy_name || "Trading Bot"),
-      openedAt: row.opened_at,
-    });
+  if (bridgeFresh) {
+    const wallet = Number(mt5Bridge.balance);
+    const equity = Number(mt5Bridge.equity || wallet);
+    const margin = Number(mt5Bridge.margin || 0);
+    const freeMargin = Number(mt5Bridge.freeMargin || Math.max(0, equity - margin));
+    return {
+      ok: true,
+      accountingStyle: getBrokerAccountingStyle(bt),
+      totalEquity: Number(equity.toFixed(2)),
+      walletBalance: Number(wallet.toFixed(2)),
+      availableBalance: Number(freeMargin.toFixed(2)),
+      usedMargin: Number(margin.toFixed(2)),
+      marginLevel: margin > 0 ? Number(((equity / margin) * 100).toFixed(1)) : 0,
+      usdtBalance: Number(equity.toFixed(2)),
+      unrealisedPnl: Number((equity - wallet).toFixed(2)),
+      dailyRealizedPnl: 0,
+      dailyStats: summarizeUniversalDaily([]),
+      positions: [],
+      latencyMs: Math.max(8, Date.now() - t0),
+      syncedAt: new Date().toISOString(),
+    };
   }
 
-  const allTodayPnls = [
-    ...(closedTodayRows || []).map((r) => Number(r.realized_pnl || 0)),
-    ...newlyClosedPnls,
-  ];
-  const dailyStats = summarizeUniversalDaily(allTodayPnls);
-  const unrealisedPnl = Number(
-    livePositions.reduce((acc, p) => acc + p.unrealisedPnl, 0).toFixed(2)
-  );
-  const usedMargin = Number(
-    livePositions.reduce((acc, p) => acc + p.marginUsed, 0).toFixed(2)
-  );
-  const totalEquity = Number((settledWallet + unrealisedPnl).toFixed(2));
-  const availableBalance = Number(Math.max(0, totalEquity - usedMargin).toFixed(2));
-  const marginLevel = usedMargin > 0 ? Number(((totalEquity / usedMargin) * 100).toFixed(1)) : 0;
-
+  // Strictly NO simulated ledger or fake $100,000 balance fallback
   return {
-    ok: true,
+    ok: false,
     accountingStyle: getBrokerAccountingStyle(bt),
-    totalEquity,
-    walletBalance: Number(settledWallet.toFixed(2)),
-    availableBalance,
-    usedMargin,
-    marginLevel,
-    usdtBalance: totalEquity,
-    unrealisedPnl,
-    dailyRealizedPnl: dailyStats.netUsd,
-    dailyStats,
-    positions: livePositions,
+    totalEquity: 0,
+    walletBalance: 0,
+    availableBalance: 0,
+    usedMargin: 0,
+    marginLevel: 0,
+    usdtBalance: 0,
+    unrealisedPnl: 0,
+    dailyRealizedPnl: 0,
+    dailyStats: summarizeUniversalDaily([]),
+    positions: [],
     latencyMs: Math.max(8, Date.now() - t0),
     syncedAt: new Date().toISOString(),
+    error: `Live broker API connector not active for ${bt}. DashPredy does not simulate balances or trades — connect Bybit or IQ Option.`,
   };
 }
 
-export async function executeUniversalBrokerOrder(params: {
+export async function executeUniversalBrokerOrder(_params: {
   supabase: SupabaseClient;
   userId: string;
   accountId: string;
@@ -784,75 +668,14 @@ export async function executeUniversalBrokerOrder(params: {
   entryPrice?: number;
   error?: string;
 }> {
-  const sym = params.symbol.toUpperCase();
-  const entry =
-    params.entryPrice && params.entryPrice > 0
-      ? params.entryPrice
-      : await getFastLivePrice(sym, 0);
-  if (!entry || entry <= 0) {
-    return { ok: false, error: `Could not resolve live price for ${sym}.` };
-  }
-
-  const sched = getBrokerRoundTripCostRate(params.brokerType, sym);
-  // Ironclad Pre-Order R:R Sanity Gate for automated orders with both SL and TP
-  if (params.slPrice > 0 && params.tpPrice > 0) {
-    const dirValid =
-      params.side === "BUY"
-        ? params.slPrice < entry && params.tpPrice > entry
-        : params.slPrice > entry && params.tpPrice < entry;
-    const slD = Math.abs(entry - params.slPrice);
-    const tpD = Math.abs(params.tpPrice - entry);
-    if (!dirValid || slD <= 0 || tpD / slD < 1.5) {
-      return {
-        ok: false,
-        error: `Rejected order: invalid or inverted SL/TP R:R for ${sym} (entry=${entry}, SL=${params.slPrice}, TP=${params.tpPrice})`,
-      };
-    }
-  }
-  const stopDist = Math.max(Math.abs(entry - params.slPrice), entry * 0.001);
-  let qty = 0;
-
-  if (params.fixedQty && params.fixedQty > 0) {
-    qty = params.fixedQty;
-  } else if (sched.isForexLots) {
-    const quoteScale = sym.includes("JPY") && entry > 10 ? entry : 1;
-    const units = (params.riskUsd * quoteScale) / stopDist;
-    qty = Number(Math.max(0.01, Math.min(50, units / 100000)).toFixed(2));
-  } else {
-    const rawUnits = params.riskUsd / stopDist;
-    const dec = entry >= 1000 ? 3 : entry >= 10 ? 2 : 1;
-    qty = Number(Math.max(0.001, rawUnits).toFixed(dec));
-  }
-
-  const orderId = `${params.brokerType.toLowerCase()}-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-  const { data, error } = await params.supabase
-    .from("trade_history")
-    .insert({
-      user_id: params.userId,
-      broker_account_id: params.accountId,
-      broker_label: params.accountLabel,
-      broker_type: params.brokerType,
-      broker_order_id: orderId,
-      symbol: sym,
-      side: params.side,
-      status: "OPEN",
-      origin: params.origin,
-      strategy_name: params.strategyName,
-      qty,
-      entry_price: entry,
-      sl_price: params.slPrice,
-      tp_price: params.tpPrice,
-      ai_confidence: params.aiConfidence ?? null,
-      notes: params.notes || null,
-    })
-    .select("id")
-    .single();
-
-  if (error) return { ok: false, error: error.message };
-  return { ok: true, orderId: String(data?.id || orderId), qty, entryPrice: entry };
+  return {
+    ok: false,
+    error:
+      "Simulated paper execution has been permanently removed. Connect a live broker API (Bybit or IQ Option).",
+  };
 }
 
-export async function closeUniversalBrokerPositions(params: {
+export async function closeUniversalBrokerPositions(_params: {
   supabase: SupabaseClient;
   userId: string;
   accountId: string;
@@ -861,71 +684,16 @@ export async function closeUniversalBrokerPositions(params: {
   symbol?: string | null;
   flattenAll?: boolean;
   closeNote?: string;
-}): Promise<{ ok: boolean; closedCount: number }> {
-  let q = params.supabase
-    .from("trade_history")
-    .select("*")
-    .eq("user_id", params.userId)
-    .eq("broker_account_id", params.accountId)
-    .eq("status", "OPEN");
-
-  if (!params.flattenAll) {
-    if (params.positionId) q = q.eq("id", params.positionId);
-    else if (params.symbol) q = q.eq("symbol", params.symbol.toUpperCase());
-  }
-
-  const { data: rows } = await q;
-  if (!rows || rows.length === 0) return { ok: true, closedCount: 0 };
-
-  const { data: acct } = await params.supabase
-    .from("broker_accounts")
-    .select("balance")
-    .eq("id", params.accountId)
-    .eq("user_id", params.userId)
-    .maybeSingle();
-
-  let wallet = Number(acct?.balance || 0) > 0 ? Number(acct?.balance) : 100000;
-  let closedCount = 0;
-
-  for (const r of rows) {
-    const sym = String(r.symbol || "BTCUSDT").toUpperCase();
-    const side: "BUY" | "SELL" = String(r.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
-    const entry = Number(r.entry_price || 0);
-    const size = Number(r.qty || 0);
-    const livePx = await getFastLivePrice(sym, entry);
-    const m = computePositionMetrics({
-      brokerType: params.brokerType,
-      symbol: sym,
-      side,
-      size,
-      entryPrice: entry,
-      markPrice: livePx,
-    });
-    wallet = Number((wallet + m.netPnl).toFixed(2));
-    await params.supabase
-      .from("trade_history")
-      .update({
-        status: "CLOSED",
-        exit_price: livePx,
-        realized_pnl: m.netPnl,
-        closed_at: new Date().toISOString(),
-        notes: params.closeNote || r.notes || "Closed at live market",
-      })
-      .eq("id", r.id)
-      .eq("user_id", params.userId);
-    closedCount++;
-  }
-
-  await params.supabase
-    .from("broker_accounts")
-    .update({ balance: wallet, equity: wallet, updated_at: new Date().toISOString() })
-    .eq("id", params.accountId)
-    .eq("user_id", params.userId);
-
-  return { ok: true, closedCount };
+}): Promise<{ ok: boolean; closedCount: number; error?: string }> {
+  return {
+    ok: false,
+    closedCount: 0,
+    error:
+      "Simulated position close has been permanently removed. Connect a live broker API (Bybit or IQ Option).",
+  };
 }
 
-export async function modifyUniversalBrokerStops(params: {
+export async function modifyUniversalBrokerStops(_params: {
   supabase: SupabaseClient;
   userId: string;
   accountId: string;
@@ -934,21 +702,9 @@ export async function modifyUniversalBrokerStops(params: {
   stopLoss?: number;
   takeProfit?: number;
 }): Promise<{ ok: boolean; stopLoss?: number; takeProfit?: number; error?: string }> {
-  const patch: Record<string, unknown> = {};
-  if (params.stopLoss && params.stopLoss > 0) patch.sl_price = params.stopLoss;
-  if (params.takeProfit && params.takeProfit > 0) patch.tp_price = params.takeProfit;
-
-  let q = params.supabase
-    .from("trade_history")
-    .update(patch)
-    .eq("user_id", params.userId)
-    .eq("broker_account_id", params.accountId)
-    .eq("status", "OPEN");
-
-  if (params.positionId) q = q.eq("id", params.positionId);
-  else q = q.eq("symbol", params.symbol.toUpperCase());
-
-  const { error } = await q;
-  if (error) return { ok: false, error: error.message };
-  return { ok: true, stopLoss: params.stopLoss, takeProfit: params.takeProfit };
+  return {
+    ok: false,
+    error:
+      "Simulated stop modification has been permanently removed. Connect a live broker API (Bybit or IQ Option).",
+  };
 }

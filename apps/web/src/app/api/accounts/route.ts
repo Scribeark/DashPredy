@@ -14,7 +14,6 @@ export const runtime = "nodejs";
 export const preferredRegion = "fra1";
 
 const ALLOWED_DB_TYPES = new Set([
-  "PAPER",
   "BYBIT",
   "BINANCE",
   "OKX",
@@ -156,13 +155,15 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const rawProvider = String(body.brokerType || "BYBIT").toUpperCase();
+    if (rawProvider === "PAPER" || String(body.environment || "").toUpperCase() === "PAPER") {
+      return NextResponse.json(
+        { ok: false, error: "Paper/simulated sandbox accounts have been removed. Connect a real brokerage (Demo or Live)." },
+        { status: 400 }
+      );
+    }
     const dbBrokerType = ALLOWED_DB_TYPES.has(rawProvider) ? rawProvider : "MT5_EA";
     const providerTag = String(body.providerTag || rawProvider);
-    const environment = ["PAPER", "DEMO", "LIVE"].includes(
-      String(body.environment || "DEMO").toUpperCase()
-    )
-      ? String(body.environment || "DEMO").toUpperCase()
-      : "DEMO";
+    const environment = String(body.environment || "DEMO").toUpperCase() === "LIVE" ? "LIVE" : "DEMO";
     const label = String(body.label || `${providerTag} ${environment}`).slice(0, 64);
     const apiKey = String(body.apiKey || "").trim();
     const apiSecret = String(body.apiSecret || "").trim();
