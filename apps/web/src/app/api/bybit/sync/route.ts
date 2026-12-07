@@ -236,6 +236,18 @@ export async function GET() {
 
   // User has another non-Bybit/non-IQ broker active (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Paper, etc.)
   if (!resolved.creds) {
+    if (resolved.brokerType === "IQ_OPTION" || resolved.brokerType === "BYBIT") {
+      return NextResponse.json({
+        ok: false,
+        transient: true,
+        connected: false,
+        brokerType: resolved.brokerType,
+        accountLabel: resolved.accountLabel || resolved.brokerType,
+        error:
+          resolved.error ||
+          `${resolved.brokerType} credentials missing — refusing simulated balance fallback.`,
+      });
+    }
     try {
       const supabase = await createServerSupabaseClient();
       if (resolved.userId && resolved.accountId) {

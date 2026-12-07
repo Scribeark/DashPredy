@@ -186,6 +186,20 @@ export async function resolveUserBybit(
           };
         }
       }
+      return {
+        ok: false,
+        connected: false,
+        userId: user.id,
+        email: user.email,
+        accountId: activeRow.id,
+        accountLabel: activeRow.label || "Bybit",
+        brokerType: "BYBIT",
+        providerTag: effectiveProviderTag,
+        maxLotCap: Number(activeRow.max_lot_cap || 10),
+        maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
+        permissions: perms,
+        error: "Bybit credentials could not be read. Re-verify your Bybit API keys under Brokers.",
+      };
     }
 
     // If active broker is IQ_OPTION -> resolve user's encrypted IQ Option MCP token (Bybit stays strictly SILENT!)
@@ -221,6 +235,21 @@ export async function resolveUserBybit(
           permissions: perms,
         };
       }
+      return {
+        ok: false,
+        connected: false,
+        userId: user.id,
+        email: user.email,
+        accountId: activeRow.id,
+        accountLabel:
+          activeRow.label && !/mcp/i.test(activeRow.label) ? activeRow.label : "IQ Option",
+        brokerType: "IQ_OPTION",
+        providerTag: "IQ_OPTION",
+        maxLotCap: Number(activeRow.max_lot_cap || 10),
+        maxRiskUsdCap: Number(activeRow.max_risk_usd_cap || 2500),
+        permissions: perms,
+        error: "IQ Option credentials could not be read. Re-enter your IQ Option token under Brokers.",
+      };
     }
 
     // Active broker is any other supported brokerage (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Kraken, Paper, etc.)

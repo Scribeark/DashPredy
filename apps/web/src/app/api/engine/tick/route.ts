@@ -361,6 +361,62 @@ async function runTickForUser(
   const apexToggles: ApexModelToggles = normalizeApexModelToggles(botStates._apexModels);
   const scaleCouncilRisk = (baseUsd: number, mult: number) =>
     Math.max(5, Math.min(baseUsd, Number((baseUsd * mult).toFixed(2))));
+
+  const reconcileBrokerBalanceAndOpenRows = async (opts: {
+    accountId?: string;
+    walletBalance: number;
+    totalEquity: number;
+    liveOpenSymbols: Set<string>;
+    label: string;
+  }) => {
+    if (!opts.accountId) return;
+    try {
+      const nowIso = new Date().toISOString();
+      const staleCutoffIso = new Date(Date.now() - 3 * 60 * 1000).toISOString();
+      const tasks: Promise<unknown>[] = [];
+      if (opts.walletBalance > 0) {
+        const eq = opts.totalEquity > 0 ? opts.totalEquity : opts.walletBalance;
+        tasks.push(
+          Promise.resolve(
+            adminSb
+              .from("broker_accounts")
+              .update({
+                balance: Number(opts.walletBalance.toFixed(4)),
+                equity: Number(eq.toFixed(4)),
+                updated_at: nowIso,
+              })
+              .eq("id", opts.accountId)
+              .eq("user_id", userId)
+          )
+        );
+      }
+      tasks.push(
+        (async () => {
+          const { data: staleRows } = await adminSb
+            .from("trade_history")
+            .select("id,symbol")
+            .eq("user_id", userId)
+            .eq("broker_account_id", opts.accountId!)
+            .eq("status", "OPEN")
+            .lt("opened_at", staleCutoffIso);
+          const staleIds = (staleRows || [])
+            .filter((r) => !opts.liveOpenSymbols.has(String(r.symbol || "").toUpperCase()))
+            .map((r) => r.id);
+          if (staleIds.length > 0) {
+            await adminSb
+              .from("trade_history")
+              .update({
+                status: "CLOSED",
+                closed_at: nowIso,
+                notes: `Reconciled: closed on ${opts.label}`,
+              })
+              .in("id", staleIds);
+          }
+        })()
+      );
+      await Promise.allSettled(tasks);
+    } catch {}
+  };
   // Pure model R:R strictly obeys user's configured Target R:R; app-level 30% capture NEVER alters model TP/SL math
   const targetRR = Math.max(1.5, Number(settings?.default_rr ?? 2.5));
   const newsWindowMins = Math.max(0, Math.min(180, Number(settings?.news_window_mins ?? 30)));
@@ -440,6 +496,13 @@ async function runTickForUser(
   if (!creds && iqToken) {
     try {
       const iqSnap = await syncIqOptionAccount(iqToken, iqEnv);
+      await reconcileBrokerBalanceAndOpenRows({
+        accountId: activeBroker?.id,
+        walletBalance: iqSnap.walletBalance,
+        totalEquity: iqSnap.totalEquity,
+        liveOpenSymbols: new Set((iqSnap.positions || []).map((p) => p.symbol.toUpperCase())),
+        label: "IQ Option",
+      });
       const iqRolloverTz = String(settings?.rollover_tz || "UTC");
       const iqDdProfile = extractBrokerDrawdown(activeBroker?.symbol_map);
       const iqDdEval = evaluateBrokerDailyDrawdown({
@@ -1251,6 +1314,13 @@ async function runTickForUser(
       report.skipped.push("No active broker connected.");
       return report;
     }
+    const btUpper = String(activeBroker.broker_type || "").toUpperCase();
+    if (btUpper === "IQ_OPTION" || btUpper === "BYBIT") {
+      report.skipped.push(
+        `${activeBroker.label || btUpper}: credentials missing or unreadable — refusing simulated fallback.`
+      );
+      return report;
+    }
     try {
       const uniBrokerTag = String(
         activeBroker.provider_tag || activeBroker.broker_type || "PAPER"
@@ -1657,6 +1727,13 @@ async function runTickForUser(
 
   // 2. Sync live broker account & manage existing open positions (30% Peak Profit Capture, Auto-BE & Trailing SL)
   const snapshot = await syncBybitAccount(creds);
+  await reconcileBrokerBalanceAndOpenRows({
+    accountId: activeBroker?.id,
+    walletBalance: snapshot.walletBalance,
+    totalEquity: snapshot.totalEquity,
+    liveOpenSymbols: new Set((snapshot.positions || []).map((p) => p.symbol.toUpperCase())),
+    label: activeBroker?.label || "Bybit Demo",
+  });
   const equity = snapshot.totalEquity > 0 ? snapshot.totalEquity : snapshot.usdtBalance;
   const openPositions = snapshot.positions || [];
   const remainingOpenPositions: MonitoredPosition[] = [];

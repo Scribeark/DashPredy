@@ -257,11 +257,11 @@ export function evaluateApexCouncilSync(params: {
     });
   }
 
-  const hasHardVeto = weightedScores.some((x) => x.vetoed) && apexScore < 72;
+  const hasHardVeto = weightedScores.some((x) => x.vetoed);
   const verdict: ApexCouncilEvaluation["verdict"] =
-    !hasHardVeto && agreeCount >= minAgree && apexScore >= 65
+    !hasHardVeto && agreeCount >= minAgree && apexScore >= 70
       ? "APPROVED"
-      : apexScore >= 54
+      : apexScore >= 58
       ? "WATCHING"
       : "FILTERED";
 

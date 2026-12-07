@@ -170,6 +170,17 @@ export async function POST(req: NextRequest) {
 
     // Universal execution path for ALL other connected brokerages (Binance, OKX, OANDA, Deriv, MT5/MT4, cTrader, TradeLocker, Bitget, KuCoin, Paper, etc.)
     if (!resolved.creds) {
+      if (resolved.brokerType === "IQ_OPTION" || resolved.brokerType === "BYBIT") {
+        return NextResponse.json(
+          {
+            ok: false,
+            error:
+              resolved.error ||
+              `${resolved.brokerType} credentials missing — refusing simulated order placement.`,
+          },
+          { status: 403 }
+        );
+      }
       if (!resolved.userId || !resolved.accountId) {
         return NextResponse.json(
           {

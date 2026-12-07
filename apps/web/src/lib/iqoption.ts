@@ -930,29 +930,6 @@ export async function openIqOptionOrder(params: {
     const lotSize = Number(inst?.lot_size ?? (gateway === "marginal-forex" ? 100000 : 1));
     const leverage = resolveAllowedLeverage(instRes, matchedAsset, accountEquityUsd, requestedLeverage);
 
-    const priceDist = Math.abs(entryPrice - slPrice);
-    let rawLots = minQty;
-    if (gateway === "marginal-forex") {
-      const pipSize = cleanSym.includes("JPY") ? 0.01 : 0.0001;
-      const slPips = Math.max(5, priceDist / pipSize);
-      rawLots = riskUsd / Math.max(0.5, slPips * pipValuePerLotUsd);
-    } else {
-      // Crypto / CFD: 1 lot = lotSize units of base asset
-      const riskPerLotUsd = Math.max(0.0001, priceDist * lotSize);
-      rawLots = riskUsd / riskPerLotUsd;
-    }
-
-    // Cap notional margin usage to safe fraction of equity (<= 25% free margin per order)
-    const unitNotional = Math.max(0.0001, entryPrice * lotSize);
-    const maxMarginLots = (accountEquityUsd * 0.25 * leverage) / unitNotional;
-    const targetLots = Math.min(maxQty, Math.max(minQty, Math.min(rawLots, maxMarginLots)));
-    const minSteps = Math.ceil((minQty - 1e-12) / qtyStep);
-    const maxSteps = Math.max(minSteps, Math.floor((maxQty + 1e-12) / qtyStep));
-    const rawSteps = Math.floor((targetLots + 1e-12) / qtyStep);
-    const finalSteps = Math.min(maxSteps, Math.max(minSteps, rawSteps));
-    const stepDecimals = Math.min(6, countDecimals(qtyStep));
-    const lots = Number((finalSteps * qtyStep).toFixed(stepDecimals));
-
     const decimals = resolveIqPriceDecimals(
       symbol,
       entryPrice,
@@ -960,8 +937,24 @@ export async function openIqOptionOrder(params: {
       inst?.price_precision ?? matchedAsset.price_precision
     );
     const stopLevels = (inst?.stop_levels as { stop_loss?: number; take_profit?: number } | undefined) || {};
-    const minSlGap = Math.max(Number(stopLevels.stop_loss || 0) * 2.5, entryPrice * 0.003);
-    const minTpGap = Math.max(Number(stopLevels.take_profit || 0) * 2.5, entryPrice * 0.004);
+    const rawBrokerMinSl = Number(stopLevels.stop_loss || 0);
+
+    // Block wide broker spreads / forced stop-distance CFDs (e.g. illiquid altcoin spreads > 0.45%)
+    if (gateway !== "marginal-forex" && entryPrice > 0 && rawBrokerMinSl > entryPrice * 0.0045) {
+      return {
+        ok: false,
+        error: `Rejected: ${symbol} broker spread/stop-level (${((rawBrokerMinSl / entryPrice) * 100).toFixed(2)}%) exceeds 0.45% cap on IQ Option`,
+      };
+    }
+
+    const minSlGap =
+      gateway === "marginal-forex"
+        ? Math.max(rawBrokerMinSl * 1.5, entryPrice * 0.0008)
+        : Math.max(rawBrokerMinSl * 1.5, entryPrice * 0.003);
+    const minTpGap =
+      gateway === "marginal-forex"
+        ? Math.max(Number(stopLevels.take_profit || 0) * 1.5, entryPrice * 0.0012)
+        : Math.max(Number(stopLevels.take_profit || 0) * 1.5, entryPrice * 0.0045);
 
     const adjSl =
       side === "BUY"
@@ -975,19 +968,48 @@ export async function openIqOptionOrder(params: {
     const slRounded = Number(adjSl.toFixed(decimals));
     const tpRounded = Number(adjTp.toFixed(decimals));
 
-    // Ironclad Pre-Order R:R Sanity Gate (prevents rounded or inverted SL/TP orders ever reaching the broker)
+    // Ironclad Pre-Order R:R & Stop-Inflation Sanity Gate BEFORE computing lot size
     const dirValid =
       side === "BUY"
         ? slRounded < entryPrice && tpRounded > entryPrice
         : slRounded > entryPrice && tpRounded < entryPrice;
     const roundedSlDist = Math.abs(entryPrice - slRounded);
     const roundedTpDist = Math.abs(tpRounded - entryPrice);
+    const rawModelSlDist = Math.abs(entryPrice - slPrice);
     if (!dirValid || roundedSlDist <= 0 || roundedTpDist / roundedSlDist < 1.5) {
       return {
         ok: false,
         error: `Rejected order: invalid or inverted SL/TP R:R after broker tick rounding (entry=${entryPrice}, SL=${slRounded}, TP=${tpRounded})`,
       };
     }
+    if (rawModelSlDist > 0 && roundedSlDist > rawModelSlDist * 1.6) {
+      return {
+        ok: false,
+        error: `Rejected order: IQ Option minimum SL (${roundedSlDist.toPrecision(4)}) exceeds 1.6x model stop (${rawModelSlDist.toPrecision(4)})`,
+      };
+    }
+
+    // Compute lot size using actual widened & rounded SL distance so dollar risk NEVER inflates 2x-3x
+    let rawLots = minQty;
+    if (gateway === "marginal-forex") {
+      const pipSize = cleanSym.includes("JPY") ? 0.01 : 0.0001;
+      const slPips = Math.max(5, roundedSlDist / pipSize);
+      rawLots = riskUsd / Math.max(0.5, slPips * pipValuePerLotUsd);
+    } else {
+      const riskPerLotUsd = Math.max(0.0001, roundedSlDist * lotSize);
+      rawLots = riskUsd / riskPerLotUsd;
+    }
+
+    // Cap notional margin usage to safe fraction of equity (<= 25% free margin per order)
+    const unitNotional = Math.max(0.0001, entryPrice * lotSize);
+    const maxMarginLots = (accountEquityUsd * 0.25 * leverage) / unitNotional;
+    const targetLots = Math.min(maxQty, Math.max(minQty, Math.min(rawLots, maxMarginLots)));
+    const minSteps = Math.ceil((minQty - 1e-12) / qtyStep);
+    const maxSteps = Math.max(minSteps, Math.floor((maxQty + 1e-12) / qtyStep));
+    const rawSteps = Math.floor((targetLots + 1e-12) / qtyStep);
+    const finalSteps = Math.min(maxSteps, Math.max(minSteps, rawSteps));
+    const stepDecimals = Math.min(6, countDecimals(qtyStep));
+    const lots = Number((finalSteps * qtyStep).toFixed(stepDecimals));
 
     const orderRes = await callIqOptionMcpTool(
       gateway,
