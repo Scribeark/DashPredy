@@ -64,13 +64,23 @@ export async function resolveUserBybit(
     };
   }
 
-  const { data: prof } = await supabase
-    .from("profiles")
-    .select("community_access")
-    .eq("id", user.id)
-    .maybeSingle();
-
   const founder = isFounderEmail(user.email);
+
+  // Fetch user profile permissions and active broker rows concurrently
+  const [{ data: prof }, { data: allRows }] = await Promise.all([
+    supabase
+      .from("profiles")
+      .select("community_access")
+      .eq("id", user.id)
+      .maybeSingle(),
+    supabase
+      .from("broker_accounts")
+      .select("*")
+      .eq("user_id", user.id)
+      .order("is_active", { ascending: false })
+      .order("created_at", { ascending: false }),
+  ]);
+
   if (!founder && prof?.community_access === "suspended") {
     return {
       ok: false,
@@ -91,14 +101,6 @@ export async function resolveUserBybit(
       error: "Your account is in Viewer mode. Request Trader permissions to place orders.",
     };
   }
-
-  // Fetch ALL rows for user to know whether they have an explicit active broker or explicitly silenced all
-  const { data: allRows } = await supabase
-    .from("broker_accounts")
-    .select("*")
-    .eq("user_id", user.id)
-    .order("is_active", { ascending: false })
-    .order("created_at", { ascending: false });
 
   const activeRow = (allRows || []).find((r) => r.is_active === true) || null;
 

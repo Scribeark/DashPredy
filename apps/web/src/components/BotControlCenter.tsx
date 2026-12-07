@@ -542,6 +542,8 @@ export default function BotControlCenter({
   const activeBrokerType = broker?.connected
     ? String(broker.providerTag || broker.brokerType || "").toUpperCase()
     : null;
+  const activeBrokerTypeRef = useRef<string | null>(null);
+  activeBrokerTypeRef.current = activeBrokerType;
   const activeBrokerKey = broker?.connected
     ? `${broker.accountId || ""}:${activeBrokerType || ""}:${broker.accountLabel || ""}`
     : "NONE";
@@ -667,16 +669,9 @@ export default function BotControlCenter({
     if (silent && syncInFlightRef.current) return;
     syncInFlightRef.current = true;
     if (!silent) setSyncing(true);
-    const t0 = Date.now();
     try {
       const res = await fetch("/api/bybit/sync", { cache: "no-store" });
       const data: BrokerSnapshot = await res.json();
-      if (!silent) {
-        const elapsed = Date.now() - t0;
-        if (elapsed < 420) {
-          await new Promise((resolve) => setTimeout(resolve, 420 - elapsed));
-        }
-      }
       // Preserve last valid broker balance on transient upstream rate-limit/5xx poll errors
       if (res.ok && data.ok !== false) {
         const isCrossFx =
@@ -1009,8 +1004,9 @@ export default function BotControlCenter({
         await syncBroker(true);
       }
       if (alive) {
-        // 2.2s cadence stays smoothly real-time while respecting IQ Option's 60 req/min per-gateway limit
-        timer = setTimeout(loop, 2200);
+        // 900ms live sync on Bybit/exchanges; 2000ms on IQ Option to stay safely inside its 60 req/min gateway limit
+        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 2000 : 900;
+        timer = setTimeout(loop, cadenceMs);
       }
     };
 
@@ -1039,7 +1035,7 @@ export default function BotControlCenter({
       brokerOnline &&
       ((settings.bot_submission_mode === "auto" && !shieldLocked) || hasOpenPositions);
     if (!shouldHeartbeat) return;
-    const intervalMs = hasOpenPositions ? 30000 : 60000;
+    const intervalMs = hasOpenPositions ? 12000 : 30000;
     const id = setInterval(() => {
       runCloudBotTick(true);
     }, intervalMs);
@@ -1100,10 +1096,8 @@ export default function BotControlCenter({
             toast.success(
               `Auto-Captured ${pos.symbol} (+$${pos.unrealisedPnl.toFixed(2)} at ${ev.peakProgressPct.toFixed(1)}% of Peak TP)`
             );
-            setTimeout(() => {
-              syncBroker(true);
-              loadWorkspaceState();
-            }, 200);
+            syncBroker(true);
+            loadWorkspaceState();
           }
         })
         .catch(() => {})
@@ -1483,7 +1477,7 @@ export default function BotControlCenter({
           } catch {}
         };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBinanceFutures, 1500));
+          if (alive) timers.push(setTimeout(connectBinanceFutures, 500));
         };
       } catch {}
     };
@@ -1519,7 +1513,7 @@ export default function BotControlCenter({
           } catch {}
         };
         binanceSpotWs.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBinanceSpot, 2000));
+          if (alive) timers.push(setTimeout(connectBinanceSpot, 600));
         };
       } catch {}
     };
@@ -1554,7 +1548,7 @@ export default function BotControlCenter({
           } catch {}
         };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBybit, 5000));
+          if (alive) timers.push(setTimeout(connectBybit, 800));
         };
       } catch {}
     };
@@ -1595,7 +1589,7 @@ export default function BotControlCenter({
           } catch {}
         };
         okxWs.onclose = () => {
-          if (alive) timers.push(setTimeout(connectOkx, 5000));
+          if (alive) timers.push(setTimeout(connectOkx, 800));
         };
       } catch {}
     };
@@ -1643,7 +1637,7 @@ export default function BotControlCenter({
           } catch {}
         };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectKrakenFx, 2200));
+          if (alive) timers.push(setTimeout(connectKrakenFx, 600));
         };
       } catch {}
     };
@@ -1832,7 +1826,7 @@ export default function BotControlCenter({
     if (!data.ok) return toast.error(data.error || "Action failed");
     toast.success(action === "approve" ? "Order executed" : "Signal dismissed");
     loadWorkspaceState();
-    if (action === "approve") setTimeout(() => syncBroker(true), 700);
+    if (action === "approve") syncBroker(true);
   };
 
   const savePositionStops = async () => {
@@ -1900,7 +1894,7 @@ export default function BotControlCenter({
           ? `${pos.symbol} stop moved to Fee-Safe Break Even (${data.stopLoss || targetStop.toFixed(4)})`
           : `${pos.symbol} stop moved to Entry (${data.stopLoss || pos.entryPrice})`
       );
-      setTimeout(() => syncBroker(true), 200);
+      syncBroker(true);
     } finally {
       setPosActionKey(null);
     }
@@ -1937,7 +1931,7 @@ export default function BotControlCenter({
           : prev
       );
       toast.success(`Closed ${pos.symbol}`);
-      setTimeout(() => syncBroker(true), 180);
+      syncBroker(true);
     } finally {
       setPosActionKey(null);
     }
@@ -1958,7 +1952,7 @@ export default function BotControlCenter({
     ]);
     const data = await closeRes.json();
     toast.error(`Flattened ${data.closedCount || 0} position(s) and persisted pause across all bots.`);
-    setTimeout(() => syncBroker(true), 200);
+    syncBroker(true);
   };
 
   const connectBrokerAccount = async (e: React.FormEvent) => {
@@ -3507,7 +3501,7 @@ export default function BotControlCenter({
                       const found = MARKETS.find((m) => m.symbol === sym);
                       if (found) setMarket(found);
                     }}
-                    onExecuted={() => setTimeout(() => syncBroker(true), 600)}
+                    onExecuted={() => syncBroker(true)}
                   />
                 </div>
               </div>
@@ -5990,7 +5984,7 @@ export default function BotControlCenter({
                 }}
                 onExecuted={() => {
                   setEditingSignal(null);
-                  setTimeout(() => syncBroker(true), 600);
+                  syncBroker(true);
                 }}
               />
             </motion.div>

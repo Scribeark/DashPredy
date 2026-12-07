@@ -61,7 +61,7 @@ async function fetchBybitKlines(symbol: string, tf: string, limit: number): Prom
   const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(
     symbol
   )}&interval=${cfg.bybit}&limit=${limit}`;
-  const res = await fetch(url, { cache: "no-store" });
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
   const json = await res.json();
   const list: string[][] = json?.result?.list || [];
   return list
@@ -88,7 +88,7 @@ async function fetchBinanceKlines(symbol: string, tf: string, limit: number): Pr
   ];
   for (const url of endpoints) {
     try {
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
       if (!res.ok) continue;
       const rows = await res.json();
       if (!Array.isArray(rows) || rows.length === 0) continue;
@@ -116,7 +116,7 @@ async function fetchOkxKlines(symbol: string, tf: string, limit: number): Promis
       const url = `https://www.okx.com/api/v5/market/candles?instId=${encodeURIComponent(
         instId
       )}&bar=${cfg.okx}&limit=${Math.min(300, limit)}`;
-      const res = await fetch(url, { cache: "no-store" });
+      const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
       if (!res.ok) continue;
       const json = await res.json();
       const rows: string[][] = json?.data || [];
@@ -144,7 +144,7 @@ async function fetchKrakenKlines(symbol: string, tf: string, limit: number): Pro
   const pair = base === "BTC" ? "XBTUSD" : `${base}USD`;
   try {
     const url = `https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(pair)}&interval=${cfg.kraken}`;
-    const res = await fetch(url, { cache: "no-store" });
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
     if (!res.ok) return [];
     const json = await res.json();
     const result = json?.result || {};
@@ -176,6 +176,7 @@ async function fetchYahooKlines(symbol: string, tf: string, limit: number): Prom
   const res = await fetch(url, {
     headers: { "User-Agent": "Mozilla/5.0 (Macintosh; DashPredy/4.0)" },
     cache: "no-store",
+    signal: AbortSignal.timeout(3000),
   });
   const json = await res.json();
   const r0 = json?.chart?.result?.[0];

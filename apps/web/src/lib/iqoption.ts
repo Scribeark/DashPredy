@@ -450,40 +450,38 @@ async function syncIqOptionAccountFresh(
   env: "DEMO" | "LIVE"
 ): Promise<IqSyncSnapshot> {
   const t0 = Date.now();
-  let balData: Record<string, unknown>;
-  try {
-    balData = await callIqOptionMcpTool("marginal-cfd", token, "list_balances", {
-      types: "ALL",
-    });
-  } catch {
-    balData = await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
-      types: "ALL",
-    });
-  }
-  const balances = (balData.balances as RawBalance[]) || [];
-  const chosen = pickBalance(balances, env);
-  const balanceId = chosen?.balance_id || chosen?.id;
-  if (balanceId) {
-    iqBalanceIdCache.set(iqCacheKey(token, env), {
-      balanceId,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-    });
-  }
+  const baseKey = iqCacheKey(token, env);
+  const cachedBalEntry = iqBalanceIdCache.get(baseKey);
+  const knownBalanceId =
+    cachedBalEntry && cachedBalEntry.expiresAt > Date.now()
+      ? cachedBalEntry.balanceId
+      : undefined;
 
-  const positions: IqOptionPosition[] = [];
-  if (balanceId) {
-    const marginGateways: IqOptionGatewayKey[] = [
-      "marginal-forex",
-      "marginal-crypto",
-      "marginal-cfd",
-    ];
-    const baseKey = iqCacheKey(token, env);
-    const posResults = await Promise.all(
+  const marginGateways: IqOptionGatewayKey[] = [
+    "marginal-forex",
+    "marginal-crypto",
+    "marginal-cfd",
+  ];
+
+  const fetchBalances = async (): Promise<Record<string, unknown>> => {
+    try {
+      return await callIqOptionMcpTool("marginal-cfd", token, "list_balances", {
+        types: "ALL",
+      });
+    } catch {
+      return await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
+        types: "ALL",
+      });
+    }
+  };
+
+  const fetchPositionsForBal = (balId: number): Promise<IqOptionPosition[][]> =>
+    Promise.all(
       marginGateways.map(async (gw) => {
         const gwKey = `${baseKey}:${gw}`;
         try {
           const data = await callIqOptionMcpTool(gw, token, "list_positions", {
-            balance_id: balanceId,
+            balance_id: balId,
           });
           const rows = (data.positions as Record<string, unknown>[]) || [];
           const normalized = rows.map((r) => normalizeIqPosition(r, gw));
@@ -495,8 +493,37 @@ async function syncIqOptionAccountFresh(
         }
       })
     );
-    for (const list of posResults) positions.push(...list);
+
+  // When balanceId is cached (15m TTL), fetch balances + all 3 position gateways in ONE parallel RTT
+  let balData: Record<string, unknown>;
+  let posResults: IqOptionPosition[][] = [];
+  if (knownBalanceId) {
+    const [bData, pRes] = await Promise.all([
+      fetchBalances(),
+      fetchPositionsForBal(knownBalanceId),
+    ]);
+    balData = bData;
+    posResults = pRes;
+  } else {
+    balData = await fetchBalances();
   }
+
+  const balances = (balData.balances as RawBalance[]) || [];
+  const chosen = pickBalance(balances, env);
+  const balanceId = chosen?.balance_id || chosen?.id;
+  if (balanceId) {
+    iqBalanceIdCache.set(baseKey, {
+      balanceId,
+      expiresAt: Date.now() + 15 * 60 * 1000,
+    });
+  }
+
+  if (balanceId && balanceId !== knownBalanceId) {
+    posResults = await fetchPositionsForBal(balanceId);
+  }
+
+  const positions: IqOptionPosition[] = [];
+  for (const list of posResults) positions.push(...list);
 
   const equity = Number(Number(chosen?.equity ?? chosen?.equity_usd ?? chosen?.amount ?? 0).toFixed(2));
   const wallet = Number(Number(chosen?.amount ?? equity).toFixed(2));

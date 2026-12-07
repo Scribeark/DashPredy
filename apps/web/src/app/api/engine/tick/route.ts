@@ -306,7 +306,7 @@ async function runTickForUser(
     skipped: [],
   };
 
-  // 1. Load user_settings, active broker (strictly single active), watchlist, custom rules, recent approvals, open trade_history TPs
+  // 1. Load user_settings, active broker, watchlist, custom rules, recent approvals, open trade_history, & macro calendar concurrently
   const [
     { data: settings },
     { data: brokerRows },
@@ -314,6 +314,7 @@ async function runTickForUser(
     { data: customRules },
     { data: recentApprovals },
     { data: openHistoryRows },
+    { events: macroEvents },
   ] = await Promise.all([
     adminSb.from("user_settings").select("*").eq("user_id", userId).maybeSingle(),
     adminSb
@@ -338,6 +339,7 @@ async function runTickForUser(
       .select("symbol,tp_price,sl_price")
       .eq("user_id", userId)
       .eq("status", "OPEN"),
+    getMacroCalendarEvents(),
   ]);
 
   const activeBroker = brokerRows?.[0] || null;
@@ -363,12 +365,22 @@ async function runTickForUser(
     label: string;
   }) => {
     if (!opts.accountId) return;
+    const eq = opts.totalEquity > 0 ? opts.totalEquity : opts.walletBalance;
+    const savedBal = Number(activeBroker?.balance || 0);
+    const savedEq = Number(activeBroker?.equity || savedBal);
+    const dbOpenSyms = (openHistoryRows || []).map((r) => String(r.symbol || "").toUpperCase());
+    const hasStaleOpen = dbOpenSyms.some((s) => !opts.liveOpenSymbols.has(s));
+    const balanceChanged =
+      opts.walletBalance > 0 &&
+      (Math.abs(savedBal - opts.walletBalance) >= 0.01 || Math.abs(savedEq - eq) >= 0.01);
+    if (options.manageOnly && !balanceChanged && !hasStaleOpen) {
+      return;
+    }
     try {
       const nowIso = new Date().toISOString();
       const staleCutoffIso = new Date(Date.now() - 3 * 60 * 1000).toISOString();
       const tasks: Promise<unknown>[] = [];
-      if (opts.walletBalance > 0) {
-        const eq = opts.totalEquity > 0 ? opts.totalEquity : opts.walletBalance;
+      if (balanceChanged) {
         tasks.push(
           Promise.resolve(
             adminSb
@@ -383,37 +395,38 @@ async function runTickForUser(
           )
         );
       }
-      tasks.push(
-        (async () => {
-          const { data: staleRows } = await adminSb
-            .from("trade_history")
-            .select("id,symbol")
-            .eq("user_id", userId)
-            .eq("broker_account_id", opts.accountId!)
-            .eq("status", "OPEN")
-            .lt("opened_at", staleCutoffIso);
-          const staleIds = (staleRows || [])
-            .filter((r) => !opts.liveOpenSymbols.has(String(r.symbol || "").toUpperCase()))
-            .map((r) => r.id);
-          if (staleIds.length > 0) {
-            await adminSb
+      if (hasStaleOpen || !options.manageOnly) {
+        tasks.push(
+          (async () => {
+            const { data: staleRows } = await adminSb
               .from("trade_history")
-              .update({
-                status: "CLOSED",
-                closed_at: nowIso,
-                notes: `Reconciled: closed on ${opts.label}`,
-              })
-              .in("id", staleIds);
-          }
-        })()
-      );
-      await Promise.allSettled(tasks);
+              .select("id,symbol")
+              .eq("user_id", userId)
+              .eq("broker_account_id", opts.accountId!)
+              .eq("status", "OPEN")
+              .lt("opened_at", staleCutoffIso);
+            const staleIds = (staleRows || [])
+              .filter((r) => !opts.liveOpenSymbols.has(String(r.symbol || "").toUpperCase()))
+              .map((r) => r.id);
+            if (staleIds.length > 0) {
+              await adminSb
+                .from("trade_history")
+                .update({
+                  status: "CLOSED",
+                  closed_at: nowIso,
+                  notes: `Reconciled: closed on ${opts.label}`,
+                })
+                .in("id", staleIds);
+            }
+          })()
+        );
+      }
+      if (tasks.length > 0) await Promise.allSettled(tasks);
     } catch {}
   };
   // Pure model R:R strictly obeys user's configured Target R:R; app-level 30% capture NEVER alters model TP/SL math
   const targetRR = Math.max(1.5, Number(settings?.default_rr ?? 2.5));
   const newsWindowMins = Math.max(0, Math.min(180, Number(settings?.news_window_mins ?? 30)));
-  const { events: macroEvents } = await getMacroCalendarEvents();
 
   const dbTpBySymbol = new Map<string, number>();
   for (const h of openHistoryRows || []) {
@@ -2083,11 +2096,11 @@ async function handleTick(req: NextRequest) {
       .select("id, email, community_access")
       .neq("community_access", "suspended");
 
-    const reports: UserTickReport[] = [];
-    for (const p of profiles || []) {
-      const r = await runTickForUser(adminSb, p.id, p.email || "", { manageOnly });
-      reports.push(r);
-    }
+    const reports: UserTickReport[] = await Promise.all(
+      (profiles || []).map((p) =>
+        runTickForUser(adminSb, p.id, p.email || "", { manageOnly })
+      )
+    );
 
     return NextResponse.json({
       ok: true,

@@ -15,9 +15,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - name: Trigger DashPredy EU Rapid Cloud Engine Pulses (5x/min · 12s Cadence)
+      - name: Trigger DashPredy EU Rapid Cloud Engine Pulses (7x/min · ~7.5s Cadence)
         run: |
-          for i in 1 2 3 4 5; do
+          for i in 1 2 3 4 5 6 7; do
             if [ "$i" -eq 1 ]; then
               BODY='{}'
             else
@@ -29,14 +29,14 @@ jobs:
               -d "$BODY" \
               "https://dashpredy-app.vercel.app/api/engine/tick" || true)
             STATUS=$(echo "$RESP" | awk -F: '/HTTP_STATUS/{print $2}')
-            echo "=== Pulse $i/5 (HTTP $STATUS) ==="
+            echo "=== Pulse $i/7 (HTTP $STATUS) ==="
             echo "$RESP" | sed '/HTTP_STATUS/d' | head -c 600
             echo ""
             if [ "$i" -eq 1 ] && [ "$STATUS" != "200" ]; then
               echo "Primary cloud engine tick failed with HTTP $STATUS"
               exit 1
             fi
-            if [ "$i" -lt 5 ]; then
-              sleep 11
+            if [ "$i" -lt 7 ]; then
+              sleep 7
             fi
           done
