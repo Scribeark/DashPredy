@@ -61,6 +61,19 @@ export function evaluateMacroSentiment(
       : (side === "BUY" && htf4hBias === "BEAR") || (side === "SELL" && htf4hBias === "BULL")
       ? -0.35
       : 0.15;
+
+  if (newsCheck.postNewsAdvantage?.active) {
+    const post = newsCheck.postNewsAdvantage;
+    const catalystBoost = htfAlign > 0.3 ? 0.85 : htfAlign < 0 ? -0.35 : 0.45;
+    return {
+      score: catalystBoost,
+      label:
+        htfAlign > 0.3
+          ? `Post-News Catalyst Tailwind (${post.catalystCurrency} ${post.event.title}, +${post.minutesSince}m) · 4H aligned`
+          : `Post-News Expansion Window (${post.catalystCurrency} +${post.minutesSince}m)`,
+    };
+  }
+
   return {
     score: htfAlign,
     label:

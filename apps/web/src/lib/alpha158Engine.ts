@@ -305,8 +305,9 @@ export function evaluateAlpha158(
   const model = mkt.assetClass === "CRYPTO" ? CRYPTO_MODEL : METALS_MODEL;
   const { features24, atrRatio, volRel, adxNorm } = extractAlpha158Features(bars, side, htf4hBias);
   const probWin = predictPortableEnsemble(model, features24);
-  // Calibrate compact directional probability [0.35..0.68] cleanly onto [40..95] vote score
-  const scorePct = Math.round(Math.min(95, Math.max(35, 50 + (probWin - 0.48) * 145)));
+  // Calibrate compact symmetric-barrier probability [0.35..0.68] cleanly onto [40..95] vote score
+  // Positive-EV >= 0.485 maps smoothly to 63+ so unanimous consensus clears the council gate cleanly
+  const scorePct = Math.round(Math.min(95, Math.max(35, 62 + (probWin - 0.48) * 185)));
   const vote: Alpha158Evaluation["vote"] =
     probWin >= 0.485 ? "APPROVE" : probWin <= 0.415 ? "VETO" : "NEUTRAL";
 

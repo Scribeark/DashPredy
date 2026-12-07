@@ -122,7 +122,7 @@ export function evaluateKronosSync(
   }
   const vec = extractKlineFeatures(bars, side, htf4hBias);
   const prob = predictPortableEnsemble(KLINE_MODEL, vec);
-  const scorePct = Math.round(Math.min(95, Math.max(35, 50 + (prob - 0.475) * 145)));
+  const scorePct = Math.round(Math.min(95, Math.max(35, 62 + (prob - 0.475) * 185)));
   const vote: KronosForecastResult["vote"] =
     prob >= 0.476 ? "APPROVE" : prob <= 0.41 ? "VETO" : "NEUTRAL";
 
@@ -173,7 +173,7 @@ export async function evaluateKronosAsync(
     if (!json?.ok || typeof json.alignedProb !== "number") return local;
 
     const blendedProb = 0.65 * json.alignedProb + 0.35 * local.probFollowThrough;
-    const scorePct = Math.round(Math.min(95, Math.max(35, 50 + (blendedProb - 0.475) * 145)));
+    const scorePct = Math.round(Math.min(95, Math.max(35, 62 + (blendedProb - 0.475) * 185)));
     const vote: KronosForecastResult["vote"] =
       blendedProb >= 0.476 ? "APPROVE" : blendedProb <= 0.41 ? "VETO" : "NEUTRAL";
 

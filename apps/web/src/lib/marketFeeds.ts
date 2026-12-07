@@ -5,13 +5,34 @@ export type RequestedFeedSource = "auto" | FeedProvider;
 const YAHOO_INTERVAL: Record<string, { interval: string; range: string; resampleSec?: number }> = {
   "1": { interval: "1m", range: "2d" },
   "5": { interval: "5m", range: "5d" },
-  "15": { interval: "15m", range: "15d" },
-  "60": { interval: "60m", range: "60d" },
-  "120": { interval: "60m", range: "90d", resampleSec: 7200 },
-  "240": { interval: "60m", range: "180d", resampleSec: 14400 },
-  D: { interval: "1d", range: "2y" },
-  W: { interval: "1wk", range: "5y" },
+  "15": { interval: "15m", range: "8d" },
+  "60": { interval: "60m", range: "14d" },
+  "120": { interval: "60m", range: "30d", resampleSec: 7200 },
+  "240": { interval: "60m", range: "45d", resampleSec: 14400 },
+  D: { interval: "1d", range: "1y" },
+  W: { interval: "1wk", range: "3y" },
 };
+
+const KRAKEN_FX_PAIR: Record<string, string> = {
+  EURUSD: "EURUSD",
+  GBPUSD: "GBPUSD",
+  USDJPY: "USDJPY",
+  AUDUSD: "AUDUSD",
+  USDCAD: "USDCAD",
+  USDCHF: "USDCHF",
+  EURGBP: "EURGBP",
+  EURJPY: "EURJPY",
+  GBPJPY: "GBPJPY",
+};
+
+const candleCache = new Map<
+  string,
+  { data: { bars: CandleBar[]; source: string; feedId: FeedProvider }; expiresAt: number }
+>();
+const candleInFlight = new Map<
+  string,
+  Promise<{ bars: CandleBar[]; source: string; feedId: FeedProvider }>
+>();
 
 function getTfConfig(tf: string) {
   const raw = String(tf || "15").trim();
@@ -140,11 +161,15 @@ async function fetchOkxKlines(symbol: string, tf: string, limit: number): Promis
 
 async function fetchKrakenKlines(symbol: string, tf: string, limit: number): Promise<CandleBar[]> {
   const cfg = getTfConfig(tf);
-  const base = symbol.replace(/^1000/, "").replace(/USDT$/, "");
-  const pair = base === "BTC" ? "XBTUSD" : `${base}USD`;
+  const cleanSym = symbol.toUpperCase().replace(/[^A-Z0-9]/g, "");
+  let pair = KRAKEN_FX_PAIR[cleanSym];
+  if (!pair) {
+    const base = cleanSym.replace(/^1000/, "").replace(/USDT$/, "");
+    pair = base === "BTC" ? "XBTUSD" : `${base}USD`;
+  }
   try {
     const url = `https://api.kraken.com/0/public/OHLC?pair=${encodeURIComponent(pair)}&interval=${cfg.kraken}`;
-    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
+    const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(4500) });
     if (!res.ok) return [];
     const json = await res.json();
     const result = json?.result || {};
@@ -176,7 +201,7 @@ async function fetchYahooKlines(symbol: string, tf: string, limit: number): Prom
   const res = await fetch(url, {
     headers: { "User-Agent": "Mozilla/5.0 (Macintosh; DashPredy/4.0)" },
     cache: "no-store",
-    signal: AbortSignal.timeout(3000),
+    signal: AbortSignal.timeout(9000),
   });
   const json = await res.json();
   const r0 = json?.chart?.result?.[0];
@@ -204,8 +229,7 @@ async function fetchYahooKlines(symbol: string, tf: string, limit: number): Prom
 
 /**
  * Fetches live OHLCV candles from the requested brokerage feed with automatic
- * resilient fallback across brokerages so scans and charts work seamlessly
- * across Crypto, Forex, Metals, and Indices.
+ * resilient fallback across brokerages + in-flight deduplication and short hot caching.
  */
 export async function fetchBrokerCandles(
   symbol: string,
@@ -215,46 +239,83 @@ export async function fetchBrokerCandles(
 ): Promise<{ bars: CandleBar[]; source: string; feedId: FeedProvider }> {
   const mkt = getMarket(symbol);
   const cleanSym = mkt.symbol;
-
-  // Crypto instruments: route to the requested exchange feed first, then cascade
-  if (mkt.assetClass === "CRYPTO" || cleanSym.endsWith("USDT")) {
-    const order: FeedProvider[] =
-      preferredSource === "binance"
-        ? ["binance", "bybit", "okx"]
-        : preferredSource === "okx"
-        ? ["okx", "bybit", "binance"]
-        : preferredSource === "kraken"
-        ? ["kraken", "bybit", "binance"]
-        : ["bybit", "binance", "okx"];
-
-    for (const provider of order) {
-      try {
-        let bars: CandleBar[] = [];
-        if (provider === "bybit") bars = await fetchBybitKlines(cleanSym, tf, limit);
-        else if (provider === "binance") bars = await fetchBinanceKlines(cleanSym, tf, limit);
-        else if (provider === "okx") bars = await fetchOkxKlines(cleanSym, tf, limit);
-        else if (provider === "kraken") bars = await fetchKrakenKlines(cleanSym, tf, limit);
-
-        if (bars.length >= 20) {
-          const labels: Record<FeedProvider, string> = {
-            bybit: "Bybit Feed",
-            binance: "Binance Feed",
-            okx: "OKX Feed",
-            kraken: "Kraken Feed",
-            deriv: "FX/CFD Feed",
-            yahoo: "Market Feed",
-          };
-          return { bars, source: labels[provider], feedId: provider };
-        }
-      } catch {}
-    }
+  const cfgId = getTfConfig(tf).id;
+  const cacheKey = `${cleanSym}:${cfgId}:${limit}:${preferredSource}`;
+  const now = Date.now();
+  const cached = candleCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.data;
   }
+  const existing = candleInFlight.get(cacheKey);
+  if (existing) return existing;
 
-  // Forex, Metals & Indices: Yahoo live institutional futures/FX feed (reliable on serverless)
-  const bars = await fetchYahooKlines(cleanSym, tf, limit);
-  return {
-    bars,
-    source: preferredSource === "deriv" ? "FX & Metals Feed" : "FX & CFD Feed",
-    feedId: "yahoo",
-  };
+  const ttlMs = ["60", "120", "240", "D", "W"].includes(cfgId) ? 15_000 : 2_000;
+
+  const work = (async (): Promise<{ bars: CandleBar[]; source: string; feedId: FeedProvider }> => {
+    // Crypto instruments: route to the requested exchange feed first, then cascade
+    if (mkt.assetClass === "CRYPTO" || cleanSym.endsWith("USDT")) {
+      const order: FeedProvider[] =
+        preferredSource === "binance"
+          ? ["binance", "bybit", "okx"]
+          : preferredSource === "okx"
+          ? ["okx", "bybit", "binance"]
+          : preferredSource === "kraken"
+          ? ["kraken", "bybit", "binance"]
+          : ["bybit", "binance", "okx"];
+
+      for (const provider of order) {
+        try {
+          let bars: CandleBar[] = [];
+          if (provider === "bybit") bars = await fetchBybitKlines(cleanSym, tf, limit);
+          else if (provider === "binance") bars = await fetchBinanceKlines(cleanSym, tf, limit);
+          else if (provider === "okx") bars = await fetchOkxKlines(cleanSym, tf, limit);
+          else if (provider === "kraken") bars = await fetchKrakenKlines(cleanSym, tf, limit);
+
+          if (bars.length >= 20) {
+            const labels: Record<FeedProvider, string> = {
+              bybit: "Bybit Feed",
+              binance: "Binance Feed",
+              okx: "OKX Feed",
+              kraken: "Kraken Feed",
+              deriv: "FX/CFD Feed",
+              yahoo: "Market Feed",
+            };
+            const out = { bars, source: labels[provider], feedId: provider };
+            candleCache.set(cacheKey, { data: out, expiresAt: Date.now() + ttlMs });
+            return out;
+          }
+        } catch {}
+      }
+    }
+
+    // Forex, Metals & Indices: Yahoo live institutional futures/FX feed, with fast Kraken FX fallback
+    let bars: CandleBar[] = [];
+    try {
+      bars = await fetchYahooKlines(cleanSym, tf, limit);
+    } catch {}
+
+    if (bars.length < 20 && KRAKEN_FX_PAIR[cleanSym]) {
+      const kBars = await fetchKrakenKlines(cleanSym, tf, limit);
+      if (kBars.length >= 20) {
+        const out = { bars: kBars, source: "Kraken FX Feed", feedId: "kraken" as FeedProvider };
+        candleCache.set(cacheKey, { data: out, expiresAt: Date.now() + ttlMs });
+        return out;
+      }
+    }
+
+    const out = {
+      bars,
+      source: preferredSource === "deriv" ? "FX & Metals Feed" : "FX & CFD Feed",
+      feedId: "yahoo" as FeedProvider,
+    };
+    if (bars.length >= 20) {
+      candleCache.set(cacheKey, { data: out, expiresAt: Date.now() + ttlMs });
+    }
+    return out;
+  })().finally(() => {
+    candleInFlight.delete(cacheKey);
+  });
+
+  candleInFlight.set(cacheKey, work);
+  return work;
 }

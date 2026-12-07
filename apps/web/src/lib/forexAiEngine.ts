@@ -799,11 +799,17 @@ export function evaluateForexAiUniverse(params: {
       const pred = predictForexAiProbabilities(featVec);
       // Hard MTF sanity guard: never fight BOTH 1H AND 1D macro trends simultaneously
       const fightingBothHtf = h1TrendSign * dir < 0 && d1TrendSign * dir < 0;
+      const postNewsEdge =
+        !newsCheck.blocked &&
+        Boolean(newsCheck.postNewsAdvantage?.active) &&
+        h1TrendSign * dir > 0 &&
+        !fightingBothHtf;
+      const effectiveEvFullTp = pred.evFullTp + (postNewsEdge ? 0.04 : 0);
       // Pure institutional Full-TP sniper approval — app-level early capture NEVER biases or lowers model conviction
       const approved =
         !newsCheck.blocked &&
         !fightingBothHtf &&
-        pred.evFullTp >= Math.max(WEIGHTS.thresholds.full_tp_ev_standard, 0.1);
+        effectiveEvFullTp >= Math.max(WEIGHTS.thresholds.full_tp_ev_standard, 0.1);
 
       const rrFull = WEIGHTS.thresholds.rr_full;
       const slPrice = dir > 0 ? last.close - slDist : last.close + slDist;
@@ -815,6 +821,8 @@ export function evaluateForexAiUniverse(params: {
         ? `${newsCheck.reason} · `
         : fightingBothHtf
         ? "Counter-MTF (opposed by 1H & 1D) · "
+        : postNewsEdge && newsCheck.postNewsAdvantage
+        ? `Post-News Catalyst Edge (${newsCheck.postNewsAdvantage.catalystCurrency} +${newsCheck.postNewsAdvantage.minutesSince}m) · `
         : "";
 
       const sig: ForexAiSignal = {

@@ -1,4 +1,4 @@
-import { CandleBar } from "./markets";
+import { CandleBar, getMarket } from "./markets";
 
 export interface MicrostructureCheckResult {
   passed: boolean;
@@ -13,32 +13,45 @@ export interface MicrostructureCheckResult {
  */
 export function evaluateMicrostructureShield(
   bars: CandleBar[],
-  side: "BUY" | "SELL"
+  side: "BUY" | "SELL",
+  symbol = "BTCUSDT"
 ): MicrostructureCheckResult {
   if (bars.length < 22) {
     return { passed: true, scorePenalty: 0 };
   }
 
-  const idx = bars.length - 1;
-  const last = bars[idx];
+  const mkt = getMarket(symbol);
+  const isCrypto = mkt.assetClass === "CRYPTO";
+
+  const rawLast = bars[bars.length - 1];
+  // Drop incomplete flat forming Yahoo tick bar if present
+  const workBars =
+    bars.length >= 25 && (rawLast.volume || 0) === 0 && rawLast.high === rawLast.low
+      ? bars.slice(0, -1)
+      : bars;
+
+  const idx = workBars.length - 1;
+  const last = workBars[idx];
   const range = Math.max(1e-9, last.high - last.low);
   const upperWick = last.high - Math.max(last.open, last.close);
   const lowerWick = Math.min(last.open, last.close) - last.low;
 
-  // Compute average volume over prior 20 bars
+  // Compute average volume over prior 20 non-zero bars
   let volSum = 0;
   let volCount = 0;
   for (let k = Math.max(0, idx - 20); k < idx; k++) {
-    if ((bars[k].volume || 0) > 0) {
-      volSum += bars[k].volume || 0;
+    if ((workBars[k].volume || 0) > 0) {
+      volSum += workBars[k].volume || 0;
       volCount++;
     }
   }
+  const refVolBar = (last.volume || 0) > 0 ? last : workBars[idx - 1];
+  const refVol = refVolBar?.volume || 0;
   const avgVol = volCount > 0 ? volSum / volCount : 0;
-  const relVol = avgVol > 0 ? (last.volume || 0) / avgVol : 1.0;
+  const relVol = avgVol > 0 && refVol > 0 ? refVol / avgVol : 1.0;
 
-  // 1. Liquidity vacuum guard (when volume feed is active)
-  if (avgVol > 0 && last.volume != null && relVol < 0.18) {
+  // 1. Liquidity vacuum guard (strictly for 24/7 Crypto orderbooks; session-based CME Futures/FX naturally run 5-15% of NY cash volume during London/Asia)
+  if (isCrypto && avgVol > 0 && refVol > 0 && relVol < 0.12) {
     return {
       passed: false,
       scorePenalty: -18,

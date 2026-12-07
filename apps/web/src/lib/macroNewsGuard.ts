@@ -20,6 +20,15 @@ export interface MacroNewsEvent {
   previous: string;
 }
 
+export interface PostNewsAdvantage {
+  active: boolean;
+  event: MacroNewsEvent;
+  minutesSince: number;
+  catalystCurrency: string;
+  forecastDelta: number | null;
+  reason: string;
+}
+
 export interface MacroNewsCheckResult {
   blocked: boolean;
   preNewsDefense: boolean;
@@ -27,6 +36,7 @@ export interface MacroNewsCheckResult {
   nextEvent: MacroNewsEvent | null;
   minutesToEvent: number | null;
   reason?: string;
+  postNewsAdvantage?: PostNewsAdvantage | null;
 }
 
 export interface MacroNewsSummary {
@@ -197,30 +207,60 @@ export function evaluateMacroNewsForSymbol(
       activeEvent: null,
       nextEvent: null,
       minutesToEvent: null,
+      postNewsAdvantage: null,
     };
   }
 
   const affected = getAffectedCurrenciesForSymbol(symbol);
   const windowMs = safeWindowMins * 60 * 1000;
   const preDefenseMs = Math.max(15, Math.min(safeWindowMins, 30)) * 60 * 1000;
+  const postWindowMaxMs = Math.max(90, safeWindowMins + 60) * 60 * 1000;
 
   let activeEvent: MacroNewsEvent | null = null;
   let activeDeltaMins: number | null = null;
   let preNewsDefense = false;
   let nextEvent: MacroNewsEvent | null = null;
   let nextMins: number | null = null;
+  let recentPostEvent: MacroNewsEvent | null = null;
+  let recentPostMins = Infinity;
+  let mediumClusterCount = 0;
+  let mediumClusterEvent: MacroNewsEvent | null = null;
+
+  const parseMacroNum = (s: string): number | null => {
+    const m = String(s || "").replace(/,/g, "").match(/-?\d+(\.\d+)?/);
+    if (!m) return null;
+    const n = Number(m[0]);
+    return Number.isFinite(n) ? n : null;
+  };
 
   for (const ev of events) {
-    if (ev.impact !== "High") continue;
     if (!affected.has(ev.country)) continue;
 
     const deltaMs = ev.timestampMs - nowMs; // >0 = upcoming, <0 = just happened
     const absDeltaMs = Math.abs(deltaMs);
 
+    // Guard against clustered Medium-Impact macro drops (>=2 simultaneous Medium releases within ±15m)
+    if (ev.impact === "Medium" && absDeltaMs <= 15 * 60 * 1000) {
+      mediumClusterCount++;
+      if (!mediumClusterEvent) mediumClusterEvent = ev;
+      continue;
+    }
+
+    if (ev.impact !== "High") continue;
+
     if (absDeltaMs <= windowMs) {
       if (!activeEvent || absDeltaMs < Math.abs(activeEvent.timestampMs - nowMs)) {
         activeEvent = ev;
         activeDeltaMins = Math.round(deltaMs / 60000);
+      }
+    }
+
+    // Strategic Post-News Advantage Window: right after the High-Impact blackout clears (+windowMins to +90m)
+    if (deltaMs < -windowMs && Math.abs(deltaMs) <= postWindowMaxMs) {
+      const minsSince = Math.round(Math.abs(deltaMs) / 60000);
+      if (minsSince < recentPostMins) {
+        recentPostMins = minsSince;
+        recentPostEvent = ev;
       }
     }
 
@@ -249,6 +289,34 @@ export function evaluateMacroNewsForSymbol(
       nextEvent,
       minutesToEvent: activeDeltaMins,
       reason: `Macro News Blackout (${activeEvent.country} ${activeEvent.title} · ${timingLabel}, ±${safeWindowMins}m shield)`,
+      postNewsAdvantage: null,
+    };
+  }
+
+  if (mediumClusterCount >= 2 && mediumClusterEvent) {
+    return {
+      blocked: true,
+      preNewsDefense: true,
+      activeEvent: mediumClusterEvent,
+      nextEvent,
+      minutesToEvent: Math.round((mediumClusterEvent.timestampMs - nowMs) / 60000),
+      reason: `Macro Cluster Shield (${mediumClusterCount}× ${mediumClusterEvent.country} Medium releases within ±15m)`,
+      postNewsAdvantage: null,
+    };
+  }
+
+  let postNewsAdvantage: PostNewsAdvantage | null = null;
+  if (recentPostEvent) {
+    const fVal = parseMacroNum(recentPostEvent.forecast);
+    const pVal = parseMacroNum(recentPostEvent.previous);
+    const delta = fVal !== null && pVal !== null ? Number((fVal - pVal).toFixed(3)) : null;
+    postNewsAdvantage = {
+      active: true,
+      event: recentPostEvent,
+      minutesSince: recentPostMins,
+      catalystCurrency: recentPostEvent.country,
+      forecastDelta: delta,
+      reason: `Post-News Catalyst Window (${recentPostEvent.country} ${recentPostEvent.title} cleared ${recentPostMins}m ago)`,
     };
   }
 
@@ -258,6 +326,7 @@ export function evaluateMacroNewsForSymbol(
     activeEvent: null,
     nextEvent,
     minutesToEvent: nextMins,
+    postNewsAdvantage,
   };
 }
 

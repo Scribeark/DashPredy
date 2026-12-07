@@ -104,7 +104,7 @@ export function evaluateApexCouncilSync(params: {
   const alpha = evaluateAlpha158(params.symbol, params.side, params.bars, params.htf4hBias);
   const kronos = evaluateKronosSync(params.bars, params.side, params.htf4hBias);
   const outlier = evaluateAdaptiveOutlier(alpha.features24, alpha.atrRatio);
-  const micro = evaluateMicrostructureShield(params.bars, params.side);
+  const micro = evaluateMicrostructureShield(params.bars, params.side, params.symbol);
   const macro = evaluateMacroSentiment(
     params.macroEvents || [],
     params.symbol,
@@ -259,7 +259,7 @@ export function evaluateApexCouncilSync(params: {
 
   const hasHardVeto = weightedScores.some((x) => x.vetoed);
   const verdict: ApexCouncilEvaluation["verdict"] =
-    !hasHardVeto && agreeCount >= minAgree && apexScore >= 70
+    !hasHardVeto && agreeCount >= minAgree && apexScore >= 68
       ? "APPROVED"
       : apexScore >= 58
       ? "WATCHING"

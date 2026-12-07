@@ -117,6 +117,14 @@ export async function POST(req: NextRequest) {
             mtfContext: {
               htf1hBars: tf === "60" ? bars : undefined,
               newsBlockedReason: newsCheck.blocked ? newsCheck.reason : null,
+              newsPostAdvantage: newsCheck.postNewsAdvantage
+                ? {
+                    active: true,
+                    catalystCurrency: newsCheck.postNewsAdvantage.catalystCurrency,
+                    title: newsCheck.postNewsAdvantage.event.title,
+                    minutesSince: newsCheck.postNewsAdvantage.minutesSince,
+                  }
+                : null,
             },
           });
 
@@ -130,7 +138,17 @@ export async function POST(req: NextRequest) {
                   enabledStrategyIds,
                   filterStrategyId,
                   customRules,
-                  mtfContext: { htf1hBars },
+                  mtfContext: {
+                    htf1hBars,
+                    newsPostAdvantage: newsCheck.postNewsAdvantage
+                      ? {
+                          active: true,
+                          catalystCurrency: newsCheck.postNewsAdvantage.catalystCurrency,
+                          title: newsCheck.postNewsAdvantage.event.title,
+                          minutesSince: newsCheck.postNewsAdvantage.minutesSince,
+                        }
+                      : null,
+                  },
                 });
               }
             } catch {}

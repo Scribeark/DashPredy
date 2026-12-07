@@ -784,6 +784,12 @@ export interface MultiTimeframeContext {
   htf1hBars?: CandleBar[];
   htf4hBars?: CandleBar[];
   newsBlockedReason?: string | null;
+  newsPostAdvantage?: {
+    active: boolean;
+    catalystCurrency: string;
+    title: string;
+    minutesSince: number;
+  } | null;
 }
 
 /**
@@ -1018,10 +1024,21 @@ export function analyzeMarketWithStrategies(
       htf4hBias !== "NEUTRAL"
         ? `1H ${htfBias} · 4H ${htf4hBias}, ADX ${adx14.toFixed(0)}`
         : `1H ${htfBias}, ADX ${adx14.toFixed(0)}`;
+    let postNewsNote = "";
+    const postNews = options.mtfContext?.newsPostAdvantage;
+    if (postNews?.active) {
+      if ((isTrendOrBreakout || best.id === "smc_sweep") && (h1Aligned || h4Aligned) && adx14 >= 18) {
+        rawScore += 6;
+        postNewsNote = ` · Post-News Catalyst Edge (${postNews.catalystCurrency} +${postNews.minutesSince}m)`;
+      } else if (isMeanReversion && !h1Aligned && !h4Aligned) {
+        rawScore -= 10;
+        postNewsNote = ` · Anti-fade guard (${postNews.catalystCurrency} post-news momentum)`;
+      }
+    }
     reason =
       orthogonalCount > 0
-        ? `${best.reason} (+${orthogonalCount} orthogonal · ${mtfTag})${srWarning}`
-        : `${best.reason} (${mtfTag})${srWarning}`;
+        ? `${best.reason} (+${orthogonalCount} orthogonal · ${mtfTag})${srWarning}${postNewsNote}`
+        : `${best.reason} (${mtfTag})${srWarning}${postNewsNote}`;
     if (opposingStrong) reason += " · Conflicting opposing signal detected.";
     if (best.slMult) slMult = best.slMult;
     if (best.rrOverride) rr = best.rrOverride;

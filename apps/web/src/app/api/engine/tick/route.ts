@@ -92,25 +92,28 @@ function getAdminSupabase() {
   return createSupabaseAdmin(url, key, { auth: { persistSession: false } });
 }
 
-function getExpectedCronSecret(): string {
-  const explicit = (process.env.ENGINE_CRON_SECRET || process.env.CRON_SECRET || "").trim();
-  if (explicit) return explicit;
-  const seed = (
-    process.env.BYBIT_DEMO_API_SECRET ||
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    ""
-  ).trim();
-  if (!seed) return "";
-  return crypto.createHash("sha256").update(`dashpredy-cloud-cron-v1:${seed}`).digest("hex");
+function getAllowedCronSecrets(): string[] {
+  const out: string[] = [];
+  for (const raw of [process.env.ENGINE_CRON_SECRET, process.env.CRON_SECRET]) {
+    const clean = (raw || "").trim();
+    if (clean) out.push(clean);
+  }
+  for (const seedRaw of [process.env.BYBIT_DEMO_API_SECRET, process.env.SUPABASE_SERVICE_ROLE_KEY]) {
+    const seed = (seedRaw || "").trim();
+    if (seed) {
+      out.push(crypto.createHash("sha256").update(`dashpredy-cloud-cron-v1:${seed}`).digest("hex"));
+    }
+  }
+  return out;
 }
 
 function isAuthorizedCron(req: NextRequest): boolean {
-  const secret = getExpectedCronSecret();
-  if (!secret) return false;
+  const secrets = getAllowedCronSecrets();
+  if (!secrets.length) return false;
   const auth = req.headers.get("authorization") || "";
   const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
   const querySecret = req.nextUrl.searchParams.get("secret") || "";
-  return bearer === secret || querySecret === secret;
+  return secrets.includes(bearer) || secrets.includes(querySecret);
 }
 
 interface UserTickReport {
@@ -226,6 +229,9 @@ async function scanUniverseWithMtf(params: {
       newsWindowMins,
       toggles: apexToggles,
     });
+    if (council.verdict !== "APPROVED") {
+      newsBlockedNotes.push(`${sig.symbol} (${sig.setup}): ${council.reason}`);
+    }
     return {
       ...sig,
       apexScore: council.apexScore,
@@ -260,6 +266,14 @@ async function scanUniverseWithMtf(params: {
           mtfContext: {
             htf1hBars: bars, // resamples 4x to genuine 4H EMA structure & 4H swing High/Low
             newsBlockedReason: newsCheck.blocked ? newsCheck.reason : null,
+            newsPostAdvantage: newsCheck.postNewsAdvantage
+              ? {
+                  active: true,
+                  catalystCurrency: newsCheck.postNewsAdvantage.catalystCurrency,
+                  title: newsCheck.postNewsAdvantage.event.title,
+                  minutesSince: newsCheck.postNewsAdvantage.minutesSince,
+                }
+              : null,
           },
         });
         return enrichCandidateWithApexCouncil(sig, bars);
@@ -622,7 +636,7 @@ async function runTickForUser(
             if (iqAutoBeR > 0 && rMultiple >= iqAutoBeR && !alreadyAtBe) {
               bestSl = bePrice;
               slReason = `Auto-BE (+${rMultiple.toFixed(2)}R)`;
-            } else if (posNews.preNewsDefense && p.unrealisedPnl > 0 && rMultiple >= 0.25 && !alreadyAtBe) {
+            } else if (posNews.preNewsDefense && p.unrealisedPnl > 0 && rMultiple >= 0.15 && !alreadyAtBe) {
               bestSl = bePrice;
               slReason = `Pre-News BE Shield (${posNews.activeEvent?.title || posNews.nextEvent?.title || "High-Impact Event"})`;
             }
@@ -1417,7 +1431,7 @@ async function runTickForUser(
       let currentSl = pos.stopLoss;
       const hitNormalBe = autoBeR > 0 && stopDist > 0 && favorable >= stopDist * autoBeR;
       const hitPreNewsBe =
-        bybitPosNews.preNewsDefense && pos.unrealisedPnl > 0 && stopDist > 0 && favorable >= stopDist * 0.25;
+        bybitPosNews.preNewsDefense && pos.unrealisedPnl > 0 && stopDist > 0 && favorable >= stopDist * 0.15;
       if (hitNormalBe || hitPreNewsBe) {
         const targetBe = isLong
           ? pos.entryPrice * (1 + beFeeOffset)

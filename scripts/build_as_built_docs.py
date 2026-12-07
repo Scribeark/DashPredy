@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DashPredy V7.5 As-Built Documentation Suite Generator
+DashPredy V7.6 As-Built Documentation Suite Generator
 
 Generates synchronized Markdown (.md), Microsoft Word (.docx), and Adobe PDF (.pdf)
 deliverables in docs/ covering:
@@ -85,7 +85,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "00_DASHPREDY_MASTER_INDEX",
             "md_name": "README.md",
             "title": "DashPredy Automated Trading and Risk Control: As-Built Master Documentation Index",
-            "subtitle": f"Version 7.5 As-Built Suite | Last Updated: {generated_date}",
+            "subtitle": f"Version 7.6 As-Built Suite | Last Updated: {generated_date}",
             "sections": [
                 (
                     "1. Executive Overview",
@@ -130,7 +130,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "01_AS_BUILT_SYSTEM_ARCHITECTURE",
             "md_name": "01_AS_BUILT_SYSTEM_ARCHITECTURE.md",
             "title": "DashPredy As-Built System Architecture Specification",
-            "subtitle": f"Version 7.5 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
+            "subtitle": f"Version 7.6 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
             "sections": [
                 (
                     "1. Architectural Design Principles",
@@ -203,7 +203,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS",
             "md_name": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS.md",
             "title": "DashPredy As-Built Product Requirements Document (PRD)",
-            "subtitle": f"Version 7.5 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
+            "subtitle": f"Version 7.6 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
             "sections": [
                 (
                     "1. Product Vision and Core Promise",
@@ -219,13 +219,13 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                         "The application navigation provides Overview, Charts, Watchlist & Signals, Trade History, Bots & Strategies, Backtest, Brokers, Community (Admin), and Settings.",
                     ],
                     {
-                        "headers": ["Product Area", "Implemented Capabilities (V7.5)", "Verification Status"],
+                        "headers": ["Product Area", "Implemented Capabilities (V7.6)", "Verification Status"],
                         "rows": [
                             ["Overview Dashboard", "1:1 real-time Account Balance, Available Margin, Total Equity, Floating P&L, Daily Wins, Daily Losses, Daily Net Realized, Daily Growth (%), Daily Drawdown progress bar, Open Positions manager with BE/Close/Modify SL/TP.", "Verified Live"],
                             ["Live WebSocket Stream", "Sub-100ms browser ticker feed across Binance Futures, Binance Spot, Bybit Linear, Kraken V2, and OKX V5 with live tick-rate and latency badge in sidebar.", "Verified Live"],
                             ["Watchlist & Signals", "44-instrument broker-filtered Watchlist scanning 1H+4H MTF structure + 9-Model AI Council badges (e.g., Apex Score and FinRL multiplier) with Size & Trade and Queue actions.", "Verified Live"],
                             ["Bots & Strategies", "4 Execution Desks (Forex AI Alpha, Crypto Perps Momentum, Gold & FX Smart-Money, VWAP Reversion) powered directly by 9 toggleable Open-Source AI Bot Models, 18 Strategy Library playbooks, Bot Open Orders, and Custom Strategy Rule Builder.", "Verified Live"],
-                            ["Macro News Shield", "Top-bar live status pill (CLEAR, UPCOMING, BLACKOUT) plus configurable cooldown window (default 30 mins) blocking new high-impact entries and moving profitable trades to Fee-Safe Breakeven ahead of red-folder events.", "Verified Live"],
+                            ["Macro News Shield", "Top-bar live status pill (CLEAR, UPCOMING, BLACKOUT) plus configurable cooldown window (default 30 mins) blocking High-Impact and Medium-cluster entries, moving profitable trades >=0.15R to Fee-Safe Breakeven pre-news, and applying Post-News Catalyst Advantage (+30m to +90m post-release).", "Verified Live"],
                             ["Trade History", "Authoritative live exchange closed fill synchronization grouped by execution origin (Manual, Trading Bot, AI) without cross-day stale strategy leakage or false Manual Order attribution.", "Verified Live"],
                             ["Brokers & Permissions", "Granular per-broker safety permissions (Read, Manual Trade, Bot Auto-Trade, Auto-Flatten), per-broker Max Lot and Max Risk USD caps, and single-click active broker switching (Demo or Live only).", "Verified Live"],
                             ["24/7 Rapid Cloud Engine", "Unattended GitHub Actions cron running 7 pulses per minute (~7.5-second cadence) for continuous AI scanning and sub-second Peak-Profit Capture / BE protection when the user laptop is closed.", "Verified Live"],
@@ -248,7 +248,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS",
             "md_name": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS.md",
             "title": "DashPredy As-Built Business Requirements Document (BRD)",
-            "subtitle": f"Version 7.5 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
+            "subtitle": f"Version 7.6 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
             "sections": [
                 (
                     "1. Business Objectives",
@@ -289,7 +289,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE",
             "md_name": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE.md",
             "title": "DashPredy As-Built AI Models and Machine Learning Pipeline",
-            "subtitle": f"Version 7.5 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
+            "subtitle": f"Version 7.6 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
             "sections": [
                 (
                     "1. Four-Stage AI Consensus Pipeline",
@@ -333,7 +333,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG",
             "md_name": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG.md",
             "title": "DashPredy As-Built Operations Guide, Security and Release Changelog",
-            "subtitle": f"Version 7.5 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
+            "subtitle": f"Version 7.6 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
             "sections": [
                 (
                     "1. Cloud Deployment Topology and Environment Variables",
@@ -354,13 +354,14 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                     None,
                 ),
                 (
-                    "3. Major As-Built Release Changelog (V6.0 to V7.5)",
+                    "3. Major As-Built Release Changelog (V6.0 to V7.6)",
                     [
-                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.5.",
+                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.6.",
                     ],
                     {
                         "headers": ["Version", "Date", "Summary of Changes"],
                         "rows": [
+                            ["V7.6", generated_date, "Restored active bot trade execution by fixing Yahoo 60d FX timeouts (14d + Kraken FX fallback), fixing Microstructure Shield false 0-volume/session-futures vetoes, calibrating Alpha158/Kronos/DI consensus gates (>=68% with strict VETO lock), and adding Strategic Post-News Catalyst Advantage (+30m to +90m) alongside full pre/during-news avoidance."],
                             ["V7.5", generated_date, "Full-stack speed optimization: removed artificial 420ms/700ms UI waits, enabled 900ms Bybit / 2000ms IQ Option live sync, parallelized IQ Option balance+position sync and Supabase broker resolution, added 2.5s candle feed timeouts, parallelized multi-user cloud ticks, and upgraded 24/7 cloud cron to 7x/min (~7.5s cadence)."],
                             ["V7.4", generated_date, "Complete removal of all internal $100k/PAPER simulated ledgers across backend, frontend UI, and Supabase RPC provisioning; regenerated full .md, .docx, and .pdf as-built documentation suite."],
                             ["V7.3", generated_date, "Implemented multi-key backward-compatible AES decryption in crypto.ts, fail-closed firewalls blocking IQ Option / Bybit simulator fallbacks, live exchange-to-DB balance & stale OPEN reconciliation, toxic-spread & SL-first IQ Option lot sizing, and raised AI Council gate threshold to >= 70% with strict VETO lock."],
@@ -616,7 +617,7 @@ def write_pdf_file(doc_spec: Dict[str, object]) -> Path:
         canvas.saveState()
         canvas.setFont("Times-Roman", 9)
         canvas.setFillColor(colors.black)
-        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.5)")
+        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.6)")
         canvas.drawRightString(LETTER[0] - 0.8 * inch, 0.5 * inch, f"Page {canvas.getPageNumber()}")
         canvas.restoreState()
 

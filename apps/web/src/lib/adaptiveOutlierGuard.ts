@@ -47,13 +47,15 @@ export function evaluateAdaptiveOutlier(
   const diRatio = Number((diValue / Math.max(0.5, diThreshold)).toFixed(3));
   const volCap = Number(STATS.extreme_vol_ratio_cap || 2.6);
 
-  if (diValue > diThreshold) {
+  // Only hard-veto DI > diThreshold when volatility is genuinely elevated (>= 1.25x) OR DI is extreme (> 1.5x threshold = 3.30)
+  // Quiet consolidation (atrRatio < 1.25x, DI 2.2-3.3) is penalized downstream instead of triggering a false black-swan halt.
+  if ((diValue > diThreshold && atrRatio >= 1.25) || diValue > diThreshold * 1.5) {
     return {
       diValue,
       diThreshold,
       diRatio,
       isOutlier: true,
-      reason: `Adaptive Regime Guard VETO: Dissimilarity Index ${diValue.toFixed(2)} exceeds ${diThreshold.toFixed(2)} anomaly threshold`,
+      reason: `Adaptive Regime Guard VETO: Dissimilarity Index ${diValue.toFixed(2)} exceeds anomaly threshold (ATR ${atrRatio.toFixed(2)}x)`,
     };
   }
 
