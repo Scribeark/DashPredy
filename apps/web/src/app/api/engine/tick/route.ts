@@ -213,7 +213,6 @@ async function scanUniverseWithMtf(params: {
   let btcBars: CandleBar[] = [];
   const newsBlockedNotes: string[] = [];
   const bars1hCache = new Map<string, CandleBar[]>();
-  const bars15mCache = new Map<string, CandleBar[]>();
 
   const enrichCandidateWithApexCouncil = (
     sig: NonNullable<ReturnType<typeof analyzeMarketWithStrategies>> | null,
@@ -248,7 +247,7 @@ async function scanUniverseWithMtf(params: {
     };
   };
 
-  // Pass 1 (PRIMARY): Institutional 1H closed candles with 4H macro trend & 4H S/R proximity guard
+  // STRICT 1H + 4H MTF + 9-Model Apex AI Consensus (never drops down to noisy 15m whipsaw candles)
   const primary60 = await Promise.all(
     universe.map(async (sym) => {
       try {
@@ -287,56 +286,12 @@ async function scanUniverseWithMtf(params: {
     .filter((s): s is NonNullable<typeof s> => s !== null)
     .sort((a, b) => b.aiConfidence - a.aiConfidence);
 
-  if (valid60.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL")) {
-    return {
-      signals: valid60,
-      btcBars,
-      tfUsed: "60",
-      newsBlockedNotes,
-      barsBySymbol: Object.fromEntries(bars1hCache.entries()),
-    };
-  }
-
-  // Pass 2 (SECONDARY): Only if 1H has zero A+ setups, evaluate 15m strictly gated by cached 1H + 4H MTF alignment
-  const secondary15 = await Promise.all(
-    universe.map(async (sym) => {
-      try {
-        const newsCheck = evaluateMacroNewsForSymbol(macroEvents, sym, newsWindowMins);
-        const { bars, source } = await fetchBrokerCandles(sym, "15", 130, feedSource);
-        if (sym === "BTCUSDT" && bars.length > 0) btcBars = bars;
-        if (bars.length < 35) return null;
-        bars15mCache.set(sym, bars);
-        if (refPrices) refPrices[sym] = bars[bars.length - 1].close;
-        const sig = analyzeMarketWithStrategies(sym, source, bars, {
-          aiMode: "a_plus",
-          targetRR,
-          enabledStrategyIds,
-          customRules,
-          mtfContext: {
-            htf1hBars: bars1hCache.get(sym),
-            newsBlockedReason: newsCheck.blocked ? newsCheck.reason : null,
-          },
-        });
-        return enrichCandidateWithApexCouncil(sig, bars);
-      } catch {
-        return null;
-      }
-    })
-  );
-
-  const valid15 = secondary15
-    .filter((s): s is NonNullable<typeof s> => s !== null)
-    .sort((a, b) => b.aiConfidence - a.aiConfidence);
-
-  const use15 = valid15.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL");
   return {
-    signals: use15 ? valid15 : valid60,
+    signals: valid60,
     btcBars,
-    tfUsed: use15 ? "15" : "60",
+    tfUsed: "60",
     newsBlockedNotes,
-    barsBySymbol: use15
-      ? Object.fromEntries(bars15mCache.entries())
-      : Object.fromEntries(bars1hCache.entries()),
+    barsBySymbol: Object.fromEntries(bars1hCache.entries()),
   };
 }
 
@@ -915,14 +870,14 @@ async function runTickForUser(
                     symbol: sig.symbol,
                     side: sig.side,
                     status: "OPEN",
-                    origin: "TRADING_BOT",
+                    origin: "AI",
                     strategy_name: sig.engineName,
                     qty: placed.lots || 0.01,
                     entry_price: sig.entryPrice,
                     sl_price: sig.slPrice,
                     tp_price: sig.tpPrice,
-                    ai_confidence: sig.assurancePct,
-                    notes: sig.reason,
+                    ai_confidence: fxCouncil.apexScore,
+                    notes: `${fxCouncil.councilBadge} · ${sig.reason}`,
                   }),
                 ]);
               } else {
@@ -1223,8 +1178,8 @@ async function runTickForUser(
                   entry_price: sig.entry,
                   sl_price: slPrice,
                   tp_price: tpPrice,
-                  risk_pct: iqEquity > 0 ? perTradeRiskUsd / iqEquity : 0.005,
-                  ai_confidence: sig.aiConfidence,
+                  risk_pct: iqEquity > 0 ? scaledIqRiskUsd / iqEquity : 0.005,
+                  ai_confidence: iqCouncil.apexScore,
                   reason: note,
                   status: "executed",
                   execution_venue: "IQ Option",
@@ -1239,13 +1194,13 @@ async function runTickForUser(
                   symbol: sig.symbol,
                   side: sig.side,
                   status: "OPEN",
-                  origin: "TRADING_BOT",
+                  origin: "AI",
                   strategy_name: sig.setup,
                   qty: placed.lots || 0.01,
                   entry_price: sig.entry,
                   sl_price: slPrice,
                   tp_price: tpPrice,
-                  ai_confidence: sig.aiConfidence,
+                  ai_confidence: iqCouncil.apexScore,
                   notes: note,
                 }),
               ]);
@@ -1660,7 +1615,7 @@ async function runTickForUser(
             entryPrice: sig.entry,
             slPrice: slPx,
             tpPrice: tpPx,
-            origin: "TRADING_BOT",
+            origin: "AI",
             strategyName: sig.setup,
             aiConfidence: uniCouncil.apexScore,
             notes: `${uniCouncil.councilBadge} · ${sig.reason}`,
@@ -2014,7 +1969,6 @@ async function runTickForUser(
   for (const n of bybitMtfScan.newsBlockedNotes.slice(0, 4)) {
     report.skipped.push(n);
   }
-  void scanTfUsed;
   if (btcBarsForShield.length === 0) {
     try {
       const { bars } = await fetchBrokerCandles("BTCUSDT", "15", 20, feedSource);
@@ -2353,12 +2307,12 @@ async function runTickForUser(
               symbol: sig.symbol,
               side: sig.side,
               strategy_name: sig.setup,
-              timeframe: "15m",
+              timeframe: scanTfUsed === "60" ? "1h" : "15m",
               entry_price: spec.lastPrice,
               sl_price: Number(slStr),
               tp_price: Number(tpStr),
               risk_pct: equity > 0 ? actualRiskUsd / equity : Number(settings?.default_risk_pct || 0.5) / 100,
-              ai_confidence: sig.aiConfidence,
+              ai_confidence: bybitCouncil.apexScore,
               reason: splitNote,
               status: "executed",
               execution_venue: activeBroker?.label || "BYBIT_DEMO",
@@ -2373,13 +2327,13 @@ async function runTickForUser(
               symbol: sig.symbol,
               side: sig.side,
               status: "OPEN",
-              origin: "TRADING_BOT",
+              origin: "AI",
               strategy_name: sig.setup,
               qty: Number(qty),
               entry_price: spec.lastPrice,
               sl_price: Number(slStr),
               tp_price: Number(tpStr),
-              ai_confidence: sig.aiConfidence,
+              ai_confidence: bybitCouncil.apexScore,
               notes: splitNote,
             }),
           ]);
@@ -2396,7 +2350,7 @@ async function runTickForUser(
         symbol: sig.symbol,
         side: sig.side,
         strategy_name: sig.setup,
-        timeframe: "15m",
+        timeframe: scanTfUsed === "60" ? "1h" : "15m",
         entry_price: sig.entry,
         sl_price: slPrice,
         tp_price: tpPrice,
@@ -2418,225 +2372,6 @@ async function runTickForUser(
   return report;
 }
 
-async function runUnattendedFounderFallback(): Promise<UserTickReport> {
-  const report: UserTickReport = {
-    email: "mabinuoridare@gmail.com",
-    brokerLabel: "Bybit Demo",
-    mode: "auto",
-    scanned: 0,
-    managedPositions: [],
-    capturedProfits: [],
-    executed: [],
-    queued: [],
-    skipped: [],
-  };
-  const apiKey = (process.env.BYBIT_DEMO_API_KEY || "").trim();
-  const apiSecret = (process.env.BYBIT_DEMO_API_SECRET || "").trim();
-  if (!apiKey || !apiSecret) {
-    report.skipped.push("Missing BYBIT_DEMO_API_KEY / SECRET on server.");
-    return report;
-  }
-  const creds: BybitCreds = { apiKey, apiSecret, environment: "DEMO" };
-  const snapshot = await syncBybitAccount(creds);
-  const equity = snapshot.totalEquity > 0 ? snapshot.totalEquity : snapshot.usdtBalance;
-  const openPositions = snapshot.positions || [];
-  const portfolioSplit = DEFAULT_PORTFOLIO_SPLIT_CONFIG;
-  const remainingOpenPositions: MonitoredPosition[] = [];
-  const openSymbols = new Set<string>();
-
-  // 1. 30% Early Peak-Profit Capture + Auto-Breakeven (+1.5R) on all open positions
-  for (const pos of openPositions) {
-    let closedEarly = false;
-    try {
-      if (portfolioSplit.enabled) {
-        const evalRes = evaluatePeakProfitCapture(pos, portfolioSplit, null, 2.5);
-        if (evalRes.shouldCaptureProfit) {
-          const { data: closeData } = await bybitPost(
-            "/v5/order/create",
-            {
-              category: "linear",
-              symbol: pos.symbol,
-              side: pos.side === "BUY" ? "Sell" : "Buy",
-              orderType: "Market",
-              qty: String(pos.size),
-              reduceOnly: true,
-              timeInForce: "IOC",
-            },
-            creds
-          );
-          if (closeData.retCode === 0) {
-            closedEarly = true;
-            report.capturedProfits.push({
-              symbol: pos.symbol,
-              side: pos.side,
-              pnlUsd: pos.unrealisedPnl,
-              peakProgressPct: evalRes.peakProgressPct,
-            });
-            report.managedPositions.push(
-              `${pos.symbol}: captured +$${pos.unrealisedPnl.toFixed(2)} at ${evalRes.peakProgressPct}% of peak TP`
-            );
-          }
-        }
-      }
-      if (closedEarly) continue;
-
-      const isLong = pos.side === "BUY";
-      const stopDist = pos.stopLoss > 0 ? Math.abs(pos.entryPrice - pos.stopLoss) : pos.entryPrice * 0.008;
-      const favorable = isLong ? pos.markPrice - pos.entryPrice : pos.entryPrice - pos.markPrice;
-      if (stopDist > 0 && favorable >= stopDist * 1.5) {
-        const targetBe = isLong ? pos.entryPrice * 1.0008 : pos.entryPrice * 0.9992;
-        const needsBe = pos.stopLoss === 0 || (isLong ? pos.stopLoss < targetBe : pos.stopLoss > targetBe);
-        if (needsBe) {
-          const spec = await getBybitInstrumentSpec(pos.symbol, "DEMO");
-          const slStr = roundPriceToTick(targetBe, spec.tickSize);
-          await bybitPost(
-            "/v5/position/trading-stop",
-            { category: "linear", symbol: pos.symbol, stopLoss: slStr, positionIdx: 0 },
-            creds
-          );
-          report.managedPositions.push(`${pos.symbol}: moved SL to Breakeven (${slStr})`);
-        }
-      }
-    } catch {}
-    if (!closedEarly) {
-      remainingOpenPositions.push(pos);
-      openSymbols.add(pos.symbol.toUpperCase());
-    }
-  }
-
-  // 2. Daily drawdown circuit breaker (today realized + floating P&L) -> STOP all entries
-  const netDailyPnl = (snapshot.dailyRealizedPnl || 0) + snapshot.unrealisedPnl;
-  const dailyLossUsd = netDailyPnl < 0 ? Math.abs(netDailyPnl) : 0;
-  const dailyLossPct = equity > 0 ? (dailyLossUsd / equity) * 100 : 0;
-  report.dailyLossUsd = Number(dailyLossUsd.toFixed(2));
-  report.dailyLossPct = Number(dailyLossPct.toFixed(2));
-  if (dailyLossPct >= 3.5 || dailyLossUsd >= 3500) {
-    report.haltedByDailyDrawdown = true;
-    report.skipped.push(
-      `Daily drawdown limit hit (-$${dailyLossUsd.toFixed(2)} / -${dailyLossPct.toFixed(2)}%). All trading bots stopped.`
-    );
-    return report;
-  }
-
-  // 3. Scan 20 liquid crypto pairs across all default active strategies
-  const enabledStrategies = STRATEGY_CATALOG.filter((s) => s.defaultActive).map((s) => s.id);
-  const scanResults = await Promise.all(
-    CLOUD_SCAN_UNIVERSE.map(async (sym) => {
-      try {
-        const { bars, source } = await fetchBrokerCandles(sym, "15", 130, "bybit");
-        if (bars.length < 35) return null;
-        return analyzeMarketWithStrategies(sym, source, bars, {
-          aiMode: "a_plus",
-          targetRR: 2.5,
-          enabledStrategyIds: enabledStrategies,
-        });
-      } catch {
-        return null;
-      }
-    })
-  );
-  const valid = scanResults
-    .filter((s): s is NonNullable<typeof s> => s !== null)
-    .sort((a, b) => b.aiConfidence - a.aiConfidence);
-  report.scanned = valid.length;
-
-  const candidates = valid.filter(
-    (sig) =>
-      sig.verdict === "APPROVED" &&
-      sig.side !== "NEUTRAL" &&
-      sig.aiConfidence >= 78 &&
-      !openSymbols.has(sig.symbol)
-  );
-
-  const splitPlan = computeSplitBudgetPlan({
-    equity,
-    openPositions: remainingOpenPositions,
-    candidateCount: candidates.length,
-    config: portfolioSplit,
-    maxOpenPositionsSetting: portfolioSplit.maxConcurrentSplits,
-    maxRiskUsdCapPerTrade: 25000,
-  });
-
-  report.portfolioSplit = {
-    enabled: true,
-    totalRiskPct: portfolioSplit.totalRiskPct,
-    earlyProfitCapturePct: portfolioSplit.earlyProfitCapturePct,
-    maxConcurrentSplits: portfolioSplit.maxConcurrentSplits,
-    totalPortfolioRiskUsd: splitPlan.totalPortfolioRiskUsd,
-    existingOpenRiskUsd: splitPlan.existingOpenRiskUsd,
-    remainingRiskUsd: splitPlan.remainingRiskUsd,
-    perTradeRiskUsd: splitPlan.perTradeRiskUsd,
-  };
-
-  if (splitPlan.targetSplitCount <= 0 || splitPlan.perTradeRiskUsd < 5) {
-    report.skipped.push(
-      `Shared ${portfolioSplit.totalRiskPct}% pool active (${remainingOpenPositions.length}/${portfolioSplit.maxConcurrentSplits} slots · $${splitPlan.existingOpenRiskUsd.toFixed(0)}/$${splitPlan.totalPortfolioRiskUsd.toFixed(0)} risk allocated).`
-    );
-    return report;
-  }
-
-  let currentOpen = remainingOpenPositions.length;
-  let remainingSplitUsd = splitPlan.remainingRiskUsd;
-
-  for (const sig of candidates) {
-    if (currentOpen >= portfolioSplit.maxConcurrentSplits) break;
-    if (report.executed.length >= splitPlan.targetSplitCount) break;
-    if (remainingSplitUsd < 5) break;
-    try {
-      const spec = await getBybitInstrumentSpec(sig.symbol, "DEMO");
-      const rawStopDist = Math.max(Math.abs(sig.entry - sig.stopLoss), spec.lastPrice * 0.005);
-      const safeSl = sig.side === "BUY" ? spec.lastPrice - rawStopDist : spec.lastPrice + rawStopDist;
-      const safeTp = sig.side === "BUY" ? spec.lastPrice + rawStopDist * 2.5 : spec.lastPrice - rawStopDist * 2.5;
-      const riskUsd = Math.min(splitPlan.perTradeRiskUsd, remainingSplitUsd);
-      const notionalCapQty = spec.lastPrice > 0 ? (equity * 0.25) / spec.lastPrice : 5;
-      const effectiveQtyCap = spec.lastPrice < 50 ? Math.max(5, notionalCapQty) : 5;
-      const minNotionalQty = spec.lastPrice > 0 ? 10 / spec.lastPrice : spec.minOrderQty;
-      const qty = roundToStep(
-        Math.min(effectiveQtyCap, spec.maxOrderQty, Math.max(spec.minOrderQty, minNotionalQty, riskUsd / rawStopDist)),
-        spec.qtyStep
-      );
-      const slStr = roundPriceToTick(safeSl, spec.tickSize);
-      const tpStr = roundPriceToTick(safeTp, spec.tickSize);
-      const { data } = await bybitPost(
-        "/v5/order/create",
-        {
-          category: "linear",
-          symbol: sig.symbol,
-          side: sig.side === "BUY" ? "Buy" : "Sell",
-          orderType: "Market",
-          qty,
-          timeInForce: "IOC",
-          tpslMode: "Full",
-          stopLoss: slStr,
-          takeProfit: tpStr,
-          slOrderType: "Market",
-          tpOrderType: "Market",
-        },
-        creds
-      );
-      if (data.retCode === 0) {
-        currentOpen++;
-        openSymbols.add(sig.symbol);
-        const actualRiskUsd = Number((Number(qty) * rawStopDist).toFixed(2));
-        remainingSplitUsd = Math.max(0, remainingSplitUsd - actualRiskUsd);
-        report.executed.push({
-          symbol: sig.symbol,
-          side: sig.side,
-          qty,
-          setup: sig.setup,
-          confidence: sig.aiConfidence,
-          riskUsd: actualRiskUsd,
-        });
-      } else {
-        report.skipped.push(`${sig.symbol}: ${data.retMsg}`);
-      }
-    } catch (err) {
-      report.skipped.push(`${sig.symbol}: ${err instanceof Error ? err.message : "err"}`);
-    }
-  }
-  return report;
-}
-
 async function handleTick(req: NextRequest) {
   const started = Date.now();
   const adminSb = getAdminSupabase();
@@ -2649,17 +2384,19 @@ async function handleTick(req: NextRequest) {
     } catch {}
   }
 
-  // Path 1: 24/7 Cloud Cron (runs for all active auto-trading users even when laptops are off)
+  // Path 1: 24/7 Cloud Cron (strictly fail-closed when SUPABASE_SERVICE_ROLE_KEY is absent — never fire unlogged fallback trades)
   if (isAuthorizedCron(req)) {
     if (!adminSb) {
-      const founderReport = await runUnattendedFounderFallback();
       return NextResponse.json({
         ok: true,
-        trigger: "cloud_cron_founder",
+        skipped: true,
+        trigger: "cloud_cron_paused_missing_service_role_key",
         ranAt: new Date().toISOString(),
         latencyMs: Date.now() - started,
-        usersProcessed: 1,
-        reports: [founderReport],
+        message:
+          "24/7 cloud cron paused safely: configure SUPABASE_SERVICE_ROLE_KEY in Vercel environment variables so unattended runs execute your unified user_settings & 9 AI Bot Models.",
+        usersProcessed: 0,
+        reports: [],
       });
     }
     const { data: profiles } = await adminSb

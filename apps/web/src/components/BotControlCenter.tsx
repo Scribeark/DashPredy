@@ -4016,7 +4016,7 @@ export default function BotControlCenter({
                     { value: "builder", label: "Custom Strategy Rules", badge: `${customStrategies.length}` },
                     {
                       value: "council",
-                      label: "AI Council",
+                      label: "AI Bot Models",
                       badge: `${apexRegistry?.models?.length ?? 9}`,
                     },
                   ]}
@@ -4434,12 +4434,66 @@ export default function BotControlCenter({
                     );
                   })()}
 
+                  {/* Unified AI Brain Banner linking all 9 Open-Source AI Models to these Trading Bots */}
+                  {(() => {
+                    const totalApex = apexRegistry?.models?.length ?? 9;
+                    const activeApex = Object.values(apexModelToggles).filter(Boolean).length;
+                    return (
+                      <section className="glass-panel rounded-2xl p-4 sm:p-5 border border-violet-500/25 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h3 className="text-sm font-bold flex items-center gap-2">
+                              <Sparkles className="w-4 h-4 text-violet-500 shrink-0" />
+                              Active AI Brain: {activeApex}/{totalApex} Open-Source AI Bot Models
+                            </h3>
+                            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-violet-500/12 border border-violet-500/30 text-violet-700 dark:text-violet-300">
+                              1H + 4H Consensus Gate
+                            </span>
+                            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-blue-500/12 border border-blue-500/30 text-blue-700 dark:text-sky-300">
+                              All Brokerages Unified
+                            </span>
+                          </div>
+                          <p className="text-xs text-[var(--text-muted)]">
+                            These {totalApex} open-source AI models actively filter, debate, and FinRL-size every trade placed by your 4 execution desks below across every connected brokerage.
+                          </p>
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {(apexRegistry?.models || []).map((m) => {
+                              const on = apexModelToggles[m.id] ?? true;
+                              return (
+                                <span
+                                  key={m.id}
+                                  className={`text-[10px] font-semibold px-2 py-0.5 rounded-md border ${
+                                    on
+                                      ? "bg-emerald-500/10 border-emerald-500/25 text-emerald-700 dark:text-emerald-300"
+                                      : "bg-black/[0.04] dark:bg-white/[0.05] border-[var(--border)] text-[var(--text-subtle)] line-through"
+                                  }`}
+                                >
+                                  {m.displayName.replace("DashPredy ", "")}
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <TactileButton
+                          onClick={() => setBotsTab("council")}
+                          className="shrink-0 h-9 px-3.5 rounded-xl bg-violet-600 hover:bg-violet-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-sm"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          Manage AI Models →
+                        </TactileButton>
+                      </section>
+                    );
+                  })()}
+
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {bots.map((bot) => {
                     const effective =
                       bot.dispatchMode === "inherit"
                         ? settings.bot_submission_mode
                         : bot.dispatchMode;
+                    const activeApexCount = Object.values(apexModelToggles).filter(Boolean).length;
+                    const totalApexCount = apexRegistry?.models?.length ?? 9;
                     return (
                       <motion.div
                         key={bot.id}
@@ -4450,7 +4504,12 @@ export default function BotControlCenter({
                         <div className="space-y-4">
                           <div className="flex items-start justify-between gap-3">
                             <div>
-                              <h3 className="text-sm font-bold">{bot.name}</h3>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="text-sm font-bold">{bot.name}</h3>
+                                <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/12 border border-violet-500/25 text-violet-700 dark:text-violet-300">
+                                  AI Brain · {activeApexCount}/{totalApexCount} Models
+                                </span>
+                              </div>
                               <p className="text-xs text-[var(--text-muted)] mt-1 leading-relaxed">
                                 {bot.subtitle}
                               </p>
@@ -5141,7 +5200,7 @@ export default function BotControlCenter({
                 </div>
               )}
 
-              {/* SUB-TAB D: APEX AI MODEL COUNCIL (9 Unified Models across All Brokerages) */}
+              {/* SUB-TAB D: APEX OPEN-SOURCE AI BOT MODELS (9 Unified Models across All Brokerages) */}
               {botsTab === "council" && (
                 <div className="space-y-5">
                   <section className="glass-panel rounded-2xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
@@ -5149,7 +5208,7 @@ export default function BotControlCenter({
                       <div className="flex flex-wrap items-center gap-2">
                         <h3 className="text-sm font-bold flex items-center gap-2">
                           <Sparkles className="w-4 h-4 text-violet-500" />
-                          DashPredy Apex AI Council ({apexRegistry?.models?.length ?? 9} Models)
+                          DashPredy Open-Source AI Bot Models ({apexRegistry?.models?.length ?? 9})
                         </h3>
                         <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-emerald-500/12 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
                           {Object.values(apexModelToggles).filter(Boolean).length} /{" "}
@@ -5160,7 +5219,7 @@ export default function BotControlCenter({
                         </span>
                       </div>
                       <p className="text-xs text-[var(--text-muted)] max-w-3xl">
-                        4-stage consensus pipeline (Market Hygiene → Alpha Ensemble → Multi-Agent Risk Desk → FinRL Policy Sizer) governing all connected brokerages from your single unified account.
+                        4-stage open-source AI brain (Market Hygiene → Alpha Ensemble → Multi-Agent Risk Desk → FinRL Policy Sizer) powering every Trading Bot across all connected brokerages from your single unified account.
                       </p>
                     </div>
                   </section>
@@ -5187,23 +5246,21 @@ export default function BotControlCenter({
                             }`}
                           >
                             <div className="space-y-2.5">
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <h4 className="text-sm font-bold text-[var(--text-primary)] truncate">
-                                    {m.displayName}
-                                  </h4>
-                                  <p className="text-[11px] text-[var(--text-subtle)] truncate">
-                                    {m.attribution}
-                                  </p>
-                                </div>
-                                <span className="shrink-0 text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[var(--text-muted)]">
-                                  {m.license}
-                                </span>
+                              <div className="min-w-0">
+                                <h4 className="text-sm font-bold text-[var(--text-primary)] leading-snug">
+                                  {m.displayName}
+                                </h4>
+                                <p className="text-[11px] text-[var(--text-subtle)] mt-0.5">
+                                  {m.attribution}
+                                </p>
                               </div>
 
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-violet-500/12 text-violet-700 dark:text-violet-300 border border-violet-500/25">
                                   {m.stage}
+                                </span>
+                                <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-black/[0.05] dark:bg-white/[0.08] text-[var(--text-muted)]">
+                                  {m.license}
                                 </span>
                                 {hasOosAuc && (
                                   <span className="text-[10px] font-mono font-semibold px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">

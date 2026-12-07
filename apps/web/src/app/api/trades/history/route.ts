@@ -176,7 +176,7 @@ export async function GET() {
         const targetMs = new Date(openedAtIso).getTime();
         if (Number.isFinite(targetMs)) {
           let bestRow: (typeof historyRows)[number] | null = null;
-          let bestDiff = 180_000; // within 3 minutes
+          let bestDiff = 600_000; // within 10 minutes
           for (const h of historyRows) {
             if (String(h.symbol || "").toUpperCase() !== sym) continue;
             const hSide = String(h.side || "BUY").toUpperCase() === "SELL" ? "SELL" : "BUY";
@@ -198,6 +198,7 @@ export async function GET() {
               openedAt: bestRow.opened_at || bestRow.created_at,
             };
           }
+          return undefined;
         }
       }
       return originBySymbol.get(sym);
@@ -230,7 +231,7 @@ export async function GET() {
             side: p.side,
             status: "OPEN",
             origin: meta?.origin || "MANUAL",
-            strategyName: meta?.strategy || "Manual Order",
+            strategyName: meta?.strategy || "External / Unlogged Broker Order",
             brokerLabel: resolved.accountLabel || "Bybit Demo",
             brokerType: "BYBIT",
             qty: p.size,
@@ -253,13 +254,13 @@ export async function GET() {
           // Note: Bybit closed-pnl `side` is the closing side ('Sell' closed a BUY, 'Buy' closed a SELL)
           const closeSide = String(c.side || "").toLowerCase();
           const openedSide: "BUY" | "SELL" = closeSide === "buy" ? "SELL" : "BUY";
-          const meta = (orderId && originByOrderId.get(orderId)) || originBySymbol.get(sym);
           const openedAt = c.createdTime
             ? new Date(Number(c.createdTime)).toISOString()
             : new Date().toISOString();
           const closedAt = c.updatedTime
             ? new Date(Number(c.updatedTime)).toISOString()
             : openedAt;
+          const meta = findDbMeta(orderId, sym, openedSide, openedAt);
           const key = `CLOSED:BYBIT:${orderId || `${sym}:${closedAt}`}`;
           seenKeys.add(key);
           items.push({
@@ -268,7 +269,7 @@ export async function GET() {
             side: openedSide,
             status: "CLOSED",
             origin: meta?.origin || "MANUAL",
-            strategyName: meta?.strategy || "Manual Order",
+            strategyName: meta?.strategy || "External / Unlogged Broker Order",
             brokerLabel: resolved.accountLabel || "Bybit Demo",
             brokerType: "BYBIT",
             qty: Number(c.qty || c.closedSize || 0),
