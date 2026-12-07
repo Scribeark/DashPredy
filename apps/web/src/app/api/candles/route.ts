@@ -23,13 +23,20 @@ export async function GET(req: NextRequest) {
 
   try {
     const result = await fetchBrokerCandles(symbol, tf, limit, source);
-    return NextResponse.json({
-      ok: true,
-      symbol,
-      source: result.source,
-      feedId: result.feedId,
-      bars: result.bars,
-    });
+    return NextResponse.json(
+      {
+        ok: true,
+        symbol,
+        source: result.source,
+        feedId: result.feedId,
+        bars: result.bars,
+      },
+      {
+        headers: {
+          "Cache-Control": "public, s-maxage=2, stale-while-revalidate=6",
+        },
+      }
+    );
   } catch (err) {
     return NextResponse.json(
       { ok: false, error: err instanceof Error ? err.message : "Candle fetch failed" },

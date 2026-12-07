@@ -48,6 +48,7 @@ import {
 } from "@/lib/forexAiEngine";
 import {
   evaluateMacroNewsForSymbol,
+  getCachedMacroCalendarEvents,
   getMacroCalendarEvents,
   MacroNewsEvent,
 } from "@/lib/macroNewsGuard";
@@ -320,7 +321,7 @@ async function runTickForUser(
     skipped: [],
   };
 
-  // 1. Load user_settings, active broker, watchlist, custom rules, recent approvals, open trade_history, & macro calendar concurrently
+  // 1. Load user_settings, active broker, open trade_history (and scan-only tables + macro calendar when scanning)
   const [
     { data: settings },
     { data: brokerRows },
@@ -337,23 +338,31 @@ async function runTickForUser(
       .eq("user_id", userId)
       .eq("is_active", true)
       .limit(1),
-    adminSb.from("watchlist_items").select("*").eq("user_id", userId),
-    adminSb
-      .from("custom_strategies")
-      .select("id,name,timeframe,symbols,dispatch_mode,is_active,rule_spec")
-      .eq("user_id", userId)
-      .eq("is_active", true),
-    adminSb
-      .from("trade_approvals")
-      .select("symbol,status,created_at")
-      .eq("user_id", userId)
-      .gte("created_at", new Date(Date.now() - 35 * 60 * 1000).toISOString()),
+    options.manageOnly
+      ? Promise.resolve({ data: [] as Array<{ symbol: string; routing_mode: string; custom_sl_price?: number; custom_tp_price?: number }> })
+      : adminSb.from("watchlist_items").select("*").eq("user_id", userId),
+    options.manageOnly
+      ? Promise.resolve({ data: [] as CustomRuleInput[] })
+      : adminSb
+          .from("custom_strategies")
+          .select("id,name,timeframe,symbols,dispatch_mode,is_active,rule_spec")
+          .eq("user_id", userId)
+          .eq("is_active", true),
+    options.manageOnly
+      ? Promise.resolve({ data: [] as Array<{ symbol: string; status: string; created_at: string }> })
+      : adminSb
+          .from("trade_approvals")
+          .select("symbol,status,created_at")
+          .eq("user_id", userId)
+          .gte("created_at", new Date(Date.now() - 35 * 60 * 1000).toISOString()),
     adminSb
       .from("trade_history")
       .select("symbol,tp_price,sl_price")
       .eq("user_id", userId)
       .eq("status", "OPEN"),
-    getMacroCalendarEvents(),
+    options.manageOnly
+      ? Promise.resolve({ events: getCachedMacroCalendarEvents() })
+      : getMacroCalendarEvents(),
   ]);
 
   const activeBroker = brokerRows?.[0] || null;
@@ -515,7 +524,21 @@ async function runTickForUser(
   // If IQ Option is the active broker, enforce IQ Option's own daily drawdown & monitor 30% peak profit capture
   if (!creds && iqToken) {
     try {
-      const iqSnap = await syncIqOptionAccount(iqToken, iqEnv);
+      const symMapObj =
+        activeBroker?.symbol_map && typeof activeBroker.symbol_map === "object"
+          ? (activeBroker.symbol_map as Record<string, unknown>)
+          : null;
+      const hintBalanceId = Number(symMapObj?._iqBalanceId || 0) || undefined;
+      const iqSnap = await syncIqOptionAccount(iqToken, iqEnv, hintBalanceId);
+      if (iqSnap.balanceId && iqSnap.balanceId !== hintBalanceId && activeBroker?.id) {
+        const nextSymMap = { ...(symMapObj || {}), _iqBalanceId: iqSnap.balanceId };
+        activeBroker.symbol_map = nextSymMap;
+        await adminSb
+          .from("broker_accounts")
+          .update({ symbol_map: nextSymMap })
+          .eq("id", activeBroker.id)
+          .eq("user_id", userId);
+      }
       await reconcileBrokerBalanceAndOpenRows({
         accountId: activeBroker?.id,
         walletBalance: iqSnap.walletBalance,

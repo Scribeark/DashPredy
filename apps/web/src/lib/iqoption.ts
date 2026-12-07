@@ -79,7 +79,7 @@ async function initMcpSession(
     const initRes = await fetch(url, {
       method: "POST",
       headers: baseHeaders,
-      signal: AbortSignal.timeout(4500),
+      signal: AbortSignal.timeout(2200),
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -100,7 +100,7 @@ async function initMcpSession(
     await fetch(url, {
       method: "POST",
       headers: sessionHeaders,
-      signal: AbortSignal.timeout(1500),
+      signal: AbortSignal.timeout(1000),
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
       cache: "no-store",
     }).catch(() => {});
@@ -149,7 +149,7 @@ export async function callIqOptionMcpTool(
     ...(sid ? { "Mcp-Session-Id": sid } : {}),
   };
 
-  const timeoutMs = IQ_MUTATING_TOOLS.has(toolName) ? 8000 : 4500;
+  const timeoutMs = IQ_MUTATING_TOOLS.has(toolName) ? 8000 : 2200;
   const callRes = await fetch(url, {
     method: "POST",
     headers: sessionHeaders,
@@ -474,7 +474,8 @@ function iqCacheKey(token: string, env: "DEMO" | "LIVE"): string {
 
 async function syncIqOptionAccountFresh(
   token: string,
-  env: "DEMO" | "LIVE"
+  env: "DEMO" | "LIVE",
+  hintBalanceId?: number
 ): Promise<IqSyncSnapshot> {
   const t0 = Date.now();
   const baseKey = iqCacheKey(token, env);
@@ -482,6 +483,8 @@ async function syncIqOptionAccountFresh(
   const knownBalanceId =
     cachedBalEntry && cachedBalEntry.expiresAt > Date.now()
       ? cachedBalEntry.balanceId
+      : hintBalanceId && Number.isFinite(hintBalanceId) && hintBalanceId > 0
+      ? hintBalanceId
       : undefined;
 
   const marginGateways: IqOptionGatewayKey[] = [
@@ -489,6 +492,12 @@ async function syncIqOptionAccountFresh(
     "marginal-crypto",
     "marginal-cfd",
   ];
+
+  // Pre-warm remaining MCP sessions concurrently when cold so handshakes overlap
+  if (!knownBalanceId) {
+    void initMcpSession("marginal-forex", token).catch(() => {});
+    void initMcpSession("marginal-crypto", token).catch(() => {});
+  }
 
   const fetchBalances = async (): Promise<Record<string, unknown>> => {
     try {
@@ -595,7 +604,8 @@ async function syncIqOptionAccountFresh(
 
 export async function syncIqOptionAccount(
   token: string,
-  env: "DEMO" | "LIVE" = "DEMO"
+  env: "DEMO" | "LIVE" = "DEMO",
+  hintBalanceId?: number
 ): Promise<IqSyncSnapshot> {
   const key = iqCacheKey(token, env);
   const now = Date.now();
@@ -606,7 +616,7 @@ export async function syncIqOptionAccount(
   const existing = iqSyncInFlight.get(key);
   if (existing) return existing;
 
-  const p = syncIqOptionAccountFresh(token, env)
+  const p = syncIqOptionAccountFresh(token, env, hintBalanceId)
     .then((snap) => {
       // 2.4s hot cache guarantees <= 25 req/min on IQ Option's 60 req/min per-gateway limit
       iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 2400 });

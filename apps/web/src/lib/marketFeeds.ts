@@ -82,7 +82,7 @@ async function fetchBybitKlines(symbol: string, tf: string, limit: number): Prom
   const url = `https://api.bybit.com/v5/market/kline?category=linear&symbol=${encodeURIComponent(
     symbol
   )}&interval=${cfg.bybit}&limit=${limit}`;
-  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(2500) });
+  const res = await fetch(url, { cache: "no-store", signal: AbortSignal.timeout(1800) });
   if (!res.ok) return [];
   const json = await res.json();
   const list: string[][] = json?.result?.list || [];

@@ -50,9 +50,11 @@ export interface MacroNewsSummary {
 
 const FEED_URL = "https://nfs.faireconomy.media/ff_calendar_thisweek.json";
 const CACHE_TTL_MS = 15 * 60 * 1000; // 15 minutes
+const FAILURE_BACKOFF_MS = 3 * 60 * 1000; // avoid hammering FF on 429/timeout
 
 let cachedEvents: MacroNewsEvent[] = [];
 let cacheFetchedAt = 0;
+let lastAttemptAt = 0;
 let lastSourceOk = false;
 let inflightFetch: Promise<MacroNewsEvent[]> | null = null;
 
@@ -62,6 +64,13 @@ function normalizeImpact(raw: unknown): MacroNewsEvent["impact"] {
   if (s === "medium") return "Medium";
   if (s === "holiday") return "Holiday";
   return "Low";
+}
+
+/**
+ * Synchronous zero-latency snapshot of cached macro events (used by sub-second manageOnly beats).
+ */
+export function getCachedMacroCalendarEvents(): MacroNewsEvent[] {
+  return cachedEvents;
 }
 
 /**
@@ -76,16 +85,20 @@ export async function getMacroCalendarEvents(forceRefresh = false): Promise<{
   if (!forceRefresh && cachedEvents.length > 0 && now - cacheFetchedAt < CACHE_TTL_MS) {
     return { events: cachedEvents, sourceOk: lastSourceOk, fetchedAt: cacheFetchedAt };
   }
+  if (!forceRefresh && !lastSourceOk && lastAttemptAt > 0 && now - lastAttemptAt < FAILURE_BACKOFF_MS) {
+    return { events: cachedEvents, sourceOk: false, fetchedAt: cacheFetchedAt || lastAttemptAt };
+  }
 
   if (inflightFetch) {
     const events = await inflightFetch;
-    return { events, sourceOk: lastSourceOk, fetchedAt: cacheFetchedAt };
+    return { events, sourceOk: lastSourceOk, fetchedAt: cacheFetchedAt || lastAttemptAt };
   }
 
   inflightFetch = (async () => {
+    lastAttemptAt = Date.now();
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
+      const timeout = setTimeout(() => controller.abort(), 1800);
       const res = await fetch(FEED_URL, {
         signal: controller.signal,
         headers: {
