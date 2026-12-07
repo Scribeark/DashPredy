@@ -2138,10 +2138,15 @@ async function handleTick(req: NextRequest) {
   const clientToUse = adminSb || (supabase as unknown as SupabaseClient);
   const report = await runTickForUser(clientToUse, user.id, user.email || "", {
     forceExecuteSplit,
+    manageOnly,
   });
   return NextResponse.json({
     ok: true,
-    trigger: forceExecuteSplit ? "manual_split_execute" : "user_session",
+    trigger: forceExecuteSplit
+      ? "manual_split_execute"
+      : manageOnly
+      ? "user_session_fast_manage"
+      : "user_session",
     ranAt: new Date().toISOString(),
     latencyMs: Date.now() - started,
     report,

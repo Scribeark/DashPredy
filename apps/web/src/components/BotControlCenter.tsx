@@ -915,8 +915,11 @@ export default function BotControlCenter({
     runLiveScan(true, brokerMarkets.slice(0, 20).map((m) => m.symbol));
   }, [activeBrokerKey, brokerMarkets, runLiveScan]);
 
+  const cloudTickInFlightRef = useRef(false);
   const runCloudBotTick = useCallback(
-    async (silent = false, options?: { forceExecuteSplit?: boolean }) => {
+    async (silent = false, options?: { forceExecuteSplit?: boolean; manageOnly?: boolean }) => {
+      if (silent && cloudTickInFlightRef.current) return;
+      cloudTickInFlightRef.current = true;
       setCloudTicking(true);
       try {
         const res = await fetch("/api/engine/tick", {
@@ -924,6 +927,7 @@ export default function BotControlCenter({
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             forceExecuteSplit: Boolean(options?.forceExecuteSplit),
+            manageOnly: Boolean(options?.manageOnly),
           }),
         });
         const data = await res.json();
@@ -985,6 +989,7 @@ export default function BotControlCenter({
       } catch {
         if (!silent) toast.error("Cloud bot cycle failed");
       } finally {
+        cloudTickInFlightRef.current = false;
         setCloudTicking(false);
       }
     },
@@ -1004,8 +1009,8 @@ export default function BotControlCenter({
         await syncBroker(true);
       }
       if (alive) {
-        // 900ms live sync on Bybit/exchanges; 2000ms on IQ Option to stay safely inside its 60 req/min gateway limit
-        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 2000 : 900;
+        // 900ms live sync on Bybit/exchanges; 2500ms on IQ Option to prevent MCP gateway congestion
+        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 2500 : 900;
         timer = setTimeout(loop, cadenceMs);
       }
     };
@@ -1035,12 +1040,17 @@ export default function BotControlCenter({
       brokerOnline &&
       ((settings.bot_submission_mode === "auto" && !shieldLocked) || hasOpenPositions);
     if (!shouldHeartbeat) return;
-    const intervalMs = hasOpenPositions ? 12000 : 30000;
+    const isIq = activeBrokerType === "IQ_OPTION";
+    const intervalMs = hasOpenPositions ? (isIq ? 20000 : 12000) : isIq ? 45000 : 30000;
+    let beatCount = 0;
     const id = setInterval(() => {
-      runCloudBotTick(true);
+      beatCount++;
+      // When positions are open, run fast manageOnly protection on most beats and full 23-pair scan every 3rd beat
+      const runManageOnly = hasOpenPositions && beatCount % 3 !== 0;
+      runCloudBotTick(true, { manageOnly: runManageOnly });
     }, intervalMs);
     return () => clearInterval(id);
-  }, [settings.bot_submission_mode, brokerOnline, shieldLocked, hasOpenPositions, runCloudBotTick]);
+  }, [settings.bot_submission_mode, brokerOnline, shieldLocked, hasOpenPositions, activeBrokerType, runCloudBotTick]);
 
   // Instant Real-Time Browser Peak-Profit Auto-Capture Engine (sub-100ms reaction to live 60fps ticks, across EVERY broker)
   const autoCaptureInFlightRef = useRef<Set<string>>(new Set());

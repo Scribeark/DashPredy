@@ -52,8 +52,9 @@ function extractResultData(result?: McpCallResult): Record<string, unknown> {
   return {};
 }
 
-// Stateful MCP session pool (10m TTL per token+gateway) to avoid 3x handshake overhead
+// Stateful MCP session pool (10m TTL per token+gateway) + single-flight init to avoid 3x handshake congestion
 const mcpSessionPool = new Map<string, { sid: string; expiresAt: number }>();
+const mcpInitInFlight = new Map<string, Promise<string | null>>();
 
 function sessionKey(gateway: IqOptionGatewayKey, token: string): string {
   const clean = token.trim();
@@ -64,47 +65,67 @@ async function initMcpSession(
   gateway: IqOptionGatewayKey,
   token: string
 ): Promise<string | null> {
-  const url = IQ_OPTION_MCP_ENDPOINTS[gateway];
-  const baseHeaders: Record<string, string> = {
-    Authorization: `Bearer ${token.trim()}`,
-    "Content-Type": "application/json",
-    Accept: "application/json, text/event-stream",
-  };
-  const initRes = await fetch(url, {
-    method: "POST",
-    headers: baseHeaders,
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "initialize",
-      params: {
-        protocolVersion: "2024-11-05",
-        capabilities: {},
-        clientInfo: { name: "dashpredy", version: "1.0.0" },
-      },
-    }),
-    cache: "no-store",
-  });
-  if (!initRes.ok) {
-    throw new Error(`IQ Option MCP (${gateway}) auth error: HTTP ${initRes.status}`);
-  }
-  const sid = initRes.headers.get("mcp-session-id");
-  const sessionHeaders = sid ? { ...baseHeaders, "Mcp-Session-Id": sid } : baseHeaders;
-  await fetch(url, {
-    method: "POST",
-    headers: sessionHeaders,
-    body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
-    cache: "no-store",
-  }).catch(() => {});
+  const key = sessionKey(gateway, token);
+  const existingInit = mcpInitInFlight.get(key);
+  if (existingInit) return existingInit;
 
-  if (sid) {
-    mcpSessionPool.set(sessionKey(gateway, token), {
-      sid,
-      expiresAt: Date.now() + 10 * 60 * 1000,
+  const work = (async () => {
+    const url = IQ_OPTION_MCP_ENDPOINTS[gateway];
+    const baseHeaders: Record<string, string> = {
+      Authorization: `Bearer ${token.trim()}`,
+      "Content-Type": "application/json",
+      Accept: "application/json, text/event-stream",
+    };
+    const initRes = await fetch(url, {
+      method: "POST",
+      headers: baseHeaders,
+      signal: AbortSignal.timeout(4500),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "dashpredy", version: "1.0.0" },
+        },
+      }),
+      cache: "no-store",
     });
-  }
-  return sid;
+    if (!initRes.ok) {
+      throw new Error(`IQ Option MCP (${gateway}) auth error: HTTP ${initRes.status}`);
+    }
+    const sid = initRes.headers.get("mcp-session-id");
+    const sessionHeaders = sid ? { ...baseHeaders, "Mcp-Session-Id": sid } : baseHeaders;
+    await fetch(url, {
+      method: "POST",
+      headers: sessionHeaders,
+      signal: AbortSignal.timeout(3000),
+      body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
+      cache: "no-store",
+    }).catch(() => {});
+
+    if (sid) {
+      mcpSessionPool.set(key, {
+        sid,
+        expiresAt: Date.now() + 10 * 60 * 1000,
+      });
+    }
+    return sid;
+  })().finally(() => {
+    mcpInitInFlight.delete(key);
+  });
+
+  mcpInitInFlight.set(key, work);
+  return work;
 }
+
+const IQ_MUTATING_TOOLS = new Set([
+  "place_market_order",
+  "close_position",
+  "change_position_stop_loss",
+  "change_position_take_profit",
+]);
 
 export async function callIqOptionMcpTool(
   gateway: IqOptionGatewayKey,
@@ -128,9 +149,11 @@ export async function callIqOptionMcpTool(
     ...(sid ? { "Mcp-Session-Id": sid } : {}),
   };
 
+  const timeoutMs = IQ_MUTATING_TOOLS.has(toolName) ? 8000 : 4500;
   const callRes = await fetch(url, {
     method: "POST",
     headers: sessionHeaders,
+    signal: AbortSignal.timeout(timeoutMs),
     body: JSON.stringify({
       jsonrpc: "2.0",
       id: Date.now() % 1000000,
@@ -581,8 +604,8 @@ export async function syncIqOptionAccount(
 
   const p = syncIqOptionAccountFresh(token, env)
     .then((snap) => {
-      // 2.2s hot cache guarantees <= 54 req/min on IQ Option's 60 req/min per-gateway limit
-      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 2200 });
+      // 2.4s hot cache guarantees <= 25 req/min on IQ Option's 60 req/min per-gateway limit
+      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 2400 });
       return snap;
     })
     .catch((err) => {
