@@ -1028,8 +1028,8 @@ export default function BotControlCenter({
         await syncBroker(true);
       }
       if (alive) {
-        // 900ms live sync on Bybit/exchanges; 2500ms on IQ Option to prevent MCP gateway congestion
-        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 2500 : 900;
+        // 900ms live sync on Bybit/exchanges; 3500ms on IQ Option to prevent 60 req/min gateway rate-limits
+        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 3500 : 900;
         timer = setTimeout(loop, cadenceMs);
       }
     };

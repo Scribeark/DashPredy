@@ -178,11 +178,13 @@ export async function callIqOptionMcpTool(
   const result = parsed.result as McpCallResult | undefined;
   if (parsed.error) {
     const errObj = parsed.error as { message?: string };
-    if (allowRetry && toolName !== "place_market_order") {
+    const errMsg = String(errObj.message || "");
+    const isRateLimited = /rate.?limit|too many|429/i.test(errMsg);
+    if (!isRateLimited && allowRetry && toolName !== "place_market_order") {
       mcpSessionPool.delete(key);
       return callIqOptionMcpTool(gateway, token, toolName, args, false);
     }
-    throw new Error(errObj.message || `IQ Option MCP error on ${toolName}`);
+    throw new Error(errMsg || `IQ Option MCP error on ${toolName}`);
   }
   if (result?.isError) {
     const errData = extractResultData(result);
@@ -464,6 +466,7 @@ const iqSyncCache = new Map<string, { data: IqSyncSnapshot; expiresAt: number }>
 const iqSyncInFlight = new Map<string, Promise<IqSyncSnapshot>>();
 const iqGatewayPosCache = new Map<string, IqOptionPosition[]>();
 const iqBalanceIdCache = new Map<string, { balanceId: number; expiresAt: number }>();
+const iqRateLimitUntil = new Map<string, number>();
 const iqClosedCache = new Map<string, { data: IqOptionClosedTrade[]; expiresAt: number }>();
 const iqClosedInFlight = new Map<string, Promise<IqOptionClosedTrade[]>>();
 
@@ -613,16 +616,25 @@ export async function syncIqOptionAccount(
   if (cached && cached.expiresAt > now) {
     return cached.data;
   }
+  const rateCoolUntil = iqRateLimitUntil.get(key) || 0;
+  if (rateCoolUntil > now && cached && cached.expiresAt + 65_000 > now) {
+    return cached.data;
+  }
   const existing = iqSyncInFlight.get(key);
   if (existing) return existing;
 
   const p = syncIqOptionAccountFresh(token, env, hintBalanceId)
     .then((snap) => {
-      // 2.4s hot cache guarantees <= 25 req/min on IQ Option's 60 req/min per-gateway limit
-      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 2400 });
+      // 3.5s hot cache + 3.5s client cadence keeps total load well inside IQ Option's 60 req/min limit
+      iqRateLimitUntil.delete(key);
+      iqSyncCache.set(key, { data: snap, expiresAt: Date.now() + 3500 });
       return snap;
     })
     .catch((err) => {
+      const msg = err instanceof Error ? err.message : "";
+      if (/rate.?limit|too many|429/i.test(msg)) {
+        iqRateLimitUntil.set(key, Date.now() + 12_000);
+      }
       // Serve last valid snapshot for up to 65s if IQ Option temporarily rate-limits
       if (cached && cached.expiresAt + 65_000 > Date.now()) {
         return cached.data;
