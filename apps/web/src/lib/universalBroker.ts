@@ -226,6 +226,7 @@ async function trySyncBinance(
     const acctQs = `timestamp=${ts}&recvWindow=5000`;
     const acctRes = await fetch(`${base}/fapi/v2/account?${acctQs}&signature=${sign(acctQs)}`, {
       headers: { "X-MBX-APIKEY": apiKey },
+      signal: AbortSignal.timeout(5000),
       cache: "no-store",
     });
     if (!acctRes.ok) return null;
@@ -240,6 +241,7 @@ async function trySyncBinance(
     const incQs = `incomeType=REALIZED_PNL&startTime=${startMs}&limit=200&timestamp=${Date.now()}`;
     const incRes = await fetch(`${base}/fapi/v1/income?${incQs}&signature=${sign(incQs)}`, {
       headers: { "X-MBX-APIKEY": apiKey },
+      signal: AbortSignal.timeout(5000),
       cache: "no-store",
     }).catch(() => null);
     const incRows = incRes && incRes.ok ? await incRes.json() : [];
@@ -344,7 +346,11 @@ async function trySyncOkx(
         "OK-ACCESS-PASSPHRASE": passphrase,
       };
       if (env !== "LIVE") headers["x-simulated-trading"] = "1";
-      const r = await fetch(`https://www.okx.com${path}`, { headers, cache: "no-store" });
+      const r = await fetch(`https://www.okx.com${path}`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+        cache: "no-store",
+      });
       if (!r.ok) return null;
       return r.json();
     };
@@ -446,15 +452,27 @@ async function trySyncOanda(
         ? "https://api-fxtrade.oanda.com"
         : "https://api-fxpractice.oanda.com";
     const headers = { Authorization: `Bearer ${token}` };
-    const acctsRes = await fetch(`${base}/v3/accounts`, { headers, cache: "no-store" });
+    const acctsRes = await fetch(`${base}/v3/accounts`, {
+      headers,
+      signal: AbortSignal.timeout(5000),
+      cache: "no-store",
+    });
     if (!acctsRes.ok) return null;
     const acctsJson = await acctsRes.json();
     const acctId = acctsJson?.accounts?.[0]?.id;
     if (!acctId) return null;
 
     const [sumRes, posRes] = await Promise.all([
-      fetch(`${base}/v3/accounts/${acctId}/summary`, { headers, cache: "no-store" }),
-      fetch(`${base}/v3/accounts/${acctId}/openPositions`, { headers, cache: "no-store" }),
+      fetch(`${base}/v3/accounts/${acctId}/summary`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+        cache: "no-store",
+      }),
+      fetch(`${base}/v3/accounts/${acctId}/openPositions`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+        cache: "no-store",
+      }),
     ]);
     if (!sumRes.ok) return null;
     const sum = (await sumRes.json())?.account || {};

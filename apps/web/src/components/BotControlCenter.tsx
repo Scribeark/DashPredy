@@ -91,6 +91,18 @@ import {
 } from "@/components/ui/Controls";
 import GlobalHoverTooltip from "@/components/ui/GlobalHoverTooltip";
 
+function timeoutSignal(ms: number): AbortSignal | undefined {
+  if (typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function") {
+    return AbortSignal.timeout(ms);
+  }
+  if (typeof AbortController !== "undefined") {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  }
+  return undefined;
+}
+
 type NavSection =
   | "overview"
   | "charts"
@@ -670,7 +682,10 @@ export default function BotControlCenter({
     syncInFlightRef.current = true;
     if (!silent) setSyncing(true);
     try {
-      const res = await fetch("/api/bybit/sync", { cache: "no-store" });
+      const res = await fetch("/api/bybit/sync", {
+        cache: "no-store",
+        signal: timeoutSignal(10_000),
+      });
       const data: BrokerSnapshot = await res.json();
       // Preserve last valid broker balance on transient upstream rate-limit/5xx poll errors
       if (res.ok && data.ok !== false) {
@@ -762,13 +777,15 @@ export default function BotControlCenter({
   const loadWorkspaceState = useCallback(async () => {
     try {
       const [setRes, accRes, appRes, stratRes, wlRes, modRes, commRes] = await Promise.all([
-        fetch("/api/settings", { cache: "no-store" }),
-        fetch("/api/accounts", { cache: "no-store" }),
-        fetch("/api/approvals", { cache: "no-store" }),
-        fetch("/api/strategies/compile", { cache: "no-store" }),
-        fetch("/api/watchlist", { cache: "no-store" }),
-        fetch("/api/models", { cache: "no-store" }),
-        isAdmin ? fetch("/api/community", { cache: "no-store" }) : Promise.resolve(null),
+        fetch("/api/settings", { cache: "no-store", signal: timeoutSignal(10_000) }),
+        fetch("/api/accounts", { cache: "no-store", signal: timeoutSignal(10_000) }),
+        fetch("/api/approvals", { cache: "no-store", signal: timeoutSignal(10_000) }),
+        fetch("/api/strategies/compile", { cache: "no-store", signal: timeoutSignal(10_000) }),
+        fetch("/api/watchlist", { cache: "no-store", signal: timeoutSignal(10_000) }),
+        fetch("/api/models", { cache: "no-store", signal: timeoutSignal(10_000) }),
+        isAdmin
+          ? fetch("/api/community", { cache: "no-store", signal: timeoutSignal(10_000) })
+          : Promise.resolve(null),
       ]);
 
       const [setJ, accJ, appJ, stratJ, wlJ, modJ] = await Promise.all([
@@ -868,6 +885,7 @@ export default function BotControlCenter({
         const res = await fetch("/api/ai/scan", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: timeoutSignal(20_000),
           body: JSON.stringify({
             symbols: overrideSymbols || activeScanSymbols,
             timeframe: targetTf,
@@ -925,6 +943,7 @@ export default function BotControlCenter({
         const res = await fetch("/api/engine/tick", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
+          signal: timeoutSignal(options?.manageOnly ? 12_000 : 28_000),
           body: JSON.stringify({
             forceExecuteSplit: Boolean(options?.forceExecuteSplit),
             manageOnly: Boolean(options?.manageOnly),
@@ -1079,6 +1098,7 @@ export default function BotControlCenter({
       fetch("/api/bybit/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: timeoutSignal(12_000),
         body: JSON.stringify({
           symbol: pos.symbol,
           positionId: pos.id,
@@ -1876,6 +1896,7 @@ export default function BotControlCenter({
       const res = await fetch("/api/bybit/breakeven", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: timeoutSignal(15_000),
         body: JSON.stringify({
           symbol: pos.symbol,
           positionId: pos.id,
@@ -1918,6 +1939,7 @@ export default function BotControlCenter({
       const res = await fetch("/api/bybit/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: timeoutSignal(15_000),
         body: JSON.stringify({
           symbol: pos.symbol,
           positionId: pos.id,
@@ -1957,6 +1979,7 @@ export default function BotControlCenter({
       fetch("/api/bybit/close", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: timeoutSignal(15_000),
         body: JSON.stringify({ flattenAll: true }),
       }),
     ]);

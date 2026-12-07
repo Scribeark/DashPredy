@@ -100,7 +100,7 @@ async function initMcpSession(
     await fetch(url, {
       method: "POST",
       headers: sessionHeaders,
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(1500),
       body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }),
       cache: "no-store",
     }).catch(() => {});
@@ -163,10 +163,14 @@ export async function callIqOptionMcpTool(
     cache: "no-store",
   });
 
-  // If cached session expired, re-init once (only for non-mutating tools or before order placement)
-  if (!callRes.ok && allowRetry && toolName !== "place_market_order") {
-    mcpSessionPool.delete(key);
-    return callIqOptionMcpTool(gateway, token, toolName, args, false);
+  // If cached session expired (400/401/403/404), re-init once; never hammer 429 rate-limits or 5xx
+  if (!callRes.ok) {
+    const isSessionError = [400, 401, 403, 404].includes(callRes.status);
+    if (isSessionError && allowRetry && toolName !== "place_market_order") {
+      mcpSessionPool.delete(key);
+      return callIqOptionMcpTool(gateway, token, toolName, args, false);
+    }
+    throw new Error(`IQ Option MCP (${gateway}) HTTP ${callRes.status} on ${toolName}`);
   }
 
   const txt = await callRes.text();

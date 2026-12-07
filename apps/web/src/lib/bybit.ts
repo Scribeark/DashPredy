@@ -55,6 +55,7 @@ export async function bybitGet(
       "X-BAPI-RECV-WINDOW": recvWindow,
       "X-BAPI-SIGN": sig,
     },
+    signal: AbortSignal.timeout(5500),
     cache: "no-store",
   });
   const latencyMs = Date.now() - t0;
@@ -83,6 +84,7 @@ export async function bybitPost(
       "X-BAPI-RECV-WINDOW": recvWindow,
       "X-BAPI-SIGN": sig,
     },
+    signal: AbortSignal.timeout(8000),
     body: bodyStr,
     cache: "no-store",
   });
@@ -110,9 +112,11 @@ export async function getBybitInstrumentSpec(symbol: string, env: BybitEnv = "DE
   const base = getBaseUrl(env);
   const [instRes, tickRes] = await Promise.all([
     fetch(`${base}/v5/market/instruments-info?category=linear&symbol=${clean}`, {
+      signal: AbortSignal.timeout(5000),
       cache: "no-store",
     }).then((r) => r.json()),
     fetch(`${base}/v5/market/tickers?category=linear&symbol=${clean}`, {
+      signal: AbortSignal.timeout(5000),
       cache: "no-store",
     }).then((r) => r.json()),
   ]);
