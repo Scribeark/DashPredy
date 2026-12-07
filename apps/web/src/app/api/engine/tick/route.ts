@@ -529,7 +529,18 @@ async function runTickForUser(
           ? (activeBroker.symbol_map as Record<string, unknown>)
           : null;
       const hintBalanceId = Number(symMapObj?._iqBalanceId || 0) || undefined;
-      const iqSnap = await syncIqOptionAccount(iqToken, iqEnv, hintBalanceId);
+      const hasDbOpen = (openHistoryRows || []).length > 0;
+      const fastBudgetMs = options.manageOnly ? (hasDbOpen ? 1400 : 650) : 1500;
+      const fxPrewarmPromise =
+        !options.manageOnly && (botStates.forex_ai_alpha as { state?: string } | undefined)?.state !== "paused"
+          ? Promise.all(
+              FOREX_AI_PAIRS.map((sym) =>
+                fetchBrokerCandles(sym, "60", 240, "deriv").catch(() => null)
+              )
+            )
+          : null;
+      const iqSnap = await syncIqOptionAccount(iqToken, iqEnv, hintBalanceId, { fastBudgetMs });
+      if (fxPrewarmPromise) await fxPrewarmPromise;
       if (iqSnap.balanceId && iqSnap.balanceId !== hintBalanceId && activeBroker?.id) {
         const nextSymMap = { ...(symMapObj || {}), _iqBalanceId: iqSnap.balanceId };
         activeBroker.symbol_map = nextSymMap;

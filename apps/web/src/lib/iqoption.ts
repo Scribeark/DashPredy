@@ -52,9 +52,18 @@ function extractResultData(result?: McpCallResult): Record<string, unknown> {
   return {};
 }
 
-// Stateful MCP session pool (10m TTL per token+gateway) + single-flight init to avoid 3x handshake congestion
+// Stateful MCP session pool (10m TTL per token+gateway) + single-flight init + gateway health tracker
 const mcpSessionPool = new Map<string, { sid: string; expiresAt: number }>();
 const mcpInitInFlight = new Map<string, Promise<string | null>>();
+const iqGatewaySlowUntil = new Map<IqOptionGatewayKey, number>();
+
+function markGatewaySlow(gateway: IqOptionGatewayKey) {
+  iqGatewaySlowUntil.set(gateway, Date.now() + 45_000);
+}
+
+function markGatewayHealthy(gateway: IqOptionGatewayKey) {
+  iqGatewaySlowUntil.delete(gateway);
+}
 
 function sessionKey(gateway: IqOptionGatewayKey, token: string): string {
   const clean = token.trim();
@@ -63,12 +72,14 @@ function sessionKey(gateway: IqOptionGatewayKey, token: string): string {
 
 async function initMcpSession(
   gateway: IqOptionGatewayKey,
-  token: string
+  token: string,
+  timeoutOverrideMs?: number
 ): Promise<string | null> {
   const key = sessionKey(gateway, token);
   const existingInit = mcpInitInFlight.get(key);
   if (existingInit) return existingInit;
 
+  const initTimeout = timeoutOverrideMs ? Math.min(2200, timeoutOverrideMs) : 2200;
   const work = (async () => {
     const url = IQ_OPTION_MCP_ENDPOINTS[gateway];
     const baseHeaders: Record<string, string> = {
@@ -79,7 +90,7 @@ async function initMcpSession(
     const initRes = await fetch(url, {
       method: "POST",
       headers: baseHeaders,
-      signal: AbortSignal.timeout(2200),
+      signal: AbortSignal.timeout(initTimeout),
       body: JSON.stringify({
         jsonrpc: "2.0",
         id: 1,
@@ -132,7 +143,8 @@ export async function callIqOptionMcpTool(
   token: string,
   toolName: string,
   args: Record<string, unknown> = {},
-  allowRetry = true
+  allowRetry = true,
+  timeoutOverrideMs?: number
 ): Promise<Record<string, unknown>> {
   const url = IQ_OPTION_MCP_ENDPOINTS[gateway];
   const key = sessionKey(gateway, token);
@@ -140,7 +152,7 @@ export async function callIqOptionMcpTool(
   const sid =
     cached && cached.expiresAt > Date.now()
       ? cached.sid
-      : await initMcpSession(gateway, token);
+      : await initMcpSession(gateway, token, timeoutOverrideMs);
 
   const sessionHeaders: Record<string, string> = {
     Authorization: `Bearer ${token.trim()}`,
@@ -149,27 +161,36 @@ export async function callIqOptionMcpTool(
     ...(sid ? { "Mcp-Session-Id": sid } : {}),
   };
 
-  const timeoutMs = IQ_MUTATING_TOOLS.has(toolName) ? 8000 : 2200;
-  const callRes = await fetch(url, {
-    method: "POST",
-    headers: sessionHeaders,
-    signal: AbortSignal.timeout(timeoutMs),
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: Date.now() % 1000000,
-      method: "tools/call",
-      params: { name: toolName, arguments: args },
-    }),
-    cache: "no-store",
-  });
+  const timeoutMs = IQ_MUTATING_TOOLS.has(toolName)
+    ? 8000
+    : timeoutOverrideMs ?? 2200;
+  let callRes: Response;
+  try {
+    callRes = await fetch(url, {
+      method: "POST",
+      headers: sessionHeaders,
+      signal: AbortSignal.timeout(timeoutMs),
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: Date.now() % 1000000,
+        method: "tools/call",
+        params: { name: toolName, arguments: args },
+      }),
+      cache: "no-store",
+    });
+  } catch (err) {
+    markGatewaySlow(gateway);
+    throw err;
+  }
 
   // If cached session expired (400/401/403/404), re-init once; never hammer 429 rate-limits or 5xx
   if (!callRes.ok) {
     const isSessionError = [400, 401, 403, 404].includes(callRes.status);
     if (isSessionError && allowRetry && toolName !== "place_market_order") {
       mcpSessionPool.delete(key);
-      return callIqOptionMcpTool(gateway, token, toolName, args, false);
+      return callIqOptionMcpTool(gateway, token, toolName, args, false, timeoutOverrideMs);
     }
+    if (callRes.status >= 500) markGatewaySlow(gateway);
     throw new Error(`IQ Option MCP (${gateway}) HTTP ${callRes.status} on ${toolName}`);
   }
 
@@ -182,7 +203,7 @@ export async function callIqOptionMcpTool(
     const isRateLimited = /rate.?limit|too many|429/i.test(errMsg);
     if (!isRateLimited && allowRetry && toolName !== "place_market_order") {
       mcpSessionPool.delete(key);
-      return callIqOptionMcpTool(gateway, token, toolName, args, false);
+      return callIqOptionMcpTool(gateway, token, toolName, args, false, timeoutOverrideMs);
     }
     throw new Error(errMsg || `IQ Option MCP error on ${toolName}`);
   }
@@ -192,6 +213,7 @@ export async function callIqOptionMcpTool(
       String(errData.error || errData.message || errData.raw || `IQ Option tool ${toolName} failed`)
     );
   }
+  markGatewayHealthy(gateway);
   return extractResultData(result);
 }
 
@@ -478,39 +500,64 @@ function iqCacheKey(token: string, env: "DEMO" | "LIVE"): string {
 async function syncIqOptionAccountFresh(
   token: string,
   env: "DEMO" | "LIVE",
-  hintBalanceId?: number
+  hintBalanceId?: number,
+  options?: { fastBudgetMs?: number }
 ): Promise<IqSyncSnapshot> {
   const t0 = Date.now();
+  const now = Date.now();
   const baseKey = iqCacheKey(token, env);
   const cachedBalEntry = iqBalanceIdCache.get(baseKey);
   const knownBalanceId =
-    cachedBalEntry && cachedBalEntry.expiresAt > Date.now()
+    cachedBalEntry && cachedBalEntry.expiresAt > now
       ? cachedBalEntry.balanceId
       : hintBalanceId && Number.isFinite(hintBalanceId) && hintBalanceId > 0
       ? hintBalanceId
       : undefined;
 
   const marginGateways: IqOptionGatewayKey[] = [
-    "marginal-forex",
     "marginal-crypto",
     "marginal-cfd",
+    "marginal-forex",
   ];
+  const orderedBalanceGateways = [...marginGateways].sort((a, b) => {
+    const aSlow = (iqGatewaySlowUntil.get(a) || 0) > now ? 1 : 0;
+    const bSlow = (iqGatewaySlowUntil.get(b) || 0) > now ? 1 : 0;
+    return aSlow - bSlow;
+  });
+
+  const gwTimeout = options?.fastBudgetMs ? Math.max(600, options.fastBudgetMs) : 2200;
 
   // Pre-warm remaining MCP sessions concurrently when cold so handshakes overlap
   if (!knownBalanceId) {
-    void initMcpSession("marginal-forex", token).catch(() => {});
-    void initMcpSession("marginal-crypto", token).catch(() => {});
+    for (const gw of orderedBalanceGateways.slice(1)) {
+      void initMcpSession(gw, token, gwTimeout).catch(() => {});
+    }
   }
 
+  // Hedged balance fetch: tries healthiest gateway first, hedges to 2nd after 350ms if needed
   const fetchBalances = async (): Promise<Record<string, unknown>> => {
+    const [primary, secondary, tertiary] = orderedBalanceGateways;
+    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
     try {
-      return await callIqOptionMcpTool("marginal-cfd", token, "list_balances", {
-        types: "ALL",
+      const p1 = callIqOptionMcpTool(primary, token, "list_balances", { types: "ALL" }, true, gwTimeout);
+      const p2 = new Promise<Record<string, unknown>>((resolve, reject) => {
+        hedgeTimer = setTimeout(() => {
+          callIqOptionMcpTool(secondary, token, "list_balances", { types: "ALL" }, true, gwTimeout)
+            .then(resolve)
+            .catch(reject);
+        }, 350);
       });
+      const res = await Promise.any([
+        p1.then((v) => {
+          if (hedgeTimer) clearTimeout(hedgeTimer);
+          return v;
+        }),
+        p2,
+      ]);
+      return res;
     } catch {
-      return await callIqOptionMcpTool("marginal-forex", token, "list_balances", {
-        types: "ALL",
-      });
+      if (hedgeTimer) clearTimeout(hedgeTimer);
+      return await callIqOptionMcpTool(tertiary, token, "list_balances", { types: "ALL" }, true, gwTimeout);
     }
   };
 
@@ -518,18 +565,30 @@ async function syncIqOptionAccountFresh(
     Promise.all(
       marginGateways.map(async (gw) => {
         const gwKey = `${baseKey}:${gw}`;
-        try {
-          const data = await callIqOptionMcpTool(gw, token, "list_positions", {
-            balance_id: balId,
-          });
-          const rows = (data.positions as Record<string, unknown>[]) || [];
-          const normalized = rows.map((r) => normalizeIqPosition(r, gw));
-          iqGatewayPosCache.set(gwKey, normalized);
-          return normalized;
-        } catch {
-          // Preserve last good gateway positions instead of dropping to [] on transient rate-limit blip
-          return iqGatewayPosCache.get(gwKey) || [];
-        }
+        const cachedPos = iqGatewayPosCache.get(gwKey) || [];
+        const callPromise = callIqOptionMcpTool(
+          gw,
+          token,
+          "list_positions",
+          { balance_id: balId },
+          true,
+          gwTimeout
+        )
+          .then((data) => {
+            const rows = (data.positions as Record<string, unknown>[]) || [];
+            const normalized = rows.map((r) => normalizeIqPosition(r, gw));
+            iqGatewayPosCache.set(gwKey, normalized);
+            return normalized;
+          })
+          .catch(() => cachedPos);
+
+        if (!options?.fastBudgetMs) return callPromise;
+        return Promise.race([
+          callPromise,
+          new Promise<IqOptionPosition[]>((resolve) =>
+            setTimeout(() => resolve(cachedPos), options.fastBudgetMs)
+          ),
+        ]);
       })
     );
 
@@ -608,7 +667,8 @@ async function syncIqOptionAccountFresh(
 export async function syncIqOptionAccount(
   token: string,
   env: "DEMO" | "LIVE" = "DEMO",
-  hintBalanceId?: number
+  hintBalanceId?: number,
+  options?: { fastBudgetMs?: number }
 ): Promise<IqSyncSnapshot> {
   const key = iqCacheKey(token, env);
   const now = Date.now();
@@ -623,7 +683,7 @@ export async function syncIqOptionAccount(
   const existing = iqSyncInFlight.get(key);
   if (existing) return existing;
 
-  const p = syncIqOptionAccountFresh(token, env, hintBalanceId)
+  const p = syncIqOptionAccountFresh(token, env, hintBalanceId, options)
     .then((snap) => {
       // 3.5s hot cache + 3.5s client cadence keeps total load well inside IQ Option's 60 req/min limit
       iqRateLimitUntil.delete(key);

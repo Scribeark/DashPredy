@@ -202,7 +202,7 @@ async function fetchYahooKlines(symbol: string, tf: string, limit: number): Prom
   const res = await fetch(url, {
     headers: { "User-Agent": "Mozilla/5.0 (Macintosh; DashPredy/4.0)" },
     cache: "no-store",
-    signal: AbortSignal.timeout(4500),
+    signal: AbortSignal.timeout(2500),
   });
   if (!res.ok) return [];
   const json = await res.json();

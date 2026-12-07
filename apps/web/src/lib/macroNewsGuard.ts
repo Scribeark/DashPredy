@@ -98,7 +98,7 @@ export async function getMacroCalendarEvents(forceRefresh = false): Promise<{
     lastAttemptAt = Date.now();
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 1800);
+      const timeout = setTimeout(() => controller.abort(), 1200);
       const res = await fetch(FEED_URL, {
         signal: controller.signal,
         headers: {

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DashPredy V7.9 As-Built Documentation Suite Generator
+DashPredy V7.10 As-Built Documentation Suite Generator
 
 Generates synchronized Markdown (.md), Microsoft Word (.docx), and Adobe PDF (.pdf)
 deliverables in docs/ covering:
@@ -85,7 +85,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "00_DASHPREDY_MASTER_INDEX",
             "md_name": "README.md",
             "title": "DashPredy Automated Trading and Risk Control: As-Built Master Documentation Index",
-            "subtitle": f"Version 7.9 As-Built Suite | Last Updated: {generated_date}",
+            "subtitle": f"Version 7.10 As-Built Suite | Last Updated: {generated_date}",
             "sections": [
                 (
                     "1. Executive Overview",
@@ -130,7 +130,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "01_AS_BUILT_SYSTEM_ARCHITECTURE",
             "md_name": "01_AS_BUILT_SYSTEM_ARCHITECTURE.md",
             "title": "DashPredy As-Built System Architecture Specification",
-            "subtitle": f"Version 7.9 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
+            "subtitle": f"Version 7.10 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
             "sections": [
                 (
                     "1. Architectural Design Principles",
@@ -203,7 +203,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS",
             "md_name": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS.md",
             "title": "DashPredy As-Built Product Requirements Document (PRD)",
-            "subtitle": f"Version 7.9 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
+            "subtitle": f"Version 7.10 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
             "sections": [
                 (
                     "1. Product Vision and Core Promise",
@@ -219,7 +219,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                         "The application navigation provides Overview, Charts, Watchlist & Signals, Trade History, Bots & Strategies, Backtest, Brokers, Community (Admin), and Settings.",
                     ],
                     {
-                        "headers": ["Product Area", "Implemented Capabilities (V7.9)", "Verification Status"],
+                        "headers": ["Product Area", "Implemented Capabilities (V7.10)", "Verification Status"],
                         "rows": [
                             ["Overview Dashboard", "1:1 real-time Account Balance, Available Margin, Total Equity, Floating P&L, Daily Wins, Daily Losses, Daily Net Realized, Daily Growth (%), Daily Drawdown progress bar, Open Positions manager with BE/Close/Modify SL/TP.", "Verified Live"],
                             ["Live WebSocket Stream", "Sub-100ms browser ticker feed across Binance Futures, Binance Spot, Bybit Linear, Kraken V2, and OKX V5 with live tick-rate and latency badge in sidebar.", "Verified Live"],
@@ -248,7 +248,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS",
             "md_name": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS.md",
             "title": "DashPredy As-Built Business Requirements Document (BRD)",
-            "subtitle": f"Version 7.9 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
+            "subtitle": f"Version 7.10 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
             "sections": [
                 (
                     "1. Business Objectives",
@@ -289,7 +289,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE",
             "md_name": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE.md",
             "title": "DashPredy As-Built AI Models and Machine Learning Pipeline",
-            "subtitle": f"Version 7.9 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
+            "subtitle": f"Version 7.10 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
             "sections": [
                 (
                     "1. Four-Stage AI Consensus Pipeline",
@@ -333,7 +333,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG",
             "md_name": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG.md",
             "title": "DashPredy As-Built Operations Guide, Security and Release Changelog",
-            "subtitle": f"Version 7.9 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
+            "subtitle": f"Version 7.10 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
             "sections": [
                 (
                     "1. Cloud Deployment Topology and Environment Variables",
@@ -354,13 +354,14 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                     None,
                 ),
                 (
-                    "3. Major As-Built Release Changelog (V6.0 to V7.9)",
+                    "3. Major As-Built Release Changelog (V6.0 to V7.10)",
                     [
-                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.9.",
+                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.10.",
                     ],
                     {
                         "headers": ["Version", "Date", "Summary of Changes"],
                         "rows": [
+                            ["V7.10", generated_date, "Eliminated upstream IQ Option marginal-cfd/marginal-forex gateway stalls (>2.6s-4s timeouts) from stalling manageOnly and full ticks: added 45s per-gateway health ranking + 350ms hedged balance fetch (marginal-crypto first) and per-gateway fastBudgetMs soft deadlines (650ms idle manageOnly / 1400ms open manageOnly / 1500ms full) in iqoption.ts, overlapped Forex AI candle pre-warming with IQ Option sync in tick/route.ts, and tightened Yahoo Finance (2.5s) and ForexFactory (1.2s) timeouts."],
                             ["V7.9", generated_date, "Eliminated manageOnly latency spikes (up to 5248ms), IQ Option rate-limit retry storms, and candle tail latency: skipped scan-only Supabase queries and external ForexFactory fetches on manageOnly beats in tick/route.ts, added 3-minute negative backoff + 1.8s timeout in macroNewsGuard.ts, persisted _iqBalanceId in broker_accounts.symbol_map with parallel MCP session pre-warm, 2.2s read timeouts, 3.5s sync cache, and non-retry on JSON-RPC rate_limited errors in iqoption.ts (with 3.5s IQ browser sync cadence in BotControlCenter.tsx), tightened Bybit candle timeout to 1.8s in marketFeeds.ts, and added s-maxage=2 Edge caching to /api/candles."],
                             ["V7.8", generated_date, "Hardened end-to-end timeout resilience and live execution audit: added timeoutSignal/AbortSignal.timeout guards across all BotControlCenter.tsx polling, scan, heartbeat, and close/BE fetches so in-flight locks never deadlock; tightened marketFeeds.ts Yahoo timeout from 9s to 4.5s (Binance/OKX 2s) with HTTP status guards; prevented IQ Option 429/5xx retry storms and trimmed notifications/initialized timeout to 1.5s in iqoption.ts; and added 5s-8s AbortSignal timeouts across bybit.ts and universalBroker.ts."],
                             ["V7.7", generated_date, "Eliminated 60s (60059ms) IQ Option MCP hang by adding 4.5s/8s AbortSignal timeouts and single-flight session initialization in iqoption.ts, wiring manageOnly fast-path into authenticated browser heartbeats with in-flight overlap protection, and tuning IQ Option polling to 2.5s / 20s-manage-60s-scan."],
@@ -620,7 +621,7 @@ def write_pdf_file(doc_spec: Dict[str, object]) -> Path:
         canvas.saveState()
         canvas.setFont("Times-Roman", 9)
         canvas.setFillColor(colors.black)
-        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.9)")
+        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.10)")
         canvas.drawRightString(LETTER[0] - 0.8 * inch, 0.5 * inch, f"Page {canvas.getPageNumber()}")
         canvas.restoreState()
 
