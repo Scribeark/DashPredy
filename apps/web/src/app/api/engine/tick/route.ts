@@ -299,7 +299,7 @@ async function runTickForUser(
   adminSb: SupabaseClient,
   userId: string,
   email: string,
-  options: { forceExecuteSplit?: boolean } = {}
+  options: { forceExecuteSplit?: boolean; manageOnly?: boolean } = {}
 ): Promise<UserTickReport> {
   const report: UserTickReport = {
     email,
@@ -597,6 +597,10 @@ async function runTickForUser(
             .eq("id", activeBroker.id)
             .eq("user_id", userId);
         }
+        return report;
+      }
+
+      if (options.manageOnly && report.capturedProfits.length === 0) {
         return report;
       }
 
@@ -1412,6 +1416,10 @@ async function runTickForUser(
         return report;
       }
 
+      if (options.manageOnly && report.capturedProfits.length === 0) {
+        return report;
+      }
+
       // 2) Scan universe appropriate to this broker's accounting / asset classes
       const isCrossFxBroker = getBrokerAccountingStyle(activeBroker.broker_type, uniBrokerTag) === "CROSS_MARGIN_FX";
       const uniCryptoBot = (botStates.crypto_momentum as { state?: string; dispatchMode?: string } | undefined) || {
@@ -1836,6 +1844,10 @@ async function runTickForUser(
           .eq("user_id", userId);
       } catch {}
     }
+    return report;
+  }
+
+  if (options.manageOnly && report.capturedProfits.length === 0) {
     return report;
   }
 
@@ -2377,10 +2389,12 @@ async function handleTick(req: NextRequest) {
   const adminSb = getAdminSupabase();
 
   let forceExecuteSplit = false;
+  let manageOnly = req.nextUrl.searchParams.get("mode") === "manage";
   if (req.method === "POST") {
     try {
       const body = await req.json();
       forceExecuteSplit = Boolean(body?.forceExecuteSplit);
+      if (body?.manageOnly) manageOnly = true;
     } catch {}
   }
 
@@ -2406,13 +2420,13 @@ async function handleTick(req: NextRequest) {
 
     const reports: UserTickReport[] = [];
     for (const p of profiles || []) {
-      const r = await runTickForUser(adminSb, p.id, p.email || "");
+      const r = await runTickForUser(adminSb, p.id, p.email || "", { manageOnly });
       reports.push(r);
     }
 
     return NextResponse.json({
       ok: true,
-      trigger: "cloud_cron",
+      trigger: manageOnly ? "cloud_cron_fast_manage" : "cloud_cron",
       ranAt: new Date().toISOString(),
       latencyMs: Date.now() - started,
       usersProcessed: reports.length,
