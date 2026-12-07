@@ -525,7 +525,7 @@ async function syncIqOptionAccountFresh(
     return aSlow - bSlow;
   });
 
-  const gwTimeout = options?.fastBudgetMs ? Math.max(600, options.fastBudgetMs) : 2200;
+  const gwTimeout = options?.fastBudgetMs ? Math.max(450, options.fastBudgetMs) : 2200;
 
   // Pre-warm remaining MCP sessions concurrently when cold so handshakes overlap
   if (!knownBalanceId) {

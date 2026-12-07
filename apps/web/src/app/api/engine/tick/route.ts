@@ -530,7 +530,7 @@ async function runTickForUser(
           : null;
       const hintBalanceId = Number(symMapObj?._iqBalanceId || 0) || undefined;
       const hasDbOpen = (openHistoryRows || []).length > 0;
-      const fastBudgetMs = options.manageOnly ? (hasDbOpen ? 1400 : 650) : 1500;
+      const fastBudgetMs = options.manageOnly ? (hasDbOpen ? 1200 : 450) : 1500;
       const fxPrewarmPromise =
         !options.manageOnly && (botStates.forex_ai_alpha as { state?: string } | undefined)?.state !== "paused"
           ? Promise.all(
