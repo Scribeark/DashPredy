@@ -294,12 +294,66 @@ async function scanUniverseWithMtf(params: {
     .filter((s): s is NonNullable<typeof s> => s !== null)
     .sort((a, b) => b.aiConfidence - a.aiConfidence);
 
+  if (valid60.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL")) {
+    return {
+      signals: valid60,
+      btcBars,
+      tfUsed: "60",
+      newsBlockedNotes,
+      barsBySymbol: Object.fromEntries(bars1hCache.entries()),
+    };
+  }
+
+  // Pass 2 (SECONDARY): Only when 1H has zero A+ setups, evaluate 15m strictly gated by cached 1H + 4H MTF trend alignment
+  const bars15Cache = new Map<string, CandleBar[]>();
+  const secondary15 = await Promise.all(
+    universe.map(async (sym) => {
+      try {
+        const newsCheck = evaluateMacroNewsForSymbol(macroEvents, sym, newsWindowMins);
+        const { bars, source } = await fetchBrokerCandles(sym, "15", 130, feedSource);
+        if (sym === "BTCUSDT" && bars.length > 0) btcBars = bars;
+        if (bars.length < 35) return null;
+        bars15Cache.set(sym, bars);
+        if (refPrices) refPrices[sym] = bars[bars.length - 1].close;
+        if (newsCheck.blocked && newsCheck.reason) {
+          newsBlockedNotes.push(`${sym}: ${newsCheck.reason}`);
+        }
+        const sig = analyzeMarketWithStrategies(sym, source, bars, {
+          aiMode: "a_plus",
+          targetRR,
+          enabledStrategyIds,
+          customRules,
+          mtfContext: {
+            htf1hBars: bars1hCache.get(sym),
+            newsBlockedReason: newsCheck.blocked ? newsCheck.reason : null,
+            newsPostAdvantage: newsCheck.postNewsAdvantage
+              ? {
+                  active: true,
+                  catalystCurrency: newsCheck.postNewsAdvantage.catalystCurrency,
+                  title: newsCheck.postNewsAdvantage.event.title,
+                  minutesSince: newsCheck.postNewsAdvantage.minutesSince,
+                }
+              : null,
+          },
+        });
+        return enrichCandidateWithApexCouncil(sig, bars);
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  const valid15 = secondary15
+    .filter((s): s is NonNullable<typeof s> => s !== null)
+    .sort((a, b) => b.aiConfidence - a.aiConfidence);
+
+  const hasApproved15 = valid15.some((s) => s.verdict === "APPROVED" && s.side !== "NEUTRAL");
   return {
-    signals: valid60,
+    signals: hasApproved15 ? valid15 : valid60,
     btcBars,
-    tfUsed: "60",
+    tfUsed: hasApproved15 ? "15" : "60",
     newsBlockedNotes,
-    barsBySymbol: Object.fromEntries(bars1hCache.entries()),
+    barsBySymbol: Object.fromEntries((hasApproved15 ? bars15Cache : bars1hCache).entries()),
   };
 }
 

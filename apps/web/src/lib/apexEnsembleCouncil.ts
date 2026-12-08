@@ -81,9 +81,23 @@ export interface ApexCouncilEvaluation {
   reason: string;
 }
 
+export function hasAiOverlayEnabled(toggles: ApexModelToggles): boolean {
+  return Boolean(
+    toggles.alpha158_quant ||
+      toggles.kronos_kline ||
+      toggles.trading_agents_desk ||
+      toggles.adaptive_regime_guard ||
+      toggles.rl_policy_sizer ||
+      toggles.microstructure_shield ||
+      toggles.forex_institutional_ai
+  );
+}
+
 /**
  * Fast synchronous 9-model evaluation (Stage 1 Hygiene + Stage 2 Alpha Consensus + Stage 4 Policy Sizer)
  * used in live Watchlist scans & candidate screening. Zero 30% early capture coupling.
+ * When all AI overlay models are toggled OFF, passes cleanly through to the core Sniper Technical Engine
+ * (retaining Macro News Blackout protection if Macro AI is enabled).
  */
 export function evaluateApexCouncilSync(params: {
   symbol: string;
@@ -100,11 +114,8 @@ export function evaluateApexCouncilSync(params: {
 }): ApexCouncilEvaluation {
   const toggles = params.toggles || DEFAULT_APEX_MODEL_TOGGLES;
   const votes: CouncilVoteItem[] = [];
+  const techRounded = Math.round(params.technicalScore);
 
-  const alpha = evaluateAlpha158(params.symbol, params.side, params.bars, params.htf4hBias);
-  const kronos = evaluateKronosSync(params.bars, params.side, params.htf4hBias);
-  const outlier = evaluateAdaptiveOutlier(alpha.features24, alpha.atrRatio);
-  const micro = evaluateMicrostructureShield(params.bars, params.side, params.symbol);
   const macro = evaluateMacroSentiment(
     params.macroEvents || [],
     params.symbol,
@@ -112,6 +123,51 @@ export function evaluateApexCouncilSync(params: {
     params.htf4hBias,
     params.side
   );
+
+  // Clean Sniper Core passthrough when all AI Council overlay models are toggled OFF
+  if (!hasAiOverlayEnabled(toggles)) {
+    if (toggles.macro_sentiment_ai) {
+      const blockedMacro = macro.score <= -0.8;
+      votes.push({
+        id: "macro_sentiment_ai",
+        label: "Macro AI",
+        score: blockedMacro ? 20 : Math.round(70 + macro.score * 20),
+        vote: blockedMacro ? "VETO" : macro.score >= 0 ? "APPROVE" : "NEUTRAL",
+      });
+      if (blockedMacro) {
+        return {
+          verdict: "FILTERED",
+          apexScore: 25,
+          sizeMultiplier: 1.0,
+          councilBadge: "News Blackout",
+          votes,
+          reason: macro.label,
+        };
+      }
+    }
+    votes.push({
+      id: "sniper_technicals",
+      label: "Sniper Tech",
+      score: techRounded,
+      vote: techRounded >= 72 ? "APPROVE" : techRounded >= 58 ? "NEUTRAL" : "VETO",
+    });
+    const sniperVerdict: ApexCouncilEvaluation["verdict"] =
+      techRounded >= 78 ? "APPROVED" : techRounded >= 66 ? "WATCHING" : "FILTERED";
+    const badge = `Sniper Core (${techRounded}%)`;
+    return {
+      verdict: sniperVerdict,
+      apexScore: techRounded,
+      sizeMultiplier: 1.0,
+      councilBadge: badge,
+      votes,
+      reason: `Sniper Core (${techRounded}% · AI overlays OFF)`,
+    };
+  }
+
+  const alpha = evaluateAlpha158(params.symbol, params.side, params.bars, params.htf4hBias);
+  const kronos = evaluateKronosSync(params.bars, params.side, params.htf4hBias);
+  const outlier = evaluateAdaptiveOutlier(alpha.features24, alpha.atrRatio);
+  const micro = evaluateMicrostructureShield(params.bars, params.side, params.symbol);
 
   // Stage 1: Hygiene & Microstructure Gate
   if (toggles.adaptive_regime_guard) {
@@ -302,7 +358,7 @@ export async function evaluateApexCouncilForExecution(params: {
 }): Promise<ApexCouncilEvaluation> {
   const toggles = params.toggles || DEFAULT_APEX_MODEL_TOGGLES;
   const base = evaluateApexCouncilSync(params);
-  if (base.verdict !== "APPROVED") {
+  if (!hasAiOverlayEnabled(toggles) || base.verdict !== "APPROVED") {
     return base;
   }
 
