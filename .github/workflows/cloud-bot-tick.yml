@@ -2,8 +2,8 @@ name: DashPredy 24/7 Rapid Cloud Auto-Trading Bot
 
 on:
   schedule:
-    # Fires every 1 minute and runs 5 high-speed pulses (~12s cadence) even when your laptop is closed
-    - cron: "* * * * *"
+    # GitHub Actions minimum valid cron frequency is 5 minutes (using */5 avoids 11-17h free-tier deprioritization; use cron-job.org / Vercel Pro for 1-minute scans)
+    - cron: "*/5 * * * *"
   workflow_dispatch:
 
 concurrency:

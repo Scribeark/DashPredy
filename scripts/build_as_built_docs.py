@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DashPredy V7.12 As-Built Documentation Suite Generator
+DashPredy V7.13 As-Built Documentation Suite Generator
 
 Generates synchronized Markdown (.md), Microsoft Word (.docx), and Adobe PDF (.pdf)
 deliverables in docs/ covering:
@@ -85,7 +85,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "00_DASHPREDY_MASTER_INDEX",
             "md_name": "README.md",
             "title": "DashPredy Automated Trading and Risk Control: As-Built Master Documentation Index",
-            "subtitle": f"Version 7.12 As-Built Suite | Last Updated: {generated_date}",
+            "subtitle": f"Version 7.13 As-Built Suite | Last Updated: {generated_date}",
             "sections": [
                 (
                     "1. Executive Overview",
@@ -130,7 +130,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "01_AS_BUILT_SYSTEM_ARCHITECTURE",
             "md_name": "01_AS_BUILT_SYSTEM_ARCHITECTURE.md",
             "title": "DashPredy As-Built System Architecture Specification",
-            "subtitle": f"Version 7.12 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
+            "subtitle": f"Version 7.13 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
             "sections": [
                 (
                     "1. Architectural Design Principles",
@@ -203,7 +203,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS",
             "md_name": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS.md",
             "title": "DashPredy As-Built Product Requirements Document (PRD)",
-            "subtitle": f"Version 7.12 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
+            "subtitle": f"Version 7.13 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
             "sections": [
                 (
                     "1. Product Vision and Core Promise",
@@ -219,7 +219,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                         "The application navigation provides Overview, Charts, Watchlist & Signals, Trade History, Bots & Strategies, Backtest, Brokers, Community (Admin), and Settings.",
                     ],
                     {
-                        "headers": ["Product Area", "Implemented Capabilities (V7.12)", "Verification Status"],
+                        "headers": ["Product Area", "Implemented Capabilities (V7.13)", "Verification Status"],
                         "rows": [
                             ["Overview Dashboard", "1:1 real-time Account Balance, Available Margin, Total Equity, Floating P&L, Daily Wins, Daily Losses, Daily Net Realized, Daily Growth (%), Daily Drawdown progress bar, Open Positions manager with BE/Close/Modify SL/TP.", "Verified Live"],
                             ["Live WebSocket Stream", "Sub-100ms browser ticker feed across Binance Futures, Binance Spot, Bybit Linear, Kraken V2, and OKX V5 with live tick-rate and latency badge in sidebar.", "Verified Live"],
@@ -248,7 +248,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS",
             "md_name": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS.md",
             "title": "DashPredy As-Built Business Requirements Document (BRD)",
-            "subtitle": f"Version 7.12 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
+            "subtitle": f"Version 7.13 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
             "sections": [
                 (
                     "1. Business Objectives",
@@ -289,7 +289,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE",
             "md_name": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE.md",
             "title": "DashPredy As-Built AI Models and Machine Learning Pipeline",
-            "subtitle": f"Version 7.12 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
+            "subtitle": f"Version 7.13 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
             "sections": [
                 (
                     "1. Four-Stage AI Consensus Pipeline",
@@ -333,7 +333,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG",
             "md_name": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG.md",
             "title": "DashPredy As-Built Operations Guide, Security and Release Changelog",
-            "subtitle": f"Version 7.12 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
+            "subtitle": f"Version 7.13 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
             "sections": [
                 (
                     "1. Cloud Deployment Topology and Environment Variables",
@@ -347,20 +347,21 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                 (
                     "2. 24/7 Cloud Execution Schedule",
                     [
-                        "GitHub Actions workflow .github/workflows/cloud-bot-tick.yml runs every 1 minute with concurrency protection and executes 7 pulses per minute (~7-8 second spacing):",
+                        "GitHub Actions workflow .github/workflows/cloud-bot-tick.yml runs on GitHub Actions valid 5-minute cron (*/5 * * * *) with concurrency protection and executes 7 rapid pulses per trigger (~7-8 second spacing) during active minutes (use an external 1-minute webhook caller such as cron-job.org or Vercel Pro Cron for strict 1-minute unattended scanning):",
                         "Pulse 1 (t=0s): Full 9-Model AI Brain market scan across 1H + 4H MTF candles, automated entries on active brokerage, position management, and daily drawdown enforcement.",
                         "Pulses 2 to 7 (~every 7s): Sub-second manageOnly heartbeats executing immediate Peak-Profit Capture, Auto-Breakeven, Pre-News BE Shield, and Trailing SL protection even when user devices are turned off. If any trade captures profit during a fast pulse, that pulse immediately continues scanning to recycle capital.",
                     ],
                     None,
                 ),
                 (
-                    "3. Major As-Built Release Changelog (V6.0 to V7.12)",
+                    "3. Major As-Built Release Changelog (V6.0 to V7.13)",
                     [
-                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.12.",
+                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.13.",
                     ],
                     {
                         "headers": ["Version", "Date", "Summary of Changes"],
                         "rows": [
+                            ["V7.13", generated_date, "Fixed live browser WebSocket speed drops and freeze-ups in BotControlCenter.tsx: added 20s protocol keep-alive pings (Bybit/OKX/Kraken), 5s zombie-socket staleness watchdog, onerror close handlers, visibilitychange/online wake-up recovery, single-timer reconnect deduplication, 100ms batched UI React commits (preserving full exchange tick counting while stopping 60 FPS monolithic re-renders), stable symbol subscription keys, and 2500ms Bybit / 4000ms IQ REST sync cadence; updated GitHub Actions cloud-bot-tick.yml from invalid * * * * * to valid */5 * * * *."],
                             ["V7.12", generated_date, "Implemented exchange-native 30% Peak-Profit Capture TP execution across Bybit and IQ Option (computeBrokerCaptureTpPrice in portfolioRiskManager.ts, brokerTpOverride in iqoption.ts, and pre-order >=1.5R pure-model validation in tick/route.ts) so exchanges close at 30% profit in milliseconds even during GitHub Actions 11-17h free-cron throttling gaps; guarded evaluatePeakProfitCapture against 9% double-capture by resolving the further full Peak TP from trade_history; locked DEFAULT_APEX_MODEL_TOGGLES and INITIAL_BOTS defaults to pure Sniper Core (sniper_technicals + macro_sentiment_ai ON, 7 AI overlays OFF, forex_ai_alpha paused); and synced live Supabase user_settings."],
                             ["V7.11", generated_date, "Added pure Sniper Core passthrough in apexEnsembleCouncil.ts when AI Council overlay models are toggled OFF (retaining Macro News Shield), restored Dec 4-6 1H+4H Primary -> 15m MTF-Gated Secondary scanner fallback in tick/route.ts, and restored workspace risk settings (3% shared split, 30% Peak-Profit Capture, mean_reversion_guard and forex_ai_alpha paused, and 7 AI overlays OFF)."],
                             ["V7.10", generated_date, "Eliminated upstream IQ Option marginal-cfd/marginal-forex gateway stalls (>2.6s-4s timeouts) from stalling manageOnly and full ticks: added 45s per-gateway health ranking + 350ms hedged balance fetch (marginal-crypto first) and per-gateway fastBudgetMs soft deadlines (450ms idle manageOnly / 1200ms open manageOnly / 1500ms full) in iqoption.ts, overlapped Forex AI candle pre-warming with IQ Option sync in tick/route.ts, and tightened Yahoo Finance (2.5s) and ForexFactory (1.2s) timeouts."],
@@ -623,7 +624,7 @@ def write_pdf_file(doc_spec: Dict[str, object]) -> Path:
         canvas.saveState()
         canvas.setFont("Times-Roman", 9)
         canvas.setFillColor(colors.black)
-        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.12)")
+        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.13)")
         canvas.drawRightString(LETTER[0] - 0.8 * inch, 0.5 * inch, f"Page {canvas.getPageNumber()}")
         canvas.restoreState()
 

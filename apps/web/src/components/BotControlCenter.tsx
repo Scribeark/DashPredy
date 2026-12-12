@@ -1028,8 +1028,8 @@ export default function BotControlCenter({
         await syncBroker(true);
       }
       if (alive) {
-        // 900ms live sync on Bybit/exchanges; 3500ms on IQ Option to prevent 60 req/min gateway rate-limits
-        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 3500 : 900;
+        // 2500ms REST reconciliation on Bybit/exchanges (WebSockets stream sub-second ticks); 4000ms on IQ Option
+        const cadenceMs = activeBrokerTypeRef.current === "IQ_OPTION" ? 4000 : 2500;
         timer = setTimeout(loop, cadenceMs);
       }
     };
@@ -1335,39 +1335,98 @@ export default function BotControlCenter({
     };
   }, [settings.news_window_mins]);
 
+  const DEFAULT_STREAM_SYMBOLS = [
+    "BTCUSDT",
+    "ETHUSDT",
+    "SOLUSDT",
+    "BNBUSDT",
+    "XRPUSDT",
+    "ADAUSDT",
+    "AVAXUSDT",
+    "LINKUSDT",
+    "DOGEUSDT",
+    "LTCUSDT",
+    "SUIUSDT",
+    "NEARUSDT",
+    "ARBUSDT",
+    "OPUSDT",
+    "DOTUSDT",
+  ];
+  const openPosSymbolsKey = (broker?.positions || [])
+    .map((p) => p.symbol.toUpperCase())
+    .sort()
+    .join(",");
+  const scanSymbolsKey = scanSignals
+    .map((s) => s.symbol.toUpperCase())
+    .sort()
+    .join(",");
+
   const streamSymbolsKey = useMemo(() => {
-    const set = new Set<string>([
-      "BTCUSDT",
-      "ETHUSDT",
-      "SOLUSDT",
-      "BNBUSDT",
-      "XRPUSDT",
-      "ADAUSDT",
-      "AVAXUSDT",
-      "LINKUSDT",
-      "DOGEUSDT",
-      "LTCUSDT",
-      "SUIUSDT",
-      "NEARUSDT",
-      "ARBUSDT",
-      "OPUSDT",
-      "DOTUSDT",
-    ]);
-    for (const p of broker?.positions || []) {
-      set.add(p.symbol.toUpperCase());
+    const set = new Set<string>(DEFAULT_STREAM_SYMBOLS);
+    if (openPosSymbolsKey) {
+      for (const s of openPosSymbolsKey.split(",")) if (s) set.add(s);
     }
-    for (const sig of scanSignals) {
-      set.add(sig.symbol.toUpperCase());
+    if (scanSymbolsKey) {
+      for (const s of scanSymbolsKey.split(",")) if (s) set.add(s);
     }
     if (market?.symbol) set.add(market.symbol.toUpperCase());
     return Array.from(set).sort().join(",");
-  }, [broker?.positions, scanSignals, market?.symbol]);
+  }, [openPosSymbolsKey, scanSymbolsKey, market?.symbol]);
+
+  const wsDesiredSymbolsRef = useRef<Set<string>>(new Set(DEFAULT_STREAM_SYMBOLS));
 
   useEffect(() => {
     let alive = true;
     let rafId: number | null = null;
-    const timers: ReturnType<typeof setTimeout>[] = [];
+    let flushTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastFlushAt = 0;
+    const reconnectTimers: Record<string, ReturnType<typeof setTimeout> | null> = {};
+    const lastMsgTs: Record<string, number> = {
+      binanceFut: 0,
+      binanceSpot: 0,
+      bybit: 0,
+      okx: 0,
+      kraken: 0,
+    };
+    const openedAtTs: Record<string, number> = {
+      binanceFut: 0,
+      binanceSpot: 0,
+      bybit: 0,
+      okx: 0,
+      kraken: 0,
+    };
     const pendingPrices = new Map<string, number>();
+
+    const scheduleReconnect = (key: string, fn: () => void, delayMs: number) => {
+      if (!alive) return;
+      const existing = reconnectTimers[key];
+      if (existing) clearTimeout(existing);
+      reconnectTimers[key] = setTimeout(() => {
+        reconnectTimers[key] = null;
+        if (alive) fn();
+      }, delayMs);
+    };
+
+    const scheduleFlush = () => {
+      if (!alive) return;
+      const elapsed = Date.now() - lastFlushAt;
+      if (elapsed >= 100) {
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        if (rafId === null) {
+          rafId = window.requestAnimationFrame(flushFrame);
+        }
+      } else if (!flushTimer && rafId === null) {
+        flushTimer = setTimeout(() => {
+          flushTimer = null;
+          if (alive && rafId === null && pendingPrices.size > 0) {
+            rafId = window.requestAnimationFrame(flushFrame);
+          }
+        }, 100 - elapsed);
+      }
+    };
 
     const recordTick = (canonicalSym: string, rawPx: number) => {
       if (!Number.isFinite(rawPx) || rawPx <= 0) return;
@@ -1376,9 +1435,7 @@ export default function BotControlCenter({
       wsLastRealTickRef.current = now;
       wsTickCounterRef.current += 1;
       pendingPrices.set(canonicalSym, rawPx);
-      if (rafId === null) {
-        rafId = window.requestAnimationFrame(flushFrame);
-      }
+      scheduleFlush();
     };
 
     // Real tick-rate monitor (never lights up green unless real ticks arrived in the last 5s!)
@@ -1393,11 +1450,12 @@ export default function BotControlCenter({
 
     const flushFrame = () => {
       rafId = null;
+      lastFlushAt = Date.now();
       if (!alive || pendingPrices.size === 0) return;
       const batch = new Map(pendingPrices);
       pendingPrices.clear();
 
-      // 1) Stream live sub-100ms prices into open positions & account balance/equity across EVERY broker
+      // 1) Stream live 100ms batched prices into open positions & account balance/equity across EVERY broker
       setBroker((prev) => {
         if (!prev || !prev.positions?.length) return prev;
         const isCrossFx =
@@ -1479,11 +1537,17 @@ export default function BotControlCenter({
     const connectBinanceFutures = () => {
       if (!alive) return;
       try {
+        try {
+          wsBinanceRef.current?.close();
+        } catch {}
         const ws = new WebSocket("wss://fstream.binance.com/stream");
         wsBinanceRef.current = ws;
         wsBinanceSubRef.current = new Set();
         ws.onopen = () => {
           if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          const now = Date.now();
+          openedAtTs.binanceFut = now;
+          lastMsgTs.binanceFut = now;
           const cryptoSyms = Array.from(wsDesiredSymbolsRef.current).filter(
             (s) => s.endsWith("USDT") && !s.startsWith("XAU")
           );
@@ -1495,6 +1559,7 @@ export default function BotControlCenter({
         };
         ws.onmessage = (evt) => {
           if (!alive) return;
+          lastMsgTs.binanceFut = Date.now();
           try {
             const msg = JSON.parse(String(evt.data || "{}"));
             const d = msg?.data;
@@ -1506,8 +1571,14 @@ export default function BotControlCenter({
             if (mid > 0) recordTick(sym, mid);
           } catch {}
         };
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {}
+        };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBinanceFutures, 500));
+          if (wsBinanceRef.current === ws) wsBinanceRef.current = null;
+          scheduleReconnect("binanceFut", connectBinanceFutures, 500);
         };
       } catch {}
     };
@@ -1517,11 +1588,21 @@ export default function BotControlCenter({
     const connectBinanceSpot = () => {
       if (!alive) return;
       try {
-        binanceSpotWs = new WebSocket(
+        try {
+          binanceSpotWs?.close();
+        } catch {}
+        const ws = new WebSocket(
           "wss://stream.binance.com:9443/stream?streams=paxgusdt@bookTicker/btcusdt@bookTicker/ethusdt@bookTicker/solusdt@bookTicker"
         );
-        binanceSpotWs.onmessage = (evt) => {
+        binanceSpotWs = ws;
+        ws.onopen = () => {
+          const now = Date.now();
+          openedAtTs.binanceSpot = now;
+          lastMsgTs.binanceSpot = now;
+        };
+        ws.onmessage = (evt) => {
           if (!alive) return;
+          lastMsgTs.binanceSpot = Date.now();
           try {
             const msg = JSON.parse(String(evt.data || "{}"));
             const d = msg?.data;
@@ -1542,21 +1623,33 @@ export default function BotControlCenter({
             }
           } catch {}
         };
-        binanceSpotWs.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBinanceSpot, 600));
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (binanceSpotWs === ws) binanceSpotWs = null;
+          scheduleReconnect("binanceSpot", connectBinanceSpot, 600);
         };
       } catch {}
     };
 
-    // 3) Bybit Public Linear Stream (Parallel regional crypto stream)
+    // 3) Bybit Public Linear Stream (Parallel regional crypto stream with 20s protocol heartbeat)
     const connectBybit = () => {
       if (!alive) return;
       try {
+        try {
+          wsBybitRef.current?.close();
+        } catch {}
         const ws = new WebSocket("wss://stream.bybit.com/v5/public/linear");
         wsBybitRef.current = ws;
         wsBybitSubRef.current = new Set();
         ws.onopen = () => {
           if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          const now = Date.now();
+          openedAtTs.bybit = now;
+          lastMsgTs.bybit = now;
           const cryptoSyms = Array.from(wsDesiredSymbolsRef.current).filter((s) => s.endsWith("USDT"));
           if (cryptoSyms.length > 0) {
             ws.send(JSON.stringify({ op: "subscribe", args: cryptoSyms.map((s) => `tickers.${s}`) }));
@@ -1565,6 +1658,7 @@ export default function BotControlCenter({
         };
         ws.onmessage = (evt) => {
           if (!alive) return;
+          lastMsgTs.bybit = Date.now();
           try {
             const msg = JSON.parse(String(evt.data || "{}"));
             const topic = String(msg?.topic || "");
@@ -1577,21 +1671,34 @@ export default function BotControlCenter({
             }
           } catch {}
         };
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {}
+        };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectBybit, 800));
+          if (wsBybitRef.current === ws) wsBybitRef.current = null;
+          scheduleReconnect("bybit", connectBybit, 800);
         };
       } catch {}
     };
 
-    // 4) OKX V5 Public Stream (Silver XAGUSD + regional Gold backup)
+    // 4) OKX V5 Public Stream (Silver XAGUSD + regional Gold backup with 20s "ping" heartbeat)
     let okxWs: WebSocket | null = null;
     const connectOkx = () => {
       if (!alive) return;
       try {
-        okxWs = new WebSocket("wss://ws.okx.com:8443/ws/v5/public");
-        okxWs.onopen = () => {
-          if (!alive || !okxWs || okxWs.readyState !== WebSocket.OPEN) return;
-          okxWs.send(
+        try {
+          okxWs?.close();
+        } catch {}
+        const ws = new WebSocket("wss://ws.okx.com:8443/ws/v5/public");
+        okxWs = ws;
+        ws.onopen = () => {
+          if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          const now = Date.now();
+          openedAtTs.okx = now;
+          lastMsgTs.okx = now;
+          ws.send(
             JSON.stringify({
               op: "subscribe",
               args: [
@@ -1601,8 +1708,10 @@ export default function BotControlCenter({
             })
           );
         };
-        okxWs.onmessage = (evt) => {
+        ws.onmessage = (evt) => {
           if (!alive) return;
+          lastMsgTs.okx = Date.now();
+          if (evt.data === "pong") return;
           try {
             const msg = JSON.parse(String(evt.data || "{}"));
             if (!Array.isArray(msg?.data)) return;
@@ -1618,16 +1727,25 @@ export default function BotControlCenter({
             }
           } catch {}
         };
-        okxWs.onclose = () => {
-          if (alive) timers.push(setTimeout(connectOkx, 800));
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {}
+        };
+        ws.onclose = () => {
+          if (okxWs === ws) okxWs = null;
+          scheduleReconnect("okx", connectOkx, 800);
         };
       } catch {}
     };
 
-    // 5) Kraken V2 Public Stream (Live G10 Spot Forex using Bid/Ask Midpoint for rapid tick updates!)
+    // 5) Kraken V2 Public Stream (Live G10 Spot Forex Bid/Ask Midpoint with 20s heartbeat)
     const connectKrakenFx = () => {
       if (!alive) return;
       try {
+        try {
+          wsKrakenRef.current?.close();
+        } catch {}
         const ws = new WebSocket("wss://ws.kraken.com/v2");
         wsKrakenRef.current = ws;
         wsKrakenSubRef.current = new Set();
@@ -1643,6 +1761,9 @@ export default function BotControlCenter({
         ];
         ws.onopen = () => {
           if (!alive || ws.readyState !== WebSocket.OPEN) return;
+          const now = Date.now();
+          openedAtTs.kraken = now;
+          lastMsgTs.kraken = now;
           ws.send(
             JSON.stringify({
               method: "subscribe",
@@ -1653,6 +1774,7 @@ export default function BotControlCenter({
         };
         ws.onmessage = (evt) => {
           if (!alive) return;
+          lastMsgTs.kraken = Date.now();
           try {
             const msg = JSON.parse(String(evt.data || "{}"));
             if (msg?.channel === "ticker" && Array.isArray(msg.data)) {
@@ -1666,11 +1788,96 @@ export default function BotControlCenter({
             }
           } catch {}
         };
+        ws.onerror = () => {
+          try {
+            ws.close();
+          } catch {}
+        };
         ws.onclose = () => {
-          if (alive) timers.push(setTimeout(connectKrakenFx, 600));
+          if (wsKrakenRef.current === ws) wsKrakenRef.current = null;
+          scheduleReconnect("kraken", connectKrakenFx, 600);
         };
       } catch {}
     };
+
+    const ensureSocketsHealthy = (forceStaleCheck = false) => {
+      if (!alive) return;
+      const now = Date.now();
+      if (!wsBinanceRef.current || wsBinanceRef.current.readyState > WebSocket.OPEN) {
+        connectBinanceFutures();
+      } else if (
+        forceStaleCheck &&
+        wsBinanceRef.current.readyState === WebSocket.OPEN &&
+        now - openedAtTs.binanceFut > 12_000 &&
+        now - lastMsgTs.binanceFut > 12_000
+      ) {
+        try {
+          wsBinanceRef.current.close();
+        } catch {}
+      }
+      if (!binanceSpotWs || binanceSpotWs.readyState > WebSocket.OPEN) {
+        connectBinanceSpot();
+      }
+      if (!wsBybitRef.current || wsBybitRef.current.readyState > WebSocket.OPEN) {
+        connectBybit();
+      } else if (
+        forceStaleCheck &&
+        wsBybitRef.current.readyState === WebSocket.OPEN &&
+        now - openedAtTs.bybit > 15_000 &&
+        now - lastMsgTs.bybit > 15_000
+      ) {
+        try {
+          wsBybitRef.current.close();
+        } catch {}
+      }
+      if (!okxWs || okxWs.readyState > WebSocket.OPEN) {
+        connectOkx();
+      }
+      if (!wsKrakenRef.current || wsKrakenRef.current.readyState > WebSocket.OPEN) {
+        connectKrakenFx();
+      }
+    };
+
+    // Protocol keep-alive pings every 20s prevent idle exchange drops (Bybit/OKX/Kraken)
+    const heartbeatInterval = window.setInterval(() => {
+      if (!alive) return;
+      try {
+        if (wsBybitRef.current?.readyState === WebSocket.OPEN) {
+          wsBybitRef.current.send(JSON.stringify({ op: "ping" }));
+        }
+      } catch {}
+      try {
+        if (okxWs?.readyState === WebSocket.OPEN) {
+          okxWs.send("ping");
+        }
+      } catch {}
+      try {
+        if (wsKrakenRef.current?.readyState === WebSocket.OPEN) {
+          wsKrakenRef.current.send(JSON.stringify({ method: "ping" }));
+        }
+      } catch {}
+    }, 20_000);
+
+    // Zombie-socket staleness watchdog every 5s when tab is active
+    const watchdogInterval = window.setInterval(() => {
+      if (!alive) return;
+      if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+      ensureSocketsHealthy(true);
+    }, 5_000);
+
+    const onVisibilityWake = () => {
+      if (!alive) return;
+      if (typeof document === "undefined" || document.visibilityState === "visible") {
+        const staleGlobal = Date.now() - wsLastRealTickRef.current > 8_000;
+        ensureSocketsHealthy(staleGlobal);
+      }
+    };
+    const onOnlineWake = () => {
+      if (alive) ensureSocketsHealthy(true);
+    };
+
+    document.addEventListener("visibilitychange", onVisibilityWake);
+    window.addEventListener("online", onOnlineWake);
 
     connectBinanceFutures();
     connectBinanceSpot();
@@ -1683,8 +1890,15 @@ export default function BotControlCenter({
       setWsLiveActive(false);
       setWsTicksPerSec(0);
       clearInterval(rateInterval);
+      clearInterval(heartbeatInterval);
+      clearInterval(watchdogInterval);
+      document.removeEventListener("visibilitychange", onVisibilityWake);
+      window.removeEventListener("online", onOnlineWake);
+      if (flushTimer) clearTimeout(flushTimer);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
-      timers.forEach((t) => clearTimeout(t));
+      for (const t of Object.values(reconnectTimers)) {
+        if (t) clearTimeout(t);
+      }
       try {
         wsBinanceRef.current?.close();
       } catch {}
@@ -1706,7 +1920,6 @@ export default function BotControlCenter({
     };
   }, []);
 
-  const wsDesiredSymbolsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     const desired = streamSymbolsKey.split(",").filter(Boolean);
     wsDesiredSymbolsRef.current = new Set(desired);
