@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DashPredy V7.11 As-Built Documentation Suite Generator
+DashPredy V7.12 As-Built Documentation Suite Generator
 
 Generates synchronized Markdown (.md), Microsoft Word (.docx), and Adobe PDF (.pdf)
 deliverables in docs/ covering:
@@ -85,7 +85,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "00_DASHPREDY_MASTER_INDEX",
             "md_name": "README.md",
             "title": "DashPredy Automated Trading and Risk Control: As-Built Master Documentation Index",
-            "subtitle": f"Version 7.11 As-Built Suite | Last Updated: {generated_date}",
+            "subtitle": f"Version 7.12 As-Built Suite | Last Updated: {generated_date}",
             "sections": [
                 (
                     "1. Executive Overview",
@@ -130,7 +130,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "01_AS_BUILT_SYSTEM_ARCHITECTURE",
             "md_name": "01_AS_BUILT_SYSTEM_ARCHITECTURE.md",
             "title": "DashPredy As-Built System Architecture Specification",
-            "subtitle": f"Version 7.11 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
+            "subtitle": f"Version 7.12 | Production Runtime: Vercel (fra1) + Supabase PostgreSQL 17 | {generated_date}",
             "sections": [
                 (
                     "1. Architectural Design Principles",
@@ -138,7 +138,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                         "Single Unified User Account Across All Brokerages: User preferences, default Risk-to-Reward ratio (default 2.5R), per-trade risk sizing, news blackout windows, enabled strategies, 9 AI Bot Model toggles, Bot Limits, and Portfolio Split settings live in a single Supabase user_settings row per user. Switching the active brokerage never forks or resets user settings.",
                         "Strict Active-Broker Isolation: A user may store multiple brokerage connections in broker_accounts, but only one row has is_active = true at any time. All sync, execution, trade history, open order views, and automated cloud ticks route exclusively to that single active brokerage.",
                         "Strict No-Simulator Policy: DashPredy contains zero internal paper trading or simulated ledger code. Live balances, equity, margin, open positions, and closed P&L are fetched authoritatively from the active brokerage API.",
-                        "Strict Decoupling of AI Models from Early Profit Capture: Model entry direction, structural Stop Loss (SL), and Peak Take Profit (TP) math are never diluted by the app-level 30%/35% Peak-Profit Capture exit monitor.",
+                        "Strict Decoupling of AI Models from Early Profit Capture (V7.12 Exchange-Native Capture): Model entry direction, structural Stop Loss (SL), and Peak Take Profit (TP) math are never diluted by early capture. When Portfolio Split and earlyProfitCapturePct (e.g. 30%) are active, tick/route.ts validates the full >=1.5R model SL/TP first and then computes computeBrokerCaptureTpPrice to attach the 30% net-fee-cleared capture target directly as the exchange-native Take Profit order on Bybit and IQ Option while preserving the full model Peak TP in Supabase trade_history.tp_price and choosing the further TP distance in evaluatePeakProfitCapture so both exchange matching engines (24/7 even with zero cron) and software monitors close reliably without double-capturing.",
                     ],
                     None,
                 ),
@@ -159,7 +159,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                             ["src/lib/apexEnsembleCouncil.ts", "4-stage, 9-model AI consensus committee and FinRL slot risk allocator", "evaluateApexCouncilSync, evaluateApexCouncilForExecution"],
                             ["src/lib/forexAiEngine.ts", "G10 currency-leg correlation shield, pip-value calculator, FX AI engine", "checkFxCurrencyLegGuard, computeFxPipValueUsd, evaluateForexAiUniverse"],
                             ["src/lib/macroNewsGuard.ts", "Real-time ForexFactory macroeconomic event blackout and Pre-News BE shield", "getMacroCalendarEvents, evaluateMacroNewsForSymbol"],
-                            ["src/lib/portfolioRiskManager.ts", "Shared portfolio split planner, Peak-Profit Capture evaluator, correlation guard", "computeSplitBudgetPlan, evaluatePeakProfitCapture"],
+                            ["src/lib/portfolioRiskManager.ts", "Shared portfolio split planner, exchange-native capture TP math, Peak-Profit Capture evaluator", "computeSplitBudgetPlan, computeBrokerCaptureTpPrice, evaluatePeakProfitCapture"],
                             ["src/lib/brokerDrawdown.ts", "Per-broker mandatory daily drawdown tracker and UTC/TZ rollover unlock", "evaluateBrokerDailyDrawdown, extractBrokerDrawdown"],
                         ],
                     },
@@ -203,7 +203,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS",
             "md_name": "02_AS_BUILT_PRD_PRODUCT_REQUIREMENTS.md",
             "title": "DashPredy As-Built Product Requirements Document (PRD)",
-            "subtitle": f"Version 7.11 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
+            "subtitle": f"Version 7.12 | Trader Terminal, Automation, AI Models and Risk Controls | {generated_date}",
             "sections": [
                 (
                     "1. Product Vision and Core Promise",
@@ -219,7 +219,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                         "The application navigation provides Overview, Charts, Watchlist & Signals, Trade History, Bots & Strategies, Backtest, Brokers, Community (Admin), and Settings.",
                     ],
                     {
-                        "headers": ["Product Area", "Implemented Capabilities (V7.11)", "Verification Status"],
+                        "headers": ["Product Area", "Implemented Capabilities (V7.12)", "Verification Status"],
                         "rows": [
                             ["Overview Dashboard", "1:1 real-time Account Balance, Available Margin, Total Equity, Floating P&L, Daily Wins, Daily Losses, Daily Net Realized, Daily Growth (%), Daily Drawdown progress bar, Open Positions manager with BE/Close/Modify SL/TP.", "Verified Live"],
                             ["Live WebSocket Stream", "Sub-100ms browser ticker feed across Binance Futures, Binance Spot, Bybit Linear, Kraken V2, and OKX V5 with live tick-rate and latency badge in sidebar.", "Verified Live"],
@@ -238,7 +238,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                         "Ironclad Pre-Order R:R Sanity Gate: Every automated and IQ Option order validates directional alignment (SL below entry and TP above entry for BUY; opposite for SELL) and enforces minimum 1.5R reward-to-risk ratio after exchange tick/precision rounding.",
                         "SL-First Sizing on IQ Option: Lots are computed strictly AFTER resolving broker minimum stop_levels and rounded SL distance, capping actual stop-out loss strictly at configured USD risk and rejecting CFDs whose forced stop distance exceeds 0.45% of asset price or 1.6x model stop distance.",
                         "Daily Drawdown Circuit Breaker: Each broker account independently tracks today realized plus floating loss against its cap (default 3.5% / 5.0%), halting new entries on breach while still protecting open positions and resetting automatically on new trading day rollover.",
-                        "Peak-Profit Capture (Optional Toggle): When enabled, independently monitors live unrealized progress toward Peak TP and closes profitable trades at or above user threshold (e.g., 30% or 35%) after clearing exchange round-trip fee buffers.",
+                        "Peak-Profit Capture (V7.12 Exchange-Native + Software Backup): When enabled, computes the net-fee-cleared capture price at earlyProfitCapturePct (e.g. 30%) of full model TP AFTER >=1.5R validation and attaches it directly as the exchange-native Take Profit order on Bybit and IQ Option so trades close at 30% in milliseconds even when user devices are off or external crons are throttled, while software monitors retain the full Peak TP reference in DB to prevent premature double-capture.",
                     ],
                     None,
                 ),
@@ -248,7 +248,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS",
             "md_name": "03_AS_BUILT_BRD_BUSINESS_REQUIREMENTS.md",
             "title": "DashPredy As-Built Business Requirements Document (BRD)",
-            "subtitle": f"Version 7.11 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
+            "subtitle": f"Version 7.12 | Commercial Objectives, Intellectual Property and Operational Governance | {generated_date}",
             "sections": [
                 (
                     "1. Business Objectives",
@@ -289,7 +289,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE",
             "md_name": "04_AS_BUILT_AI_MODELS_AND_ML_PIPELINE.md",
             "title": "DashPredy As-Built AI Models and Machine Learning Pipeline",
-            "subtitle": f"Version 7.11 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
+            "subtitle": f"Version 7.12 | 9-Model Apex Consensus Council and Offline/Online Architecture | {generated_date}",
             "sections": [
                 (
                     "1. Four-Stage AI Consensus Pipeline",
@@ -333,7 +333,7 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
             "slug": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG",
             "md_name": "05_AS_BUILT_OPERATIONS_AND_CHANGELOG.md",
             "title": "DashPredy As-Built Operations Guide, Security and Release Changelog",
-            "subtitle": f"Version 7.11 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
+            "subtitle": f"Version 7.12 | Production Deployment, Secret Hygiene and Release History | {generated_date}",
             "sections": [
                 (
                     "1. Cloud Deployment Topology and Environment Variables",
@@ -354,13 +354,14 @@ def get_documents(generated_date: str) -> List[Dict[str, object]]:
                     None,
                 ),
                 (
-                    "3. Major As-Built Release Changelog (V6.0 to V7.11)",
+                    "3. Major As-Built Release Changelog (V6.0 to V7.12)",
                     [
-                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.11.",
+                        "Complete traceable summary of architectural fixes and feature releases leading to Version 7.12.",
                     ],
                     {
                         "headers": ["Version", "Date", "Summary of Changes"],
                         "rows": [
+                            ["V7.12", generated_date, "Implemented exchange-native 30% Peak-Profit Capture TP execution across Bybit and IQ Option (computeBrokerCaptureTpPrice in portfolioRiskManager.ts, brokerTpOverride in iqoption.ts, and pre-order >=1.5R pure-model validation in tick/route.ts) so exchanges close at 30% profit in milliseconds even during GitHub Actions 11-17h free-cron throttling gaps; guarded evaluatePeakProfitCapture against 9% double-capture by resolving the further full Peak TP from trade_history; locked DEFAULT_APEX_MODEL_TOGGLES and INITIAL_BOTS defaults to pure Sniper Core (sniper_technicals + macro_sentiment_ai ON, 7 AI overlays OFF, forex_ai_alpha paused); and synced live Supabase user_settings."],
                             ["V7.11", generated_date, "Added pure Sniper Core passthrough in apexEnsembleCouncil.ts when AI Council overlay models are toggled OFF (retaining Macro News Shield), restored Dec 4-6 1H+4H Primary -> 15m MTF-Gated Secondary scanner fallback in tick/route.ts, and restored workspace risk settings (3% shared split, 30% Peak-Profit Capture, mean_reversion_guard and forex_ai_alpha paused, and 7 AI overlays OFF)."],
                             ["V7.10", generated_date, "Eliminated upstream IQ Option marginal-cfd/marginal-forex gateway stalls (>2.6s-4s timeouts) from stalling manageOnly and full ticks: added 45s per-gateway health ranking + 350ms hedged balance fetch (marginal-crypto first) and per-gateway fastBudgetMs soft deadlines (450ms idle manageOnly / 1200ms open manageOnly / 1500ms full) in iqoption.ts, overlapped Forex AI candle pre-warming with IQ Option sync in tick/route.ts, and tightened Yahoo Finance (2.5s) and ForexFactory (1.2s) timeouts."],
                             ["V7.9", generated_date, "Eliminated manageOnly latency spikes (up to 5248ms), IQ Option rate-limit retry storms, and candle tail latency: skipped scan-only Supabase queries and external ForexFactory fetches on manageOnly beats in tick/route.ts, added 3-minute negative backoff + 1.8s timeout in macroNewsGuard.ts, persisted _iqBalanceId in broker_accounts.symbol_map with parallel MCP session pre-warm, 2.2s read timeouts, 3.5s sync cache, and non-retry on JSON-RPC rate_limited errors in iqoption.ts (with 3.5s IQ browser sync cadence in BotControlCenter.tsx), tightened Bybit candle timeout to 1.8s in marketFeeds.ts, and added s-maxage=2 Edge caching to /api/candles."],
@@ -622,7 +623,7 @@ def write_pdf_file(doc_spec: Dict[str, object]) -> Path:
         canvas.saveState()
         canvas.setFont("Times-Roman", 9)
         canvas.setFillColor(colors.black)
-        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.11)")
+        canvas.drawString(0.8 * inch, 0.5 * inch, "DashPredy Automated Trading & Risk Control (As-Built V7.12)")
         canvas.drawRightString(LETTER[0] - 0.8 * inch, 0.5 * inch, f"Page {canvas.getPageNumber()}")
         canvas.restoreState()
 

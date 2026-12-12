@@ -102,6 +102,31 @@ export function normalizePortfolioSplitConfig(
 }
 
 /**
+ * Computes the exchange-native Take Profit price corresponding to `earlyProfitCapturePct`
+ * (e.g. 30% of the model's pure full Peak TP distance), floored above `minFeeBufferPct`
+ * so exchange matching engines close in net profit 24/7 even when no tick cron runs.
+ */
+export function computeBrokerCaptureTpPrice(params: {
+  side: "BUY" | "SELL";
+  entryPrice: number;
+  fullTpPrice: number;
+  config: PortfolioSplitConfig;
+  minFeeBufferPct?: number;
+}): number {
+  const { side, entryPrice, fullTpPrice, config, minFeeBufferPct = 0.0022 } = params;
+  if (!config.enabled || config.earlyProfitCapturePct >= 95 || entryPrice <= 0) {
+    return fullTpPrice;
+  }
+  const fullDist = Math.abs(fullTpPrice - entryPrice);
+  if (fullDist <= 0) return fullTpPrice;
+
+  const captureDist = fullDist * (config.earlyProfitCapturePct / 100);
+  const minFeeDist = entryPrice * minFeeBufferPct;
+  const effectiveDist = Math.min(fullDist, Math.max(captureDist, minFeeDist));
+  return side === "BUY" ? entryPrice + effectiveDist : entryPrice - effectiveDist;
+}
+
+/**
  * Estimates total dollar risk currently exposed across all open positions
  * (distance from entry to stop loss × quantity; falls back to 1% of notional
  * if a position has no broker SL attached yet).
@@ -150,15 +175,25 @@ export function evaluatePeakProfitCapture(
   const entry = pos.entryPrice;
   const mark = pos.markPrice;
 
-  // Resolve peak TP price: broker TP -> recorded DB TP -> derived from SL × RR
+  // Resolve peak TP price: check BOTH broker TP and recorded DB full Peak TP,
+  // choosing whichever is further from entry when both are valid so an exchange-native
+  // capture TP on the broker never causes software monitoring to double-capture at 9%.
+  const validBrokerTp =
+    pos.takeProfit > 0 && (isLong ? pos.takeProfit > entry : pos.takeProfit < entry)
+      ? pos.takeProfit
+      : 0;
+  const validFallbackTp =
+    fallbackTpPrice && fallbackTpPrice > 0 && (isLong ? fallbackTpPrice > entry : fallbackTpPrice < entry)
+      ? fallbackTpPrice
+      : 0;
   let effectiveTp = 0;
-  if (pos.takeProfit > 0) {
-    const validDirection = isLong ? pos.takeProfit > entry : pos.takeProfit < entry;
-    if (validDirection) effectiveTp = pos.takeProfit;
-  }
-  if (effectiveTp === 0 && fallbackTpPrice && fallbackTpPrice > 0) {
-    const validDirection = isLong ? fallbackTpPrice > entry : fallbackTpPrice < entry;
-    if (validDirection) effectiveTp = fallbackTpPrice;
+  if (validBrokerTp > 0 && validFallbackTp > 0) {
+    effectiveTp =
+      Math.abs(validFallbackTp - entry) > Math.abs(validBrokerTp - entry)
+        ? validFallbackTp
+        : validBrokerTp;
+  } else {
+    effectiveTp = validBrokerTp || validFallbackTp;
   }
   if (effectiveTp === 0 && entry > 0) {
     const slAtOrPastBe =

@@ -343,7 +343,7 @@ const INITIAL_BOTS: ManagedBot[] = [
       "26-feature calibrated AI gatekeeper across G10 FX pairs with 8-currency correlation, killzone & rollover guards.",
     venue: "",
     symbols: ["EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDCHF", "EURGBP", "EURJPY", "GBPJPY"],
-    state: "active",
+    state: "paused",
     dispatchMode: "inherit",
   },
   {

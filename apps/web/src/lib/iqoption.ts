@@ -990,6 +990,7 @@ export async function openIqOptionOrder(params: {
   entryPrice: number;
   slPrice: number;
   tpPrice: number;
+  brokerTpOverride?: number;
   pipValuePerLotUsd?: number;
   requestedLeverage?: number;
 }): Promise<{
@@ -999,6 +1000,7 @@ export async function openIqOptionOrder(params: {
   leverage?: number;
   gateway?: string;
   instrumentId?: string;
+  brokerTakeProfit?: number;
   error?: string;
 }> {
   const {
@@ -1011,6 +1013,7 @@ export async function openIqOptionOrder(params: {
     entryPrice,
     slPrice,
     tpPrice,
+    brokerTpOverride,
     pipValuePerLotUsd = 10,
     requestedLeverage = 50,
   } = params;
@@ -1125,6 +1128,23 @@ export async function openIqOptionOrder(params: {
       };
     }
 
+    // Apply optional exchange-native capture TP AFTER pure 1.5R model sanity validation passes
+    let finalBrokerTp = tpRounded;
+    if (brokerTpOverride && Number.isFinite(brokerTpOverride)) {
+      const overrideValidDir =
+        side === "BUY" ? brokerTpOverride > entryPrice : brokerTpOverride < entryPrice;
+      if (overrideValidDir) {
+        const clampedOverride =
+          side === "BUY"
+            ? Math.min(tpRounded, Math.max(brokerTpOverride, entryPrice + minTpGap))
+            : Math.max(tpRounded, Math.min(brokerTpOverride, entryPrice - minTpGap));
+        const roundedOverride = Number(clampedOverride.toFixed(decimals));
+        if (side === "BUY" ? roundedOverride > entryPrice : roundedOverride < entryPrice) {
+          finalBrokerTp = roundedOverride;
+        }
+      }
+    }
+
     // Compute lot size using actual widened & rounded SL distance so dollar risk NEVER inflates 2x-3x
     let rawLots = minQty;
     if (gateway === "marginal-forex") {
@@ -1159,7 +1179,7 @@ export async function openIqOptionOrder(params: {
         lots,
         leverage,
         stop_loss: slRounded,
-        take_profit: tpRounded,
+        take_profit: finalBrokerTp,
       },
       false
     );
@@ -1167,7 +1187,7 @@ export async function openIqOptionOrder(params: {
     const orderId = String(
       orderRes.position_id || orderRes.order_id || orderRes.id || `iq-${Date.now()}`
     );
-    return { ok: true, orderId, lots, leverage, gateway, instrumentId };
+    return { ok: true, orderId, lots, leverage, gateway, instrumentId, brokerTakeProfit: finalBrokerTp };
   } catch (err) {
     return {
       ok: false,

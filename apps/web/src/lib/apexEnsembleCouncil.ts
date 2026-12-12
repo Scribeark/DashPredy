@@ -38,14 +38,14 @@ export interface ApexModelRegistry {
 export type ApexModelToggles = Record<string, boolean>;
 
 export const DEFAULT_APEX_MODEL_TOGGLES: ApexModelToggles = {
-  alpha158_quant: true,
-  kronos_kline: true,
-  trading_agents_desk: true,
-  adaptive_regime_guard: true,
-  rl_policy_sizer: true,
+  alpha158_quant: false,
+  kronos_kline: false,
+  trading_agents_desk: false,
+  adaptive_regime_guard: false,
+  rl_policy_sizer: false,
   macro_sentiment_ai: true,
-  forex_institutional_ai: true,
-  microstructure_shield: true,
+  forex_institutional_ai: false,
+  microstructure_shield: false,
   sniper_technicals: true,
 };
 

@@ -27,6 +27,7 @@ import {
 import {
   BotLimitsConfig,
   checkCorrelationClusterGuard,
+  computeBrokerCaptureTpPrice,
   computeSplitBudgetPlan,
   DEFAULT_PORTFOLIO_SPLIT_CONFIG,
   evaluatePeakProfitCapture,
@@ -980,6 +981,15 @@ async function runTickForUser(
               const scaledFxRiskUsd = scaleCouncilRisk(perTradeRiskUsd, fxCouncil.sizeMultiplier);
 
               const pipValue = computeFxPipValueUsd(sig.symbol, sig.entryPrice, refPrices);
+              const fxBrokerCaptureTp = computeBrokerCaptureTpPrice({
+                side: sig.side,
+                entryPrice: sig.entryPrice,
+                fullTpPrice: sig.tpPrice,
+                config: portfolioSplit,
+                minFeeBufferPct: 0.0008,
+              });
+              const fxUseNativeCapture =
+                portfolioSplit.enabled && portfolioSplit.earlyProfitCapturePct < 95;
               const placed = await openIqOptionOrder({
                 token: iqToken,
                 env: iqEnv,
@@ -992,6 +1002,7 @@ async function runTickForUser(
                 entryPrice: sig.entryPrice,
                 slPrice: sig.slPrice,
                 tpPrice: sig.tpPrice,
+                brokerTpOverride: fxUseNativeCapture ? fxBrokerCaptureTp : undefined,
                 pipValuePerLotUsd: pipValue,
                 requestedLeverage: Math.max(50, Number(settings?.default_leverage || 50)),
               });
@@ -1011,6 +1022,9 @@ async function runTickForUser(
                   takeProfit: sig.tpPrice,
                 });
                 remainingFxRisk = Math.max(0, remainingFxRisk - scaledFxRiskUsd);
+                const fxNote = fxUseNativeCapture
+                  ? `${fxCouncil.councilBadge} · exchange-native ${portfolioSplit.earlyProfitCapturePct}% TP @ ${placed.brokerTakeProfit ?? fxBrokerCaptureTp} · ${sig.reason}`
+                  : `${fxCouncil.councilBadge} · ${sig.reason}`;
                 report.executed.push({
                   symbol: sig.symbol,
                   side: sig.side,
@@ -1031,7 +1045,7 @@ async function runTickForUser(
                     tp_price: sig.tpPrice,
                     risk_pct: iqEquity > 0 ? scaledFxRiskUsd / iqEquity : 0.005,
                     ai_confidence: fxCouncil.apexScore,
-                    reason: `${fxCouncil.councilBadge} · ${sig.reason}`,
+                    reason: fxNote,
                     status: "executed",
                     execution_venue: "IQ Option",
                     execution_order_id: placed.orderId || null,
@@ -1052,7 +1066,7 @@ async function runTickForUser(
                     sl_price: sig.slPrice,
                     tp_price: sig.tpPrice,
                     ai_confidence: fxCouncil.apexScore,
-                    notes: `${fxCouncil.councilBadge} · ${sig.reason}`,
+                    notes: fxNote,
                   }),
                 ]);
               } else {
@@ -1296,6 +1310,15 @@ async function runTickForUser(
                 ? Math.max(50, Number(settings?.default_leverage || 50))
                 : Math.min(20, Math.max(5, Number(settings?.default_leverage || 10)));
 
+            const iqBrokerCaptureTp = computeBrokerCaptureTpPrice({
+              side: sig.side as "BUY" | "SELL",
+              entryPrice: sig.entry,
+              fullTpPrice: tpPrice,
+              config: portfolioSplit,
+              minFeeBufferPct: gw === "marginal-forex" ? 0.0008 : 0.0025,
+            });
+            const iqUseNativeCapture =
+              portfolioSplit.enabled && portfolioSplit.earlyProfitCapturePct < 95;
             const placed = await openIqOptionOrder({
               token: iqToken,
               env: iqEnv,
@@ -1308,6 +1331,7 @@ async function runTickForUser(
               entryPrice: sig.entry,
               slPrice,
               tpPrice,
+              brokerTpOverride: iqUseNativeCapture ? iqBrokerCaptureTp : undefined,
               pipValuePerLotUsd: pipVal,
               requestedLeverage: reqLev,
             });
@@ -1333,7 +1357,7 @@ async function runTickForUser(
               remainingSplitRisk = Math.max(0, remainingSplitRisk - scaledIqRiskUsd);
               const slicePct = iqEquity > 0 ? (scaledIqRiskUsd / iqEquity) * 100 : 0;
               const note = portfolioSplit.enabled
-                ? `${iqCouncil.councilBadge} · Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
+                ? `${iqCouncil.councilBadge} · Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · exchange-native ${portfolioSplit.earlyProfitCapturePct}% TP @ ${placed.brokerTakeProfit ?? iqBrokerCaptureTp}) · ${sig.reason}`
                 : `${iqCouncil.councilBadge} · ${sig.reason}`;
               report.executed.push({
                 symbol: sig.symbol,
@@ -2041,6 +2065,25 @@ async function runTickForUser(
           continue;
         }
 
+        // Apply exchange-native capture TP AFTER validating pure >= 1.5R model SL/TP
+        let brokerTpStr = tpStr;
+        if (portfolioSplit.enabled && portfolioSplit.earlyProfitCapturePct < 95) {
+          const rawBrokerCaptureTp = computeBrokerCaptureTpPrice({
+            side: sig.side as "BUY" | "SELL",
+            entryPrice: spec.lastPrice,
+            fullTpPrice: roundedTpNum,
+            config: portfolioSplit,
+            minFeeBufferPct: 0.0022,
+          });
+          const candidateTpStr = roundPriceToTick(rawBrokerCaptureTp, spec.tickSize);
+          const candidateTpNum = Number(candidateTpStr);
+          const candidateDirOk =
+            sig.side === "BUY" ? candidateTpNum > spec.lastPrice : candidateTpNum < spec.lastPrice;
+          if (candidateDirOk && Number.isFinite(candidateTpNum)) {
+            brokerTpStr = candidateTpStr;
+          }
+        }
+
         const { data } = await bybitPost(
           "/v5/order/create",
           {
@@ -2052,7 +2095,7 @@ async function runTickForUser(
             timeInForce: "IOC",
             tpslMode: "Full",
             stopLoss: slStr,
-            takeProfit: tpStr,
+            takeProfit: brokerTpStr,
             slOrderType: "Market",
             tpOrderType: "Market",
           },
@@ -2083,7 +2126,7 @@ async function runTickForUser(
           }
           const slicePct = equity > 0 ? (actualRiskUsd / equity) * 100 : 0;
           const splitNote = portfolioSplit.enabled
-            ? `${bybitCouncil.councilBadge} · Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · ${portfolioSplit.earlyProfitCapturePct}% peak TP capture) · ${sig.reason}`
+            ? `${bybitCouncil.councilBadge} · Shared ${portfolioSplit.totalRiskPct}% split (${slicePct.toFixed(2)}% slice · exchange-native ${portfolioSplit.earlyProfitCapturePct}% TP @ ${brokerTpStr}) · ${sig.reason}`
             : `${bybitCouncil.councilBadge} · Cloud Auto-Trade executed (${qty} qty) · ${sig.reason}`;
           report.executed.push({
             symbol: sig.symbol,
